@@ -1239,20 +1239,25 @@ async def query_page_table_failures_by_date(
                 re.sub(r"\s+", " ", (await header_cells.nth(i).inner_text()).strip())
                 for i in range(await header_cells.count())
             ]
-            required_columns = ["待处理文件原文件名", "失败记录数", "结果文件标识", "操作类型"]
-            # 页面实际表头可能显示“失败记录数”或“失败记录数”对应的字段名；
-            # 兼容当前接口返回列名“失败记录数”，不按固定列序盲目点击。
+            # 最后一列是操作列，当前页面该列的表头实际为空，但单元格内有“下载”按钮。
+            # 因此只校验业务数据列名称，不依赖操作列标题。
+            required_columns = ["待处理文件原文件名", "失败记录数", "结果文件标识"]
             missing = [name for name in required_columns if name not in header_names]
             if missing:
                 raise HTTPException(
                     status_code=422,
                     detail=f"第 {page_number} 页表格缺少必要列：{missing}；实际表头：{header_names}",
                 )
+            if len(header_names) < 4:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"第 {page_number} 页表格列数异常，无法定位下载操作列；实际表头：{header_names}",
+                )
 
             filename_index = header_names.index("待处理文件原文件名")
             failed_index = header_names.index("失败记录数")
             result_id_index = header_names.index("结果文件标识")
-            action_index = header_names.index("操作类型")
+            action_index = len(header_names) - 1
             rows = page_info.get("rows") or []
 
             for row_data in rows:
