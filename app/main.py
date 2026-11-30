@@ -787,3 +787,68 @@ async def get_page_table(
             "pagination": result["pagination"],
             "message": "已读取当前激活标签页的表格数据；指定 page 时会等待目标页数据实际更新并退出加载状态后再读取，不传 page 参数不会切换网页分页。",
         }
+
+
+@app.get("/api/page/table/pages")
+async def get_page_table_pages(
+    start_page: int = Query(default=1, ge=1, description="起始页码，默认第 1 页。"),
+    end_page: int = Query(default=3, ge=1, description="结束页码，包含该页，默认第 3 页。"),
+):
+    """按顺序读取指定页码范围；每一页都复用单页接口的翻页等待与数据校验逻辑。"""
+    if end_page < start_page:
+        raise HTTPException(status_code=400, detail="结束页码不能小于起始页码。")
+    if end_page - start_page > 19:
+        raise HTTPException(status_code=400, detail="单次最多连续读取 20 页。")
+
+    pages = []
+    all_rows = []
+    expected_columns = None
+
+    # 按页顺序调用单页读取逻辑；每次调用都等待翻页完成和表格数据稳定后才返回。
+    # 不在此处额外持有 operation_lock，避免与 get_page_table 内部锁发生重复加锁。
+    for page_number in range(start_page, end_page + 1):
+        result = await get_page_table(page=page_number)
+        pagination = result.get("pagination") or {}
+        actual_page = pagination.get("current_page")
+
+        if actual_page != page_number:
+            raise HTTPException(
+                status_code=502,
+                detail=f"请求读取第 {page_number} 页，但接口确认当前页为 {actual_page}；已停止汇总，避免混入错误页数据。",
+            )
+
+        columns = result.get("columns", [])
+        if expected_columns is None:
+            expected_columns = columns
+        elif columns != expected_columns:
+            raise HTTPException(
+                status_code=502,
+                detail=f"第 {page_number} 页表头与前面页面不一致，已停止汇总。",
+            )
+
+        page_rows = result.get("rows", [])
+        pages.append({
+            "page": page_number,
+            "row_count": len(page_rows),
+            "rows": page_rows,
+        })
+        all_rows.extend(page_rows)
+
+        total_pages = pagination.get("total_pages")
+        if total_pages is not None and page_number >= total_pages:
+            break
+
+    return {
+        "columns": expected_columns or [],
+        "pages": pages,
+        "page_count": len(pages),
+        "rows": all_rows,
+        "row_count": len(all_rows),
+        "pagination": pages[-1]["rows"] if False else {
+            "requested_start_page": start_page,
+            "requested_end_page": end_page,
+            "actual_start_page": pages[0]["page"] if pages else None,
+            "actual_end_page": pages[-1]["page"] if pages else None,
+        },
+        "message": "已按顺序读取各页；每页均经过单页接口的数据更新等待和页码核验。",
+    }
