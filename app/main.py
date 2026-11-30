@@ -1140,9 +1140,10 @@ async def read_product_application_detail_fields(frame):
 async def open_read_and_return_product_application_detail(
     page_obj, frame, access_port: str
 ):
-    """打开指定端口号的详情，读取错误字段，再返回申请列表。"""
+    """按端口号关联普通数据列与固定操作列，打开详情读取错误字段后返回列表。"""
     visible_rows = frame.locator("tr.ant-table-row:visible")
-    matching_detail_buttons = []
+    matching_row_keys = []
+    same_row_detail_buttons = []
 
     for row_index in range(await visible_rows.count()):
         row = visible_rows.nth(row_index)
@@ -1155,12 +1156,46 @@ async def open_read_and_return_product_application_detail(
         if access_port not in cell_values:
             continue
 
-        controls = row.locator("button:visible, a:visible, [role='button']:visible")
-        for control_index in range(await controls.count()):
-            control = controls.nth(control_index)
-            control_text = re.sub(r"\s+", "", (await control.inner_text()).strip())
-            if control_text == "详情":
-                matching_detail_buttons.append(control)
+        row_key = await row.get_attribute("data-row-key")
+        if row_key:
+            if row_key not in matching_row_keys:
+                matching_row_keys.append(row_key)
+        else:
+            controls = row.locator("button:visible, a:visible, [role='button']:visible")
+            for control_index in range(await controls.count()):
+                control = controls.nth(control_index)
+                control_text = re.sub(r"\s+", "", (await control.inner_text()).strip())
+                if control_text == "详情":
+                    same_row_detail_buttons.append(control)
+
+    matching_detail_buttons = list(same_row_detail_buttons)
+    # Ant Design 固定操作列可能与端口号数据列位于两个独立 table；
+    # 通过相同 data-row-key 关联，避免只在普通数据行内查找导致漏掉详情按钮。
+    for row_key in matching_row_keys:
+        linked_rows = frame.locator(
+            f'tr.ant-table-row:visible[data-row-key="{row_key}"]'
+        )
+        for linked_index in range(await linked_rows.count()):
+            linked_row = linked_rows.nth(linked_index)
+            controls = linked_row.locator("button:visible, a:visible, [role='button']:visible")
+            for control_index in range(await controls.count()):
+                control = controls.nth(control_index)
+                control_text = re.sub(r"\s+", "", (await control.inner_text()).strip())
+                if control_text == "详情":
+                    matching_detail_buttons.append(control)
+
+    # 同一 DOM 控件可能经固定列扫描重复出现，按元素句柄去重。
+    unique_detail_buttons = []
+    seen_handles = set()
+    for button in matching_detail_buttons:
+        handle = await button.element_handle()
+        if handle is None:
+            continue
+        identity = await handle.evaluate("(element) => element")
+        if identity not in seen_handles:
+            seen_handles.add(identity)
+            unique_detail_buttons.append(button)
+    matching_detail_buttons = unique_detail_buttons
 
     if len(matching_detail_buttons) != 1:
         raise HTTPException(
