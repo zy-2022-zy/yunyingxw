@@ -899,59 +899,102 @@ async def query_page_table_by_date(
                 popup = frame.locator(".ant-calendar-picker-container:visible")
                 panels = popup.locator(".ant-calendar-range-part")
                 panel_count = await panels.count()
-                if panel_count < 2:
+                if panel_count != 2:
                     raise HTTPException(
                         status_code=422,
                         detail=f"日期弹窗左右面板数量异常：实际找到 {panel_count} 个。",
                     )
+
+                # 左侧只操作开始时间，右侧只操作结束时间。
                 panel = panels.nth(panel_index)
+                panel_name = "开始" if panel_index == 0 else "结束"
+                year_text_pattern = re.compile(r"\d{4}")
+                month_labels = [
+                    "一月", "二月", "三月", "四月", "五月", "六月",
+                    "七月", "八月", "九月", "十月", "十一月", "十二月",
+                ]
 
-                # RangePicker 左右面板可能处于不同模式：月份面板或日期面板。
-                # 通过年月标题选择目标年月，不依赖上一月/下一月箭头是否存在。
+                # 第一步：选择年份。月份面板展开时，年份入口位于
+                # .ant-calendar-month-panel-year-select；普通日期面板则位于
+                # .ant-calendar-year-select。
+                month_panel = panel.locator(".ant-calendar-month-panel:visible")
+                month_year_node = month_panel.locator(".ant-calendar-month-panel-year-select")
                 year_node = panel.locator(".ant-calendar-year-select")
-                if await year_node.count() == 1:
-                    year_text = (await year_node.get_attribute("title")) or (await year_node.inner_text())
-                    import re
-                    year_match = re.search(r"20\\d{2}", year_text)
-                    if not year_match or int(year_match.group()) != target_date.year:
-                        await year_node.click(timeout=settings.browser_timeout_ms)
-                        year_panel = panel.locator(".ant-calendar-year-panel")
-                        await year_panel.wait_for(state="visible", timeout=settings.browser_timeout_ms)
-                        year_option = year_panel.locator(".ant-calendar-year-panel-year").filter(
-                            has_text=str(target_date.year)
-                        )
-                        if await year_option.count() != 1:
-                            raise HTTPException(status_code=422, detail=f"年份面板中未找到 {target_date.year} 年。")
-                        await year_option.click(timeout=settings.browser_timeout_ms)
-                        await wait_between_actions()
+                if await month_year_node.count() == 1:
+                    current_year_text = await month_year_node.inner_text()
+                    year_node_for_click = month_year_node
+                elif await year_node.count() == 1:
+                    current_year_text = await year_node.inner_text()
+                    year_node_for_click = year_node
+                else:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"{panel_name}状态时间面板中未找到年份选择入口。",
+                    )
 
-                month_node = panel.locator(".ant-calendar-month-select")
-                if await month_node.count() == 1:
-                    month_text = (await month_node.get_attribute("title")) or (await month_node.inner_text())
-                    month_match = re.search(r"\\d{1,2}", month_text)
-                    if not month_match or int(month_match.group()) != target_date.month:
-                        await month_node.click(timeout=settings.browser_timeout_ms)
-                        month_panel = panel.locator(".ant-calendar-month-panel")
-                        await month_panel.wait_for(state="visible", timeout=settings.browser_timeout_ms)
-                        month_labels = ["一月", "二月", "三月", "四月", "五月", "六月",
-                                        "七月", "八月", "九月", "十月", "十一月", "十二月"]
-                        month_option = month_panel.locator(".ant-calendar-month-panel-month").filter(
-                            has_text=month_labels[target_date.month - 1]
+                current_year_match = year_text_pattern.search(current_year_text)
+                if not current_year_match or int(current_year_match.group()) != target_date.year:
+                    await year_node_for_click.click(timeout=settings.browser_timeout_ms)
+                    year_panel = panel.locator(".ant-calendar-year-panel:visible")
+                    await year_panel.wait_for(state="visible", timeout=settings.browser_timeout_ms)
+                    year_option = year_panel.locator(".ant-calendar-year-panel-year").filter(
+                        has_text=str(target_date.year)
+                    )
+                    if await year_option.count() != 1:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"{panel_name}状态时间年份面板中未找到 {target_date.year} 年。",
                         )
-                        if await month_option.count() != 1:
-                            raise HTTPException(status_code=422, detail=f"月份面板中未找到 {target_date.month} 月。")
-                        await month_option.click(timeout=settings.browser_timeout_ms)
-                        await wait_between_actions()
+                    await year_option.click(timeout=settings.browser_timeout_ms)
+                    await wait_between_actions()
 
-                # 选择年月后应回到日期网格；再按完整日期定位，避免误点相邻月份的同一天。
-                date_cell = panel.locator(f'td[title="{target_date.isoformat()}"]')
+                # 第二步：确保月份面板打开。若刚才从普通日期面板选择年份，
+                # 需要点击年月标题中的月份入口；若本来就在月份面板则直接选择。
+                month_panel = panel.locator(".ant-calendar-month-panel:visible")
+                if await month_panel.count() == 0:
+                    month_node = panel.locator(".ant-calendar-month-select")
+                    if await month_node.count() != 1:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"{panel_name}状态时间面板中未找到月份选择入口。",
+                        )
+                    await month_node.click(timeout=settings.browser_timeout_ms)
+                    month_panel = panel.locator(".ant-calendar-month-panel:visible")
+                    await month_panel.wait_for(state="visible", timeout=settings.browser_timeout_ms)
+
+                month_option = month_panel.locator(".ant-calendar-month-panel-cell").filter(
+                    has=month_panel.locator(".ant-calendar-month-panel-month").filter(
+                        has_text=month_labels[target_date.month - 1]
+                    )
+                )
+                if await month_option.count() != 1:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"{panel_name}状态时间月份面板中未找到 {target_date.month} 月。",
+                    )
+                if "ant-calendar-month-panel-cell-disabled" in ((await month_option.get_attribute("class")) or ""):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"{panel_name}状态时间的 {target_date.month} 月不可选择。",
+                    )
+                await month_option.locator(".ant-calendar-month-panel-month").click(
+                    timeout=settings.browser_timeout_ms
+                )
+                await wait_between_actions()
+
+                # 第三步：按 DOM 中真实的中文 title 定位完整日期，避免点到相邻月份。
+                date_title = f"{target_date.year}年{target_date.month}月{target_date.day}日"
+                date_cell = panel.locator(f'td[title="{date_title}"]')
                 if await date_cell.count() != 1:
                     raise HTTPException(
                         status_code=422,
-                        detail=f"已定位目标年月，但日期面板中没有找到 {target_date.isoformat()}。",
+                        detail=f"{panel_name}状态时间已选定年月，但日期面板中未找到 {date_title}。",
                     )
                 if "ant-calendar-disabled-cell" in ((await date_cell.get_attribute("class")) or ""):
-                    raise HTTPException(status_code=422, detail=f"日期 {target_date.isoformat()} 在日历中不可选择。")
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"{panel_name}状态时间的日期 {date_title} 不可选择。",
+                    )
                 await date_cell.locator(".ant-calendar-date").click(timeout=settings.browser_timeout_ms)
                 await wait_between_actions()
 
