@@ -915,11 +915,11 @@ async def query_page_table_by_date(
                     year_text = (await year_node.get_attribute("title")) or (await year_node.inner_text())
                     month_text = (await month_node.get_attribute("title")) or (await month_node.inner_text())
                     import re
-                    year_match = re.search(r"20\\d{2}", year_text)
-                    month_match = re.search(r"\\d{1,2}", month_text)
+                    year_match = re.search(r"20\d{2}", year_text)
+                    month_match = re.search(r"\d{1,2}", month_text)
                     if not year_match or not month_match:
                         header_text = await panel.locator(".ant-calendar-header").inner_text()
-                        numbers = re.findall(r"20\\d{2}|\\d{1,2}", header_text)
+                        numbers = re.findall(r"20\d{2}|\d{1,2}", header_text)
                         if len(numbers) < 2:
                             raise HTTPException(status_code=422, detail=f"无法识别日历当前年月：{header_text}")
                         current_year, current_month = int(numbers[0]), int(numbers[1])
