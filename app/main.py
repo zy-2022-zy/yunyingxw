@@ -1031,14 +1031,25 @@ async def query_page_table_by_date(
                 )
             await wait_between_actions()
 
-            query_button = frame.get_by_role("button", name="查询", exact=True)
-            if await query_button.count() != 1:
+            # 页面实际按钮文案为“查 询”（中间有空格），而不是严格的“查询”。
+            # 限定在查询表单内，并兼容按钮文案中的空白字符。
+            query_form = frame.locator("form.ant-form.ant-form-vertical")
+            query_buttons = query_form.locator("button.ant-btn-primary").filter(
+                has_text=re.compile(r"查\\s*询")
+            )
+            query_button_count = await query_buttons.count()
+            if query_button_count != 1:
+                visible_button_texts = await query_form.locator("button").all_inner_texts()
                 raise HTTPException(
                     status_code=422,
-                    detail=f"查询按钮匹配数量不是 1（实际 {await query_button.count()}），未执行查询。",
+                    detail=(
+                        f"查询表单中的查询按钮匹配数量不是 1（实际 {query_button_count}）；"
+                        f"表单按钮文案={visible_button_texts!r}。"
+                    ),
                 )
 
-            await query_button.click(timeout=settings.browser_timeout_ms)
+            await query_buttons.click(timeout=settings.browser_timeout_ms)
+            await wait_between_actions()
 
             # 查询可能异步刷新表格。等待加载动画结束、分页回到第 1 页，
             # 并连续两次读取到相同的表格指纹，避免读取刷新过程中的旧数据。
