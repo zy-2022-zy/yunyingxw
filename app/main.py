@@ -1282,33 +1282,39 @@ async def query_page_table_failures_by_date(
                     processed_parents.append(parent)
                     continue
 
-                # 通过同一行中的原文件名 + 结果文件标识定位下载按钮，避免下载错行。
-                body_rows = table.locator("tbody tr.ant-table-row")
-                target_row = None
-                for row_index in range(await body_rows.count()):
-                    candidate = body_rows.nth(row_index)
+                # Ant Design 固定操作列可能与普通数据列分开渲染，不能依赖表头推算操作列索引。
+                # 在当前 Frame 的可见数据行中按文件名和结果文件标识精确匹配，再从该行寻找可见下载入口。
+                visible_rows = frame.locator("tr.ant-table-row:visible")
+                matching_rows = []
+                for row_index in range(await visible_rows.count()):
+                    candidate = visible_rows.nth(row_index)
                     cells = candidate.locator(":scope > td")
-                    if await cells.count() <= max(filename_index, result_id_index, action_index):
-                        continue
-                    candidate_filename = (await cells.nth(filename_index).inner_text()).strip()
-                    candidate_result_id = (await cells.nth(result_id_index).inner_text()).strip()
-                    if candidate_filename == filename and candidate_result_id == result_id:
-                        target_row = candidate
-                        break
+                    cell_texts = [
+                        re.sub(r"\\s+", " ", (await cells.nth(cell_index).inner_text()).strip())
+                        for cell_index in range(await cells.count())
+                    ]
+                    if filename in cell_texts and result_id in cell_texts:
+                        matching_rows.append(candidate)
 
-                if target_row is None:
+                visible_download_buttons = []
+                for candidate in matching_rows:
+                    row_downloads = candidate.get_by_text("下载", exact=True)
+                    for download_index in range(await row_downloads.count()):
+                        button = row_downloads.nth(download_index)
+                        if await button.is_visible():
+                            visible_download_buttons.append(button)
+
+                if len(visible_download_buttons) != 1:
                     parent["下载解析状态"] = "下载失败"
-                    parent["处理错误"] = "当前页未找到与文件名和结果文件标识同时匹配的表格行。"
+                    parent["处理错误"] = (
+                        f"按文件名和结果文件标识匹配到 {len(matching_rows)} 行，"
+                        f"其中找到 {len(visible_download_buttons)} 个可见“下载”入口；"
+                        "无法安全确定唯一下载目标。"
+                    )
                     processed_parents.append(parent)
                     continue
 
-                action_cell = target_row.locator(":scope > td").nth(action_index)
-                download_button = action_cell.get_by_text("下载", exact=True)
-                if await download_button.count() != 1 or not await download_button.is_visible():
-                    parent["下载解析状态"] = "下载失败"
-                    parent["处理错误"] = "匹配到的记录行中没有唯一可见的“下载”入口。"
-                    processed_parents.append(parent)
-                    continue
+                download_button = visible_download_buttons[0]
 
                 saved_path = download_root / f"{uuid.uuid4().hex}.xlsx"
                 try:
