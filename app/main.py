@@ -1236,7 +1236,7 @@ async def query_page_table_failures_by_date(
             table = frame.locator(".ant-table-wrapper table:visible, table:visible").first
             header_cells = table.locator("thead tr:last-child th")
             header_names = [
-                re.sub(r"\\s+", " ", (await header_cells.nth(i).inner_text()).strip())
+                re.sub(r"\s+", " ", (await header_cells.nth(i).inner_text()).strip())
                 for i in range(await header_cells.count())
             ]
             required_columns = ["待处理文件原文件名", "失败记录数", "结果文件标识", "操作类型"]
