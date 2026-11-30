@@ -1105,6 +1105,26 @@ async def read_product_application_detail_fields(frame):
                 return style.display !== 'none' && style.visibility !== 'hidden' &&
                     rect.width > 0 && rect.height > 0;
             };
+            const findContentCell = label => {
+                const labelCell = label.closest('td');
+                const labelRow = labelCell?.closest('tr');
+                if (!labelCell || !labelRow) return null;
+
+                // 优先找同一行标签单元格后面的内容单元格。
+                let sibling = labelCell.nextElementSibling;
+                while (sibling) {
+                    if (sibling.querySelector('.ant-descriptions-item-content')) return sibling;
+                    sibling = sibling.nextElementSibling;
+                }
+
+                // 垂直布局中，标签行与内容行分开，按列位置对应；
+                // 必须确认目标单元格里确实存在 content 节点，不能把下一行的标签误当成值。
+                const index = [...labelRow.children].indexOf(labelCell);
+                const nextRow = labelRow.nextElementSibling;
+                const candidate = nextRow?.children?.[index] || null;
+                if (candidate?.querySelector('.ant-descriptions-item-content')) return candidate;
+                return labelCell.querySelector('.ant-descriptions-item-content') ? labelCell : null;
+            };
             const readField = name => {
                 const labels = [...document.querySelectorAll('.ant-descriptions-item-label')]
                     .filter(visible)
@@ -1112,21 +1132,12 @@ async def read_product_application_detail_fields(frame):
                 if (labels.length !== 1) {
                     return {value: null, matches: labels.length};
                 }
-                const labelCell = labels[0].closest('td');
-                const labelRow = labelCell?.closest('tr');
-                if (!labelCell || !labelRow) return {value: null, matches: 1};
-                const index = [...labelRow.children].indexOf(labelCell);
-                const nextRow = labelRow.nextElementSibling;
-                let valueCell = nextRow?.children?.[index] || null;
-
-                // 兼容标签和值处于同一行的 Descriptions 布局。
-                if (!valueCell || !valueCell.classList.contains('ant-descriptions-item')) {
-                    valueCell = labelCell.nextElementSibling;
-                }
+                const valueCell = findContentCell(labels[0]);
                 const content = valueCell?.querySelector('.ant-descriptions-item-content');
                 return {
-                    value: clean(content?.innerText || valueCell?.innerText || ''),
-                    matches: 1
+                    value: content ? clean(content.innerText) : null,
+                    matches: 1,
+                    content_found: !!content
                 };
             };
             return {
@@ -1224,44 +1235,81 @@ async def open_read_and_return_product_application_detail(
     detail_error = None
     fields = {}
     try:
-        # 不能只等“错误码”标签出现：详情页可能先渲染描述表格，再异步填充字段值。
+        # 等待详情描述区域就绪：错误码字段及其内容必须真实存在，
+        # 同时排除详情区域仍在转圈/骨架屏的情况。
         await frame.wait_for_function(
             """() => {
                 const clean = value => (value || '').replace(/\\s+/g, ' ').trim();
+                const visible = element => {
+                    const style = getComputedStyle(element);
+                    const rect = element.getBoundingClientRect();
+                    return style.display !== 'none' && style.visibility !== 'hidden' &&
+                        rect.width > 0 && rect.height > 0;
+                };
+                const findContentCell = label => {
+                    const cell = label.closest('td');
+                    const row = cell?.closest('tr');
+                    if (!cell || !row) return null;
+                    let sibling = cell.nextElementSibling;
+                    while (sibling) {
+                        if (sibling.querySelector('.ant-descriptions-item-content')) return sibling;
+                        sibling = sibling.nextElementSibling;
+                    }
+                    const index = [...row.children].indexOf(cell);
+                    const candidate = row.nextElementSibling?.children?.[index] || null;
+                    if (candidate?.querySelector('.ant-descriptions-item-content')) return candidate;
+                    return cell.querySelector('.ant-descriptions-item-content') ? cell : null;
+                };
                 const labels = [...document.querySelectorAll('.ant-descriptions-item-label')]
-                    .filter(element => clean(element.innerText) === '错误码');
-                if (labels.length !== 1) return false;
-                const labelCell = labels[0].closest('td');
-                const labelRow = labelCell?.closest('tr');
-                if (!labelCell || !labelRow) return false;
-                const index = [...labelRow.children].indexOf(labelCell);
-                const nextRow = labelRow.nextElementSibling;
-                let valueCell = nextRow?.children?.[index] || null;
-                if (!valueCell || !valueCell.classList.contains('ant-descriptions-item')) {
-                    valueCell = labelCell.nextElementSibling;
-                }
-                const content = valueCell?.querySelector('.ant-descriptions-item-content');
-                return !!clean(content?.innerText || valueCell?.innerText || '');
+                    .filter(visible);
+                const errorLabels = labels.filter(item => clean(item.innerText) === '错误码');
+                const reportLabels = labels.filter(item => clean(item.innerText) === '报备标志');
+                if (errorLabels.length !== 1 || reportLabels.length !== 1) return false;
+                const errorContent = findContentCell(errorLabels[0])
+                    ?.querySelector('.ant-descriptions-item-content');
+                const reportContent = findContentCell(reportLabels[0])
+                    ?.querySelector('.ant-descriptions-item-content');
+                if (!errorContent || !clean(errorContent.innerText)) return false;
+                if (!reportContent) return false;
+
+                const detailRoot = errorLabels[0].closest('.ant-descriptions');
+                if (!detailRoot || !visible(detailRoot)) return false;
+                const busyRoot = detailRoot.closest(
+                    '.ant-spin-nested-loading, .ant-modal-body, .ant-drawer-body, .ant-card'
+                ) || detailRoot.parentElement;
+                if (busyRoot?.querySelector('.ant-spin-spinning, .ant-skeleton')) return false;
+                return true;
             }""",
             timeout=settings.browser_timeout_ms,
         )
-        previous_error_code = None
+
+        # 页面就绪后，连续采样详情区域的完整文本；内容连续 4 次一致才认为渲染结束。
+        previous_snapshot = None
         stable_reads = 0
-        for _ in range(12):
+        max_polls = max(12, min(60, settings.browser_timeout_ms // 500))
+        for _ in range(max_polls):
             fields = await read_product_application_detail_fields(frame)
             current_error = (fields.get("error_code") or {}).get("value") or ""
-            if current_error and current_error == previous_error_code:
-                stable_reads += 1
-                if stable_reads >= 2:
-                    break
+            current_report = (fields.get("report_flag") or {}).get("value") or ""
+            snapshot = await frame.locator(".ant-descriptions:visible").filter(
+                has=frame.locator(".ant-descriptions-item-label").filter(has_text="错误码")
+            ).first.inner_text()
+            if current_error and (fields.get("error_code") or {}).get("content_found") and snapshot:
+                if snapshot == previous_snapshot:
+                    stable_reads += 1
+                    if stable_reads >= 3:
+                        break
+                else:
+                    stable_reads = 0
+                previous_snapshot = snapshot
             else:
                 stable_reads = 0
-            previous_error_code = current_error
+                previous_snapshot = None
             await page_obj.wait_for_timeout(500)
         else:
-            raise PlaywrightError("详情页错误码内容未能稳定加载完成。")
+            raise PlaywrightError("详情页面内容在等待时间内未稳定，未读取错误码。")
     except Exception as exc:
-        detail_error = f"详情页面加载或字段读取失败：{str(exc)[:300]}"
+        detail_error = f"详情页面渲染或字段读取失败：{str(exc)[:300]}"
 
     error_info = fields.get("error_code") or {}
     report_info = fields.get("report_flag") or {}
