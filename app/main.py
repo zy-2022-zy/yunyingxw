@@ -1061,10 +1061,30 @@ async def query_product_order_applications_by_date(
             raise HTTPException(status_code=404,detail="进入“我的产品-产品订购申请”后，未找到目标申请列表。")
 
         picker=frame.locator("#cardinformation_applyDate")
-        inputs=picker.locator("input")
-        if await inputs.count()!=2:
-            raise HTTPException(status_code=422,detail="申请时间控件未找到预期的开始、结束两个输入框。")
+        # 产品订购申请页默认会折叠高级筛选项，申请时间控件虽然已存在于 DOM，
+        # 但处于隐藏状态。先检查可见性，必要时点击查询表单中的“展开”入口。
         try:
+            if not await picker.is_visible():
+                form=frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
+                expand_text=form.get_by_text("展开", exact=True)
+                visible_expand=[]
+                for index in range(await expand_text.count()):
+                    item=expand_text.nth(index)
+                    if await item.is_visible():
+                        visible_expand.append(item)
+                if len(visible_expand)!=1:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"申请时间筛选项当前处于折叠状态，但无法唯一定位可见的“展开”入口（找到 {len(visible_expand)} 个）。",
+                    )
+                await wait_between_actions()
+                await visible_expand[0].click(timeout=settings.browser_timeout_ms)
+                await wait_between_actions()
+                await picker.wait_for(state="visible",timeout=settings.browser_timeout_ms)
+
+            inputs=picker.locator("input")
+            if await inputs.count()!=2:
+                raise HTTPException(status_code=422,detail="申请时间控件未找到预期的开始、结束两个输入框。")
             await picker.click(timeout=settings.browser_timeout_ms)
             await frame.locator(".ant-calendar-picker-container").wait_for(state="visible",timeout=settings.browser_timeout_ms)
             await choose_application_calendar_date(frame,start_value,0)
