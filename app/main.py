@@ -1,6 +1,7 @@
 import json
 import shutil
 import uuid
+from datetime import date
 from urllib.parse import urlsplit
 
 import tempfile
@@ -851,4 +852,139 @@ async def get_page_table_pages(
             "actual_end_page": pages[-1]["page"] if pages else None,
         },
         "message": "已按顺序读取各页；每页均经过单页接口的数据更新等待和页码核验。",
+    }
+
+
+@app.get("/api/page/table/query")
+async def query_page_table_by_date(
+    start_date: str = Query(..., description="开始日期，格式 YYYY-MM-DD。"),
+    end_date: str = Query(..., description="结束日期，格式 YYYY-MM-DD。"),
+):
+    """按用户指定的状态时间范围查询，并自动读取查询结果的全部分页。"""
+    try:
+        start_value = date.fromisoformat(start_date)
+        end_value = date.fromisoformat(end_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="日期格式无效，请使用 YYYY-MM-DD。") from exc
+    if end_value < start_value:
+        raise HTTPException(status_code=400, detail="结束日期不能早于开始日期。")
+
+    # 先在当前激活的查询页面设置时间范围并执行查询。
+    async with browser_manager.operation_lock:
+        page_obj = await browser_manager.get_page(settings.browser_timeout_ms)
+        frame = await find_batch_result_frame(page_obj)
+        if frame is None:
+            raise HTTPException(status_code=404, detail="未找到当前激活的“批量处理结果查询”页面。")
+
+        date_inputs = frame.locator("#batchImportQuery_stateDate input")
+        input_count = await date_inputs.count()
+        if input_count != 2:
+            raise HTTPException(
+                status_code=422,
+                detail=f"状态时间范围控件预期有 2 个日期输入框，实际找到 {input_count} 个；未执行查询。",
+            )
+
+        try:
+            await date_inputs.nth(0).fill(start_value.strftime("%Y-%m-%d"))
+            await wait_between_actions()
+            await date_inputs.nth(1).fill(end_value.strftime("%Y-%m-%d"))
+            await wait_between_actions()
+
+            query_button = frame.get_by_role("button", name="查询", exact=True)
+            if await query_button.count() != 1:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"查询按钮匹配数量不是 1（实际 {await query_button.count()}），未执行查询。",
+                )
+
+            await query_button.click(timeout=settings.browser_timeout_ms)
+
+            # 查询可能异步刷新表格。等待加载动画结束、分页回到第 1 页，
+            # 并连续两次读取到相同的表格指纹，避免读取刷新过程中的旧数据。
+            await frame.wait_for_function(
+                """() => {
+                    const wrapper = document.querySelector('.ant-table-wrapper');
+                    if (!wrapper || wrapper.querySelector('.ant-spin-spinning')) return false;
+                    const active = document.querySelector('.ant-pagination-item-active');
+                    return !active || active.textContent.trim() === '1';
+                }""",
+                timeout=settings.browser_timeout_ms,
+            )
+            await page_obj.wait_for_timeout(1_000)
+            previous_fingerprint = None
+            stable_count = 0
+            for _ in range(10):
+                fingerprint = await frame.evaluate(
+                    """() => {
+                        const wrapper = document.querySelector('.ant-table-wrapper');
+                        if (!wrapper || wrapper.querySelector('.ant-spin-spinning')) return null;
+                        const table = wrapper.querySelector('table');
+                        if (!table) return null;
+                        return (table.innerText || '').replace(/\\s+/g, ' ').trim() +
+                            '|' + (document.querySelector('.ant-pagination-total-text')?.innerText || '');
+                    }"""
+                )
+                if fingerprint and fingerprint == previous_fingerprint:
+                    stable_count += 1
+                    if stable_count >= 2:
+                        break
+                else:
+                    stable_count = 0
+                previous_fingerprint = fingerprint
+                await page_obj.wait_for_timeout(500)
+            else:
+                raise HTTPException(status_code=504, detail="时间范围查询后，表格数据未能稳定；为避免读取旧数据，已停止。")
+
+        except HTTPException:
+            raise
+        except PlaywrightError as exc:
+            raise HTTPException(status_code=504, detail="设置时间范围或执行查询失败：" + str(exc)[:300]) from exc
+
+    # 由查询后的真实分页元数据决定读取页数，不写死页数或记录条数。
+    first_result = await get_page_table(page=1)
+    first_pagination = first_result.get("pagination") or {}
+    total_pages = first_pagination.get("total_pages")
+    if not isinstance(total_pages, int) or total_pages < 1:
+        total_pages = 1
+    if total_pages > 500:
+        raise HTTPException(status_code=400, detail=f"查询结果共 {total_pages} 页，超过单次安全上限 500 页；未继续批量读取。")
+
+    pages = [{
+        "page": 1,
+        "row_count": first_result.get("row_count", 0),
+        "rows": first_result.get("rows", []),
+    }]
+    all_rows = list(first_result.get("rows", []))
+    expected_columns = first_result.get("columns", [])
+
+    for page_number in range(2, total_pages + 1):
+        result = await get_page_table(page=page_number)
+        pagination = result.get("pagination") or {}
+        if pagination.get("current_page") != page_number:
+            raise HTTPException(
+                status_code=502,
+                detail=f"请求读取第 {page_number} 页，但实际页码为 {pagination.get('current_page')}；已停止，避免混入旧页数据。",
+            )
+        if result.get("columns", []) != expected_columns:
+            raise HTTPException(status_code=502, detail=f"第 {page_number} 页表头发生变化，已停止汇总。")
+        page_rows = result.get("rows", [])
+        pages.append({"page": page_number, "row_count": len(page_rows), "rows": page_rows})
+        all_rows.extend(page_rows)
+
+    return {
+        "filters": {
+            "start_date": start_value.isoformat(),
+            "end_date": end_value.isoformat(),
+            "time_field": "状态时间",
+        },
+        "columns": expected_columns,
+        "pages": pages,
+        "page_count": len(pages),
+        "rows": all_rows,
+        "row_count": len(all_rows),
+        "pagination": {
+            "total_pages": total_pages,
+            "read_pages": len(pages),
+        },
+        "message": "已按指定状态时间范围执行查询，并根据实际分页总数顺序读取全部数据。",
     }
