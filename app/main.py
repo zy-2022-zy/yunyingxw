@@ -1282,8 +1282,8 @@ async def query_page_table_failures_by_date(
                     processed_parents.append(parent)
                     continue
 
-                # Ant Design 固定操作列可能与普通数据列分开渲染，不能依赖表头推算操作列索引。
-                # 在当前 Frame 的可见数据行中按文件名和结果文件标识精确匹配，再从该行寻找可见下载入口。
+                # Ant Design 固定列会把普通数据列与右侧操作列渲染到不同 table，
+                # 两边的 tr 通常通过相同的 data-row-key 关联，不能只在数据行内部找下载按钮。
                 visible_rows = frame.locator("tr.ant-table-row:visible")
                 matching_rows = []
                 for row_index in range(await visible_rows.count()):
@@ -1297,24 +1297,51 @@ async def query_page_table_failures_by_date(
                         matching_rows.append(candidate)
 
                 visible_download_buttons = []
+                matched_row_keys = []
                 for candidate in matching_rows:
-                    row_downloads = candidate.get_by_text("下载", exact=True)
-                    for download_index in range(await row_downloads.count()):
-                        button = row_downloads.nth(download_index)
-                        if await button.is_visible():
-                            visible_download_buttons.append(button)
+                    row_key = await candidate.get_attribute("data-row-key")
+                    if row_key:
+                        matched_row_keys.append(row_key)
+                        linked_rows = frame.locator("tr.ant-table-row:visible").filter(
+                            has=frame.locator(f'tr.ant-table-row[data-row-key="{row_key}"]')
+                        )
+                        # 直接扫描所有可见行并按 data-row-key 关联，兼容固定列独立 table。
+                        linked_rows = []
+                        all_visible_rows = frame.locator("tr.ant-table-row:visible")
+                        for linked_index in range(await all_visible_rows.count()):
+                            linked_row = all_visible_rows.nth(linked_index)
+                            if await linked_row.get_attribute("data-row-key") == row_key:
+                                linked_rows.append(linked_row)
+                        for linked_row in linked_rows:
+                            row_downloads = linked_row.get_by_text("下载", exact=True)
+                            for download_index in range(await row_downloads.count()):
+                                button = row_downloads.nth(download_index)
+                                if await button.is_visible():
+                                    visible_download_buttons.append(button)
 
-                if len(visible_download_buttons) != 1:
+                # 去重：同一个按钮可能通过重复固定列 DOM 被扫描到多次。
+                unique_download_buttons = []
+                seen_button_handles = set()
+                for button in visible_download_buttons:
+                    handle = await button.element_handle()
+                    if handle is not None:
+                        identity = await handle.evaluate("(element) => element")
+                        if identity not in seen_button_handles:
+                            seen_button_handles.add(identity)
+                            unique_download_buttons.append(button)
+
+                if len(unique_download_buttons) != 1:
                     parent["下载解析状态"] = "下载失败"
                     parent["处理错误"] = (
                         f"按文件名和结果文件标识匹配到 {len(matching_rows)} 行，"
-                        f"其中找到 {len(visible_download_buttons)} 个可见“下载”入口；"
+                        f"对应 data-row-key：{matched_row_keys}；"
+                        f"关联固定列后找到 {len(unique_download_buttons)} 个可见“下载”入口；"
                         "无法安全确定唯一下载目标。"
                     )
                     processed_parents.append(parent)
                     continue
 
-                download_button = visible_download_buttons[0]
+                download_button = unique_download_buttons[0]
 
                 saved_path = download_root / f"{uuid.uuid4().hex}.xlsx"
                 try:
