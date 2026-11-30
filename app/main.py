@@ -1035,7 +1035,7 @@ async def query_page_table_by_date(
             # 限定在查询表单内，并兼容按钮文案中的空白字符。
             query_form = frame.locator("form.ant-form.ant-form-vertical")
             query_buttons = query_form.locator("button.ant-btn-primary").filter(
-                has_text=re.compile(r"查\\s*询")
+                has_text=re.compile(r"查\s*询")
             )
             query_button_count = await query_buttons.count()
             if query_button_count != 1:
