@@ -96,20 +96,64 @@ def safe_original_name(raw: str | None, fallback: str) -> str:
     return (name[:120]) if name else fallback
 
 
-async def find_product_order_frame(page):
-    """按产品订购页面的独有入口识别 Frame，不依赖重复的 /adcesop URL。"""
-    for frame in page.frames:
-        if "/adcesop" not in frame.url:
-            continue
-        try:
-            iframe_element = await frame.frame_element()
-            if not await iframe_element.is_visible():
+async def find_product_order_frame(page, timeout_ms: int = 20_000):
+    """等待并识别产品订购申请页面的可见业务 Frame。
+
+    点击“产品订购申请”后，外层菜单会先完成切换，/adcesop iframe 内的
+    React 页面可能稍后才渲染导入按钮。这里不能只扫描一次，否则会把正常的
+    页面加载时差误判为“未找到 iframe”。
+    """
+    deadline_ms = max(5_000, min(timeout_ms, 30_000))
+    elapsed_ms = 0
+    last_candidates = []
+
+    while elapsed_ms <= deadline_ms:
+        last_candidates = []
+        for frame in list(page.frames):
+            if "/adcesop" not in frame.url:
                 continue
-            entry = frame.get_by_role("button", name="批量导入订购申请")
-            if await entry.count() == 1 and await entry.is_visible():
-                return frame
-        except PlaywrightError:
-            continue
+            try:
+                iframe_element = await frame.frame_element()
+                if not await iframe_element.is_visible():
+                    continue
+
+                # 保留原有业务入口和角色定位，不改变已经实现的导入点击流程；
+                # 只允许当前可见 Frame 中唯一且可见的入口作为命中条件。
+                entry = frame.get_by_role("button", name="批量导入订购申请")
+                entry_count = await entry.count()
+                visible_entries = 0
+                for index in range(entry_count):
+                    if await entry.nth(index).is_visible():
+                        visible_entries += 1
+
+                if visible_entries == 1:
+                    return frame
+
+                body_text = (await frame.locator("body").inner_text(timeout=1_000)).strip()
+                last_candidates.append({
+                    "frame": frame.name or "adcesop",
+                    "url": frame.url.split("?", 1)[0].split("#", 1)[0],
+                    "button_count": entry_count,
+                    "visible_button_count": visible_entries,
+                    "body_preview": body_text[:160],
+                })
+            except PlaywrightError:
+                continue
+
+        if elapsed_ms >= deadline_ms:
+            break
+        await page.wait_for_timeout(500)
+        elapsed_ms += 500
+
+    # 不输出完整 URL 或页面源码，避免把会话参数带入错误响应。
+    if last_candidates:
+        summaries = [
+            f"{item['frame']}：按钮总数 {item['button_count']}，可见 {item['visible_button_count']}，页面内容 {item['body_preview']}"
+            for item in last_candidates
+        ]
+        page._product_order_frame_diagnostic = "；".join(summaries)[:700]
+    else:
+        page._product_order_frame_diagnostic = "等待期间未发现可见的 /adcesop iframe。"
     return None
 
 
@@ -174,9 +218,13 @@ async def submit_batch_import_popup(page, excel_path: Path, attachment_path: Pat
     - 弹窗标题“批量新增产品订购申请”，内含两个 input[type=file]（Excel 在前、附件在后）；
     - 底部为“确 认”主按钮和“取 消”按钮。
     """
-    frame = await find_product_order_frame(page)
+    frame = await find_product_order_frame(page, timeout_ms)
     if frame is None:
-        return False, "未找到业务系统 iframe（/adcesop），无法执行批量导入。"
+        diagnostic = getattr(page, "_product_order_frame_diagnostic", "")
+        detail = "未找到包含唯一可见“批量导入订购申请”入口的业务 iframe（/adcesop）。"
+        if diagnostic:
+            detail += "页面诊断：" + diagnostic
+        return False, detail
 
     # 1. 点击列表页的“批量导入订购申请”入口按钮。
     entry = frame.get_by_role("button", name="批量导入订购申请")
