@@ -844,7 +844,7 @@ async def get_page_table_pages(
         "page_count": len(pages),
         "rows": all_rows,
         "row_count": len(all_rows),
-        "pagination": pages[-1]["rows"] if False else {
+        "page_range": {
             "requested_start_page": start_page,
             "requested_end_page": end_page,
             "actual_start_page": pages[0]["page"] if pages else None,
