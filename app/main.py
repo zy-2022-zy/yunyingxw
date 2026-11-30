@@ -91,6 +91,176 @@ async def open_product_order_application(page, timeout_ms: int):
     return False, f"已点击“我的产品”，但等待 25 秒仍未找到“产品订购申请”入口。当前页面内容：{summary}"
 
 
+
+
+async def find_product_application_frame(page, timeout_ms: int = 20_000):
+    """识别当前可见的产品订购申请列表 Frame。"""
+    elapsed = 0
+    while elapsed <= timeout_ms:
+        for frame in list(page.frames):
+            if "/adcesop" not in frame.url:
+                continue
+            try:
+                element = await frame.frame_element()
+                if not await element.is_visible():
+                    continue
+                active = await element.evaluate("""el => {
+                    let n=el;
+                    while(n && n!==document.body) {
+                        if(n.classList && [...n.classList].some(x=>x.includes('tabpane')))
+                            return n.classList.contains('ant-tabs-tabpane-active') &&
+                                !n.classList.contains('ant-tabs-tabpane-hidden');
+                        n=n.parentElement;
+                    }
+                    return true;
+                }""")
+                if not active:
+                    continue
+                body = await frame.locator("body").inner_text(timeout=1_500)
+                if all(x in body for x in ("接入端口号", "申请时间", "申请状态")):
+                    return frame
+            except PlaywrightError:
+                continue
+        if elapsed >= timeout_ms:
+            break
+        await page.wait_for_timeout(500)
+        elapsed += 500
+    return None
+
+
+async def choose_application_calendar_date(frame, target_date: date, panel_index: int):
+    """在申请时间 RangePicker 的左右日历面板中选择日期。"""
+    popup = frame.locator(".ant-calendar-picker-container:visible")
+    panels = popup.locator(".ant-calendar-range-part")
+    if await panels.count() != 2:
+        raise HTTPException(status_code=422, detail="申请时间日历未显示左右两个面板。")
+    panel = panels.nth(panel_index)
+    panel_name = "开始" if panel_index == 0 else "结束"
+    months = ["一月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","十二月"]
+
+    month_panel = panel.locator(".ant-calendar-month-panel:visible")
+    month_year = month_panel.locator(".ant-calendar-month-panel-year-select")
+    year_node = panel.locator(".ant-calendar-year-select")
+    if await month_year.count() == 1:
+        current_year = await month_year.inner_text()
+        year_click = month_year
+    elif await year_node.count() == 1:
+        current_year = await year_node.inner_text()
+        year_click = year_node
+    else:
+        raise HTTPException(status_code=422, detail=f"{panel_name}时间面板中未找到年份入口。")
+    match = re.search(r"\d{4}", current_year)
+    if not match or int(match.group()) != target_date.year:
+        await year_click.click(timeout=settings.browser_timeout_ms)
+        year_panel = panel.locator(".ant-calendar-year-panel:visible")
+        await year_panel.wait_for(state="visible", timeout=settings.browser_timeout_ms)
+        option = year_panel.locator(".ant-calendar-year-panel-year").filter(has_text=str(target_date.year))
+        if await option.count() != 1:
+            raise HTTPException(status_code=422, detail=f"{panel_name}时间面板中未找到 {target_date.year} 年。")
+        await option.click(timeout=settings.browser_timeout_ms)
+        await wait_between_actions()
+
+    month_panel = panel.locator(".ant-calendar-month-panel:visible")
+    if await month_panel.count() == 0:
+        month_node = panel.locator(".ant-calendar-month-select")
+        if await month_node.count() != 1:
+            raise HTTPException(status_code=422, detail=f"{panel_name}时间面板中未找到月份入口。")
+        await month_node.click(timeout=settings.browser_timeout_ms)
+        month_panel = panel.locator(".ant-calendar-month-panel:visible")
+        await month_panel.wait_for(state="visible", timeout=settings.browser_timeout_ms)
+    option = month_panel.locator(f'.ant-calendar-month-panel-cell[title="{months[target_date.month - 1]}"]')
+    if await option.count() != 1:
+        raise HTTPException(status_code=422, detail=f"{panel_name}时间面板中未找到 {target_date.month} 月。")
+    if "ant-calendar-month-panel-cell-disabled" in ((await option.get_attribute("class")) or ""):
+        raise HTTPException(status_code=422, detail=f"{panel_name}时间的 {target_date.month} 月不可选。")
+    await option.locator(".ant-calendar-month-panel-month").click(timeout=settings.browser_timeout_ms)
+    await wait_between_actions()
+
+    title = f"{target_date.year}年{target_date.month}月{target_date.day}日"
+    cell = panel.locator(f'td[title="{title}"]')
+    if await cell.count() != 1:
+        raise HTTPException(status_code=422, detail=f"{panel_name}时间日历中未找到 {title}。")
+    if "ant-calendar-disabled-cell" in ((await cell.get_attribute("class")) or ""):
+        raise HTTPException(status_code=422, detail=f"{panel_name}时间的 {title} 不可选。")
+    await cell.locator(".ant-calendar-date").click(timeout=settings.browser_timeout_ms)
+    await wait_between_actions()
+
+
+async def read_product_application_table(frame):
+    """读取产品订购申请当前页，按表头识别目标表格。"""
+    result = await frame.evaluate("""() => {
+        const visible=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0};
+        const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
+        for(const wrapper of [...document.querySelectorAll('.ant-table-wrapper')].filter(visible)){
+            for(const table of [...wrapper.querySelectorAll('table')].filter(visible)){
+                const hr=table.querySelector('thead tr:last-child'); if(!hr) continue;
+                const th=[...hr.querySelectorAll('th')];
+                const columns=th.map((x,i)=>clean(x.innerText)||('列_'+(i+1)));
+                if(!['接入端口号','申请时间','申请状态'].every(x=>columns.includes(x))) continue;
+                const trs=[...table.querySelectorAll('tbody tr')].filter(visible).filter(x=>!x.classList.contains('ant-table-placeholder'));
+                const rows=trs.map(tr=>{const o={};[...tr.querySelectorAll(':scope > td')].forEach((td,i)=>o[columns[i]||('列_'+(i+1))]=clean(td.innerText));return o;});
+                const active=wrapper.querySelector('.ant-pagination-item-active');
+                const current=active?Number(clean(active.innerText))||1:1;
+                const totalText=clean(wrapper.querySelector('.ant-pagination-total-text')?.innerText);
+                const m=totalText.match(/(?:共)?\\s*(\\d+)\\s*条/), total=m?Number(m[1]):null;
+                const sizeText=clean(wrapper.querySelector('.ant-pagination-options-size-changer .ant-select-selection-selected-value')?.innerText||wrapper.querySelector('.ant-pagination-options-size-changer .ant-select-selection')?.innerText);
+                const sm=sizeText.match(/(\\d+)/), size=sm?Number(sm[1]):rows.length;
+                const pages=total!==null&&size>0?Math.ceil(total/size):current;
+                return {found:true,columns,rows,pagination:{current_page:current,page_size:size,total,total_pages:Math.max(1,pages)}};
+            }
+        }
+        return {found:false};
+    }""")
+    if not result.get("found"):
+        raise HTTPException(status_code=404, detail="未找到包含接入端口号、申请时间和申请状态的可见申请列表。")
+    return result
+
+
+async def read_all_product_application_pages(frame, page_obj):
+    first = await read_product_application_table(frame)
+    total_pages = (first.get("pagination") or {}).get("total_pages") or 1
+    if total_pages > 500:
+        raise HTTPException(status_code=400, detail=f"申请列表共 {total_pages} 页，超过单次安全上限 500 页。")
+    pages = [{"page":1,"row_count":len(first["rows"]),"rows":first["rows"]}]
+    all_rows = list(first["rows"])
+    columns = first["columns"]
+    for target in range(2, total_pages + 1):
+        previous = await frame.evaluate("""() => {
+            const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
+            for(const w of document.querySelectorAll('.ant-table-wrapper')){
+                const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return h.includes('接入端口号')&&h.includes('申请时间')&&h.includes('申请状态')});
+                if(t)return clean(t.innerText);
+            } return '';
+        }""")
+        next_button = frame.locator(".ant-table-wrapper:visible .ant-pagination-next:visible")
+        if await next_button.count()!=1 or "ant-pagination-disabled" in ((await next_button.get_attribute("class")) or ""):
+            raise HTTPException(status_code=502, detail=f"无法从第 {target-1} 页切换到第 {target} 页。")
+        await wait_between_actions()
+        await next_button.click(timeout=settings.browser_timeout_ms)
+        try:
+            await frame.wait_for_function("""({expected,previous})=>{
+                const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
+                for(const w of document.querySelectorAll('.ant-table-wrapper')){
+                    const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return h.includes('接入端口号')&&h.includes('申请时间')&&h.includes('申请状态')});
+                    if(!t||w.querySelector('.ant-spin-spinning'))continue;
+                    const a=w.querySelector('.ant-pagination-item-active');
+                    if(a&&a.textContent.trim()===String(expected)&&clean(t.innerText)!==previous)return true;
+                } return false;
+            }""",arg={"expected":target,"previous":previous},timeout=settings.browser_timeout_ms)
+            await page_obj.wait_for_timeout(350)
+        except PlaywrightError as exc:
+            raise HTTPException(status_code=504, detail=f"第 {target} 页翻页后未确认新数据加载完成，已停止读取。") from exc
+        result=await read_product_application_table(frame)
+        if (result.get("pagination") or {}).get("current_page")!=target:
+            raise HTTPException(status_code=502,detail=f"请求读取第 {target} 页，但当前页码不一致。")
+        if result["columns"]!=columns:
+            raise HTTPException(status_code=502,detail=f"第 {target} 页表头发生变化，已停止汇总。")
+        rows=result["rows"]
+        pages.append({"page":target,"row_count":len(rows),"rows":rows})
+        all_rows.extend(rows)
+    return pages,all_rows,columns
+
+
 def safe_original_name(raw: str | None, fallback: str) -> str:
     """保留上游原始文件名并去掉路径和非法字符；弹窗和业务列表会展示该文件名。"""
     name = Path(raw or "").name.strip()
@@ -857,6 +1027,108 @@ async def get_page_table_pages(
             "actual_end_page": pages[-1]["page"] if pages else None,
         },
         "message": "已按顺序读取各页；每页均经过单页接口的数据更新等待和页码核验。",
+    }
+
+
+
+
+@app.get("/api/page/product-order/query")
+async def query_product_order_applications_by_date(
+    start_date: str = Query(..., description="申请开始日期，格式 YYYY-MM-DD。"),
+    end_date: str = Query(..., description="申请结束日期，格式 YYYY-MM-DD。"),
+):
+    """进入“我的产品-产品订购申请”，按申请时间筛选并读取全部分页。"""
+    try:
+        start_value=date.fromisoformat(start_date)
+        end_value=date.fromisoformat(end_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400,detail="日期格式无效，请使用 YYYY-MM-DD。") from exc
+    if end_value<start_value:
+        raise HTTPException(status_code=400,detail="结束日期不能早于开始日期。")
+
+    async with browser_manager.operation_lock:
+        page_obj=await browser_manager.get_page(settings.browser_timeout_ms)
+        frame=await find_product_application_frame(page_obj,timeout_ms=2_000)
+        if frame is None:
+            try:
+                opened,message=await open_product_order_application(page_obj,settings.browser_timeout_ms)
+            except PlaywrightError as exc:
+                raise HTTPException(status_code=504,detail="进入产品订购申请页面失败："+str(exc)[:300]) from exc
+            if not opened:
+                raise HTTPException(status_code=404,detail=message)
+            frame=await find_product_application_frame(page_obj,timeout_ms=settings.browser_timeout_ms)
+        if frame is None:
+            raise HTTPException(status_code=404,detail="进入“我的产品-产品订购申请”后，未找到目标申请列表。")
+
+        picker=frame.locator("#cardinformation_applyDate")
+        inputs=picker.locator("input")
+        if await inputs.count()!=2:
+            raise HTTPException(status_code=422,detail="申请时间控件未找到预期的开始、结束两个输入框。")
+        try:
+            await picker.click(timeout=settings.browser_timeout_ms)
+            await frame.locator(".ant-calendar-picker-container").wait_for(state="visible",timeout=settings.browser_timeout_ms)
+            await choose_application_calendar_date(frame,start_value,0)
+            if await frame.locator(".ant-calendar-picker-container:visible").count()==0:
+                await inputs.nth(1).click(timeout=settings.browser_timeout_ms)
+                await frame.locator(".ant-calendar-picker-container").wait_for(state="visible",timeout=settings.browser_timeout_ms)
+            await choose_application_calendar_date(frame,end_value,1)
+
+            start_display=await inputs.nth(0).input_value()
+            end_display=await inputs.nth(1).input_value()
+            try:
+                selected_start=date.fromisoformat(start_display.strip().replace("/","-"))
+                selected_end=date.fromisoformat(end_display.strip().replace("/","-"))
+            except ValueError as exc:
+                raise HTTPException(status_code=422,detail=f"申请时间控件返回日期格式无法识别：{start_display!r} 至 {end_display!r}。") from exc
+            if selected_start!=start_value or selected_end!=end_value:
+                raise HTTPException(status_code=422,detail=f"申请时间选择值不匹配：实际为 {start_display!r} 至 {end_display!r}。")
+
+            form=frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
+            buttons=form.locator("button.ant-btn-primary").filter(has_text=re.compile(r"查\\s*询"))
+            if await buttons.count()!=1:
+                raise HTTPException(status_code=422,detail=f"申请列表查询按钮无法唯一定位，当前按钮：{await form.locator('button').all_inner_texts()!r}")
+            await wait_between_actions()
+            await buttons.click(timeout=settings.browser_timeout_ms)
+            await wait_between_actions()
+            await frame.wait_for_function("""()=>{
+                const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
+                for(const w of document.querySelectorAll('.ant-table-wrapper')){
+                    const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return h.includes('接入端口号')&&h.includes('申请时间')&&h.includes('申请状态')});
+                    if(t&&!w.querySelector('.ant-spin-spinning'))return true;
+                } return false;
+            }""",timeout=settings.browser_timeout_ms)
+            await page_obj.wait_for_timeout(800)
+            previous=None
+            stable=0
+            for _ in range(10):
+                fingerprint=await frame.evaluate("""()=>{
+                    const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
+                    for(const w of document.querySelectorAll('.ant-table-wrapper')){
+                        if(w.querySelector('.ant-spin-spinning'))continue;
+                        const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return h.includes('接入端口号')&&h.includes('申请时间')&&h.includes('申请状态')});
+                        if(t)return clean(t.innerText)+'|'+clean(w.querySelector('.ant-pagination-total-text')?.innerText);
+                    } return null;
+                }""")
+                if fingerprint and fingerprint==previous:
+                    stable+=1
+                    if stable>=2:break
+                else:stable=0
+                previous=fingerprint
+                await page_obj.wait_for_timeout(500)
+            else:
+                raise HTTPException(status_code=504,detail="申请时间查询后列表数据未能稳定，已停止读取。")
+        except HTTPException:
+            raise
+        except PlaywrightError as exc:
+            raise HTTPException(status_code=504,detail="设置申请时间或执行查询失败："+str(exc)[:300]) from exc
+
+        pages,rows,columns=await read_all_product_application_pages(frame,page_obj)
+
+    return {
+        "filters":{"start_date":start_value.isoformat(),"end_date":end_value.isoformat(),"time_field":"申请时间"},
+        "columns":columns,"pages":pages,"page_count":len(pages),"rows":rows,"row_count":len(rows),
+        "pagination":{"total_pages":len(pages),"read_pages":len(pages)},
+        "message":"已按申请时间筛选产品订购申请列表，并根据实际分页总数顺序读取全部记录。"
     }
 
 
