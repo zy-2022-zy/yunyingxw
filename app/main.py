@@ -1084,7 +1084,7 @@ async def query_product_order_applications_by_date(
                 raise HTTPException(status_code=422,detail=f"申请时间选择值不匹配：实际为 {start_display!r} 至 {end_display!r}。")
 
             form=frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
-            buttons=form.locator("button.ant-btn-primary").filter(has_text=re.compile(r"查\\s*询"))
+            buttons=form.locator("button.ant-btn-primary").filter(has_text=re.compile(r"查\s*询"))
             if await buttons.count()!=1:
                 raise HTTPException(status_code=422,detail=f"申请列表查询按钮无法唯一定位，当前按钮：{await form.locator('button').all_inner_texts()!r}")
             await wait_between_actions()
