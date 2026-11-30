@@ -38,7 +38,8 @@ python run.py
 | GET | `/api/health` | 检查 FastAPI 服务是否正常运行 |
 | GET | `/api/browser/status` | 查看 Chrome/CDP 连接状态，不会启动浏览器 |
 | POST | `/api/product-order/batch-import` | 上游 Agent 一次性提交任务信息、账号密码和两个文件；服务暂存文件、登录进入产品订购申请页面，并自动上传 Excel 与附件后点击确认 |
-| GET | `/api/page/dom` | 调试接口：读取当前页面和所有 Frame 的可见文本、控件及交互元素 |\n| GET | `/api/page/product-order/query` | 按申请时间筛选产品订购申请列表，并自动读取全部分页 |
+| GET | `/api/page/dom` | 调试接口：读取当前页面和所有 Frame 的可见文本、控件及交互元素 |
+| GET | `/api/page/product-order/query` | 按申请时间筛选产品订购申请列表，并自动读取全部分页 |
 
 旧的独立打开浏览器、单独登录和站点连通性检查接口已合并或移除，业务入口统一为批量订购任务接口。
 
@@ -89,4 +90,8 @@ BROWSER_TIMEOUT_MS=20000
 ```
 
 CDP 仅允许监听本机地址，不要将调试端口暴露到局域网或公网。服务停止时只断开 Playwright 连接，不主动关闭 Chrome，以便保留浏览器会话。
-\n\n### 产品订购申请列表查询\n\n调用 `GET /api/page/product-order/query`，传入 `start_date`、`end_date`（格式均为 `YYYY-MM-DD`）。服务会复用当前 Chrome 会话，进入“我的产品-产品订购申请”，按申请时间筛选并顺序读取全部分页。该接口只查询和读取列表，不会执行新增、导入、删除等操作。\n
+
+
+### 产品订购申请列表查询
+
+调用 `GET /api/page/product-order/query`，传入 `start_date`、`end_date`（格式均为 `YYYY-MM-DD`）。服务会复用当前 Chrome 会话，进入“我的产品-产品订购申请”，按申请时间筛选并顺序读取全部分页。该接口只查询和读取列表，不会执行新增、导入、删除等操作。
