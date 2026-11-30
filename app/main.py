@@ -1098,7 +1098,7 @@ async def read_product_application_detail_fields(frame):
     """从详情页描述表格中按字段名称读取错误码和报备标志。"""
     return await frame.evaluate(
         """() => {
-            const clean = value => (value || '').replace(/\\\\s+/g, ' ').trim();
+            const clean = value => (value || '').replace(/\\s+/g, ' ').trim();
             const visible = element => {
                 const style = getComputedStyle(element);
                 const rect = element.getBoundingClientRect();
