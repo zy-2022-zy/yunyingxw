@@ -1011,10 +1011,23 @@ async def query_page_table_by_date(
             # 确认控件内部值已由日历交互更新，绝不直接改写 readonly 输入框。
             start_display = await date_inputs.nth(0).input_value()
             end_display = await date_inputs.nth(1).input_value()
-            if start_value.strftime("%Y-%m-%d") not in start_display or end_value.strftime("%Y-%m-%d") not in end_display:
+            # Ant Design 控件实际显示格式为 YYYY/MM/DD；统一转换后再与请求日期比较。
+            try:
+                selected_start = date.fromisoformat(start_display.strip().replace("/", "-"))
+                selected_end = date.fromisoformat(end_display.strip().replace("/", "-"))
+            except ValueError as exc:
                 raise HTTPException(
                     status_code=422,
-                    detail=f"日期选择后控件值校验失败：开始值={start_display!r}，结束值={end_display!r}。",
+                    detail=f"日期选择后控件返回了无法识别的日期格式：开始值={start_display!r}，结束值={end_display!r}。",
+                ) from exc
+            if selected_start != start_value or selected_end != end_value:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"日期选择后控件值与请求不一致："
+                        f"请求开始={start_value.isoformat()}，实际开始={start_display!r}；"
+                        f"请求结束={end_value.isoformat()}，实际结束={end_display!r}。"
+                    ),
                 )
             await wait_between_actions()
 
