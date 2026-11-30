@@ -1150,7 +1150,7 @@ async def open_read_and_return_product_application_detail(
         cell_values = []
         for cell_index in range(await cells.count()):
             cell_values.append(
-                re.sub(r"\\s+", " ", (await cells.nth(cell_index).inner_text()).strip())
+                re.sub(r"\s+", " ", (await cells.nth(cell_index).inner_text()).strip())
             )
         if access_port not in cell_values:
             continue
@@ -1158,7 +1158,7 @@ async def open_read_and_return_product_application_detail(
         controls = row.locator("button:visible, a:visible, [role='button']:visible")
         for control_index in range(await controls.count()):
             control = controls.nth(control_index)
-            control_text = re.sub(r"\\s+", "", (await control.inner_text()).strip())
+            control_text = re.sub(r"\s+", "", (await control.inner_text()).strip())
             if control_text == "详情":
                 matching_detail_buttons.append(control)
 
@@ -1173,19 +1173,19 @@ async def open_read_and_return_product_application_detail(
 
     await wait_between_actions()
     await matching_detail_buttons[0].click(timeout=settings.browser_timeout_ms)
+
+    detail_error = None
+    fields = {}
     try:
         await frame.wait_for_function(
             """() => [...document.querySelectorAll('.ant-descriptions-item-label')]
                 .some(element => (element.innerText || '').replace(/\\s+/g, ' ').trim() === '错误码')""",
             timeout=settings.browser_timeout_ms,
         )
-    except PlaywrightError as exc:
-        raise HTTPException(
-            status_code=504,
-            detail=f"端口号 {access_port} 点击详情后未找到“错误码”字段。",
-        ) from exc
+        fields = await read_product_application_detail_fields(frame)
+    except Exception as exc:
+        detail_error = f"详情页面加载或字段读取失败：{str(exc)[:300]}"
 
-    fields = await read_product_application_detail_fields(frame)
     error_info = fields.get("error_code") or {}
     report_info = fields.get("report_flag") or {}
     error_code = error_info.get("value")
@@ -1196,7 +1196,7 @@ async def open_read_and_return_product_application_detail(
     candidates = frame.locator("button:visible, a:visible, [role='button']:visible")
     for index in range(await candidates.count()):
         candidate = candidates.nth(index)
-        label = re.sub(r"\\s+", "", (await candidate.inner_text()).strip())
+        label = re.sub(r"\s+", "", (await candidate.inner_text()).strip())
         if "返回" in label:
             return_controls.append(candidate)
 
@@ -1214,7 +1214,7 @@ async def open_read_and_return_product_application_detail(
             raise HTTPException(
                 status_code=502,
                 detail=(
-                    f"端口号 {access_port} 的详情已读取，但未找到唯一的“返回”按钮，"
+                    f"端口号 {access_port} 的详情已打开，但未找到唯一的“返回”按钮，"
                     "也未找到可唯一关闭的详情弹窗/抽屉；为避免误操作，已停止后续详情处理。"
                 ),
             )
@@ -1239,6 +1239,8 @@ async def open_read_and_return_product_application_detail(
             detail=f"端口号 {access_port} 详情读取后未能返回产品订购申请列表。",
         ) from exc
 
+    if detail_error:
+        raise HTTPException(status_code=422, detail=f"端口号 {access_port}：{detail_error}")
     if error_info.get("matches") != 1:
         raise HTTPException(
             status_code=422,
@@ -1257,7 +1259,6 @@ async def open_read_and_return_product_application_detail(
 
     await page_obj.wait_for_timeout(250)
     return {"错误码": error_code, "报备标志": report_flag or ""}
-
 
 
 @app.get("/api/page/product-order/query")
@@ -1402,6 +1403,17 @@ async def query_product_order_applications_by_date(
                         result["报备标志"] = detail.get("报备标志", "")
                         result["失败原因"] = detail.get("错误码", "")
                     except HTTPException as exc:
+                        # 只有确认已返回列表，才继续处理下一条草稿；否则停止，避免在详情页误操作。
+                        try:
+                            await read_product_application_table(frame)
+                        except HTTPException as list_exc:
+                            raise HTTPException(
+                                status_code=502,
+                                detail=(
+                                    f"端口号 {access_port} 的详情处理未能恢复申请列表，"
+                                    f"已停止后续记录处理。详情错误：{exc.detail}；列表状态：{list_exc.detail}"
+                                ),
+                            ) from list_exc
                         result["失败原因"] = f"详情读取失败：{exc.detail}"
                         result["详情读取状态"] = "失败"
                     else:
