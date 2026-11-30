@@ -697,8 +697,7 @@ async def health():
 
 
 @app.get("/api/browser/status")
-async def get_browser_status():
-    """接口用途：查看专用 Chrome/CDP 连接状态；不会主动启动浏览器。"""
+async def get_browser_status():    """接口用途：查看专用 Chrome/CDP 连接状态；不会主动启动浏览器。"""
     return browser_manager.status()
 
 
@@ -1397,8 +1396,7 @@ async def open_read_and_return_product_application_detail(
         for cell_index in range(await cells.count()):
             cell_values.append(
                 re.sub(r"\s+", " ", (await cells.nth(cell_index).inner_text()).strip())
-            )
-        if access_port not in cell_values:
+            )        if access_port not in cell_values:
             continue
 
         row_key = await row.get_attribute("data-row-key")
@@ -2097,8 +2095,7 @@ async def _verify_port_status(port: str, relation_by_port: dict, application_by_
 
     draft_rows = [r for r in application_rows if str(r.get("申请状态") or "").strip() == "草稿"]
     if draft_rows:
-        reasons = [
-            str(r.get("失败原因") or "").strip()
+        reasons = [            str(r.get("失败原因") or "").strip()
             for r in draft_rows
             if str(r.get("失败原因") or "").strip()
         ]
@@ -2768,4 +2765,7 @@ async def query_page_table_failures_by_date(
         "skipped_without_failures": skipped_without_failures,
         "results": processed_parents,
         "message": "已按状态时间查询全部分页；对所有具有结果文件标识的记录下载并解析 Excel；错单原因为空或含“处理成功”/“导入成功”归入成功明细，其余（如“导入失败: 原因”）归入失败明细并记录错单原因；解析结果与列表页失败记录数交叉核对，不一致时会标注解析核对提示。",
-    }\n\n# Serve the browser-based management UI after registering all API routes.\napp.mount("/", StaticFiles(directory=Path(__file__).resolve().parent.parent / "static", html=True), name="frontend")\n
+    }
+
+# Serve the browser-based management UI after registering all API routes.
+app.mount("/", StaticFiles(directory=Path(__file__).resolve().parent.parent / "static", html=True), name="frontend")
