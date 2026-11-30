@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from openpyxl import load_workbook
 from playwright.async_api import Error as PlaywrightError
 
 from app.browser import browser_manager
@@ -1139,4 +1140,200 @@ async def query_page_table_by_date(
             "read_pages": len(pages),
         },
         "message": "已按指定状态时间范围执行查询，并根据实际分页总数顺序读取全部数据。",
+    }
+
+
+
+def _excel_value_to_text(value):
+    """将 Excel 单元格值转换为文本，避免端口号被格式化为科学计数法。"""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else format(value, ".15g")
+    return str(value).strip()
+
+
+def _parse_batch_result_excel(file_path: Path) -> dict:
+    """解析批量处理结果 Excel：A/H/I/BD 列分别为客户名、接入端口、网关端口、错单原因。"""
+    workbook = load_workbook(filename=file_path, data_only=True, read_only=False)
+    try:
+        worksheet = workbook[workbook.sheetnames[0]]
+        success_details = []
+        failure_details = []
+
+        for row_number in range(2, worksheet.max_row + 1):
+            customer_name = _excel_value_to_text(worksheet.cell(row=row_number, column=1).value)
+            access_port = _excel_value_to_text(worksheet.cell(row=row_number, column=8).value)
+            gateway_port = _excel_value_to_text(worksheet.cell(row=row_number, column=9).value)
+            error_reason = _excel_value_to_text(worksheet.cell(row=row_number, column=56).value)
+
+            if not any((customer_name, access_port, gateway_port, error_reason)):
+                continue
+
+            detail = {
+                "集团客户名称": customer_name,
+                "接入端口号": access_port,
+                "网关开通端口号": gateway_port,
+            }
+            if "导入成功" in error_reason:
+                success_details.append(detail)
+            else:
+                failure_details.append({
+                    **detail,
+                    "错单原因": error_reason,
+                })
+
+        return {
+            "成功数量": len(success_details),
+            "失败数量": len(failure_details),
+            "成功明细": success_details,
+            "失败明细": failure_details,
+        }
+    finally:
+        workbook.close()
+
+
+def _to_nonnegative_int(value) -> int:
+    try:
+        return max(0, int(str(value).strip()))
+    except (TypeError, ValueError):
+        return 0
+
+
+@app.get("/api/page/table/query-failures")
+async def query_page_table_failures_by_date(
+    start_date: str = Query(..., description="开始日期，格式 YYYY-MM-DD。"),
+    end_date: str = Query(..., description="结束日期，格式 YYYY-MM-DD。"),
+):
+    """按状态时间查询全部分页，并下载失败记录的 Excel，返回按原文件名分组的成功/失败明细。"""
+    # 复用现有状态时间查询、表格刷新等待和动态分页逻辑，不重复实现日期控件操作。
+    query_result = await query_page_table_by_date(start_date=start_date, end_date=end_date)
+    pages = query_result.get("pages") or []
+    download_root = Path(tempfile.gettempdir()) / "yunyingxw_downloads"
+    download_root.mkdir(parents=True, exist_ok=True)
+
+    processed_parents = []
+    skipped_without_failures = 0
+
+    for page_info in pages:
+        page_number = page_info.get("page")
+        # 先切换并确认当前页数据已更新，再在该页逐行触发下载。
+        await get_page_table(page=page_number)
+
+        async with browser_manager.operation_lock:
+            page_obj = await browser_manager.get_page(settings.browser_timeout_ms)
+            frame = await find_batch_result_frame(page_obj)
+            if frame is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"读取第 {page_number} 页下载按钮时，未找到批量处理结果查询 Frame。",
+                )
+
+            table = frame.locator(".ant-table-wrapper table:visible, table:visible").first
+            header_cells = table.locator("thead tr:last-child th")
+            header_names = [
+                re.sub(r"\\s+", " ", (await header_cells.nth(i).inner_text()).strip())
+                for i in range(await header_cells.count())
+            ]
+            required_columns = ["待处理文件原文件名", "失败记录数", "结果文件标识", "操作类型"]
+            # 页面实际表头可能显示“失败记录数”或“失败记录数”对应的字段名；
+            # 兼容当前接口返回列名“失败记录数”，不按固定列序盲目点击。
+            missing = [name for name in required_columns if name not in header_names]
+            if missing:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"第 {page_number} 页表格缺少必要列：{missing}；实际表头：{header_names}",
+                )
+
+            filename_index = header_names.index("待处理文件原文件名")
+            failed_index = header_names.index("失败记录数")
+            result_id_index = header_names.index("结果文件标识")
+            action_index = header_names.index("操作类型")
+            rows = page_info.get("rows") or []
+
+            for row_data in rows:
+                failed_count = _to_nonnegative_int(row_data.get("失败记录数"))
+                if failed_count <= 0:
+                    skipped_without_failures += 1
+                    continue
+
+                filename = str(row_data.get("待处理文件原文件名") or "").strip()
+                result_id = str(row_data.get("结果文件标识") or "").strip()
+                parent = {
+                    **row_data,
+                    "成功数量": 0,
+                    "失败数量": 0,
+                    "成功明细": [],
+                    "失败明细": [],
+                }
+
+                if not result_id:
+                    parent["下载解析状态"] = "下载失败"
+                    parent["处理错误"] = "该记录失败记录数大于 0，但结果文件标识为空，无法定位下载文件。"
+                    processed_parents.append(parent)
+                    continue
+
+                # 通过同一行中的原文件名 + 结果文件标识定位下载按钮，避免下载错行。
+                body_rows = table.locator("tbody tr.ant-table-row")
+                target_row = None
+                for row_index in range(await body_rows.count()):
+                    candidate = body_rows.nth(row_index)
+                    cells = candidate.locator(":scope > td")
+                    if await cells.count() <= max(filename_index, result_id_index, action_index):
+                        continue
+                    candidate_filename = (await cells.nth(filename_index).inner_text()).strip()
+                    candidate_result_id = (await cells.nth(result_id_index).inner_text()).strip()
+                    if candidate_filename == filename and candidate_result_id == result_id:
+                        target_row = candidate
+                        break
+
+                if target_row is None:
+                    parent["下载解析状态"] = "下载失败"
+                    parent["处理错误"] = "当前页未找到与文件名和结果文件标识同时匹配的表格行。"
+                    processed_parents.append(parent)
+                    continue
+
+                action_cell = target_row.locator(":scope > td").nth(action_index)
+                download_button = action_cell.get_by_text("下载", exact=True)
+                if await download_button.count() != 1 or not await download_button.is_visible():
+                    parent["下载解析状态"] = "下载失败"
+                    parent["处理错误"] = "匹配到的记录行中没有唯一可见的“下载”入口。"
+                    processed_parents.append(parent)
+                    continue
+
+                saved_path = download_root / f"{uuid.uuid4().hex}.xlsx"
+                try:
+                    await wait_between_actions()
+                    async with page_obj.expect_download(timeout=30_000) as download_event:
+                        await download_button.click(timeout=settings.browser_timeout_ms)
+                    download = await download_event.value
+                    await download.save_as(str(saved_path))
+
+                    parsed_details = _parse_batch_result_excel(saved_path)
+                    parent.update(parsed_details)
+                    parent["下载解析状态"] = "成功"
+                    parent["下载文件名"] = download.suggested_filename or filename
+                except Exception as exc:
+                    parent["下载解析状态"] = "解析失败" if saved_path.exists() else "下载失败"
+                    parent["处理错误"] = str(exc)[:500]
+                finally:
+                    try:
+                        saved_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+                processed_parents.append(parent)
+
+    return {
+        "filters": query_result.get("filters"),
+        "page_count": query_result.get("page_count", 0),
+        "query_row_count": query_result.get("row_count", 0),
+        "processed_file_count": len(processed_parents),
+        "skipped_without_failures": skipped_without_failures,
+        "results": processed_parents,
+        "message": "已按状态时间查询全部分页；仅下载失败记录数大于 0 的结果文件，并按“错单原因”包含“导入成功”分类成功明细，其余归入失败明细。",
     }
