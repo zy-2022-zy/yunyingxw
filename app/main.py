@@ -166,10 +166,13 @@ async def find_batch_result_frame(page):
     active_tab = page.locator(".ant-tabs-tab-active")
     try:
         active_count = await active_tab.count()
-        if active_count and not any(
-            "批量处理结果查询" in (await active_tab.nth(i).inner_text()).strip()
-            for i in range(active_count)
-        ):
+        active_tab_texts = []
+        for index in range(active_count):
+            try:
+                active_tab_texts.append((await active_tab.nth(index).inner_text()).strip())
+            except PlaywrightError:
+                continue
+        if active_count and not any("批量处理结果查询" in text for text in active_tab_texts):
             return None
     except PlaywrightError:
         return None
