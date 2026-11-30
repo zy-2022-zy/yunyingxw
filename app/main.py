@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.staticfiles import StaticFiles
 from openpyxl import load_workbook
 from playwright.async_api import Error as PlaywrightError
 
@@ -2767,4 +2768,4 @@ async def query_page_table_failures_by_date(
         "skipped_without_failures": skipped_without_failures,
         "results": processed_parents,
         "message": "已按状态时间查询全部分页；对所有具有结果文件标识的记录下载并解析 Excel；错单原因为空或含“处理成功”/“导入成功”归入成功明细，其余（如“导入失败: 原因”）归入失败明细并记录错单原因；解析结果与列表页失败记录数交叉核对，不一致时会标注解析核对提示。",
-    }
+    }\n\n# Serve the browser-based management UI after registering all API routes.\napp.mount("/", StaticFiles(directory=Path(__file__).resolve().parent.parent / "static", html=True), name="frontend")\n
