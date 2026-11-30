@@ -1124,11 +1124,88 @@ async def query_product_order_applications_by_date(
 
         pages,rows,columns=await read_all_product_application_pages(frame,page_obj)
 
+    # 对接口实际拿到的数据做结构和关键字段校验，不依赖 PowerShell 的中文显示效果。
+    required_columns = ["接入端口号", "申请时间", "申请状态"]
+    missing_columns = [name for name in required_columns if name not in columns]
+    issues = []
+    invalid_rows = []
+    page_checks = []
+
+    for page_info in pages:
+        page_number = page_info.get("page")
+        page_rows = page_info.get("rows") or []
+        declared_count = page_info.get("row_count")
+        page_ok = declared_count == len(page_rows)
+        page_checks.append({
+            "page": page_number,
+            "declared_row_count": declared_count,
+            "actual_row_count": len(page_rows),
+            "passed": page_ok,
+        })
+        if not page_ok:
+            issues.append({
+                "type": "page_row_count_mismatch",
+                "page": page_number,
+                "message": "分页声明的记录数与实际返回的记录数不一致。",
+            })
+
+    if missing_columns:
+        issues.append({
+            "type": "missing_required_columns",
+            "columns": missing_columns,
+            "message": "申请列表缺少必要字段列。",
+        })
+
+    for index, row in enumerate(rows, start=1):
+        missing_fields = [
+            field for field in required_columns
+            if not str(row.get(field) or "").strip()
+        ]
+        if missing_fields:
+            invalid_rows.append({
+                "row_index": index,
+                "missing_fields": missing_fields,
+            })
+
+    if invalid_rows:
+        issues.append({
+            "type": "empty_required_values",
+            "count": len(invalid_rows),
+            "details": invalid_rows[:100],
+            "message": "部分记录的接入端口号、申请时间或申请状态为空。",
+        })
+
+    actual_page_row_count = sum(len(item.get("rows") or []) for item in pages)
+    row_count_consistent = actual_page_row_count == len(rows)
+    if not row_count_consistent:
+        issues.append({
+            "type": "aggregate_row_count_mismatch",
+            "page_rows_count": actual_page_row_count,
+            "returned_row_count": len(rows),
+            "message": "分页记录汇总数量与接口总记录数不一致。",
+        })
+
+    validation_passed = not issues
+    validation = {
+        "status": "passed" if validation_passed else "failed",
+        "passed": validation_passed,
+        "checked_rows": len(rows),
+        "valid_rows": len(rows) - len(invalid_rows),
+        "invalid_row_count": len(invalid_rows),
+        "required_columns": required_columns,
+        "missing_columns": missing_columns,
+        "row_count_consistent": row_count_consistent,
+        "page_checks": page_checks,
+        "issues": issues,
+        "message": "数据结构及关键字段校验通过。" if validation_passed else "数据校验发现问题，请查看 issues。",
+    }
+
     return {
         "filters":{"start_date":start_value.isoformat(),"end_date":end_value.isoformat(),"time_field":"申请时间"},
         "columns":columns,"pages":pages,"page_count":len(pages),"rows":rows,"row_count":len(rows),
         "pagination":{"total_pages":len(pages),"read_pages":len(pages)},
-        "message":"已按申请时间筛选产品订购申请列表，并根据实际分页总数顺序读取全部记录。"
+        "validation": validation,
+        "message":"已按申请时间筛选产品订购申请列表，读取全部分页并完成关键字段完整性校验。"
     }
 
 
