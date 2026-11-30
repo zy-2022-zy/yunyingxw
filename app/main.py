@@ -1141,9 +1141,11 @@ async def open_read_and_return_product_application_detail(
     page_obj, frame, access_port: str
 ):
     """按端口号关联普通数据列与固定操作列，打开详情读取错误字段后返回列表。"""
-    visible_rows = frame.locator("tr.ant-table-row:visible")
+    # 先在所有可见表格行中按端口号找到数据行。固定列与普通列可能是两个独立 table，
+    # 固定列行有时不带 ant-table-row 类，因此这里不限定该 class。
+    visible_rows = frame.locator("tr:visible")
     matching_row_keys = []
-    same_row_detail_buttons = []
+    fallback_rows = []
 
     for row_index in range(await visible_rows.count()):
         row = visible_rows.nth(row_index)
@@ -1151,7 +1153,7 @@ async def open_read_and_return_product_application_detail(
         cell_values = []
         for cell_index in range(await cells.count()):
             cell_values.append(
-                re.sub(r"\s+", " ", (await cells.nth(cell_index).inner_text()).strip())
+                re.sub(r"\\s+", " ", (await cells.nth(cell_index).inner_text()).strip())
             )
         if access_port not in cell_values:
             continue
@@ -1161,39 +1163,49 @@ async def open_read_and_return_product_application_detail(
             if row_key not in matching_row_keys:
                 matching_row_keys.append(row_key)
         else:
-            controls = row.locator("button:visible, a:visible, [role='button']:visible")
-            for control_index in range(await controls.count()):
-                control = controls.nth(control_index)
-                control_text = re.sub(r"\s+", "", (await control.inner_text()).strip())
-                if control_text == "详情":
-                    same_row_detail_buttons.append(control)
+            fallback_rows.append(row)
 
-    matching_detail_buttons = list(same_row_detail_buttons)
-    # Ant Design 固定操作列可能与端口号数据列位于两个独立 table；
-    # 通过相同 data-row-key 关联，避免只在普通数据行内查找导致漏掉详情按钮。
+    # 操作入口在部分页面中是纯 span/div 文本，并非 button、a 或 role=button。
+    # 因此直接在同 data-row-key 的固定列行中查找精确文本“详情”。
+    candidate_rows = []
     for row_key in matching_row_keys:
-        linked_rows = frame.locator(
-            f'tr.ant-table-row:visible[data-row-key="{row_key}"]'
-        )
+        linked_rows = frame.locator(f'tr[data-row-key="{row_key}"]:visible')
         for linked_index in range(await linked_rows.count()):
-            linked_row = linked_rows.nth(linked_index)
-            controls = linked_row.locator("button:visible, a:visible, [role='button']:visible")
-            for control_index in range(await controls.count()):
-                control = controls.nth(control_index)
-                control_text = re.sub(r"\s+", "", (await control.inner_text()).strip())
-                if control_text == "详情":
-                    matching_detail_buttons.append(control)
+            candidate_rows.append(linked_rows.nth(linked_index))
+    candidate_rows.extend(fallback_rows)
 
-    # 同一 DOM 控件可能经固定列扫描重复出现，按元素句柄去重。
+    matching_detail_buttons = []
+    for candidate_row in candidate_rows:
+        detail_texts = candidate_row.get_by_text("详情", exact=True)
+        for detail_index in range(await detail_texts.count()):
+            detail = detail_texts.nth(detail_index)
+            if not await detail.is_visible():
+                continue
+            label = re.sub(r"\\s+", "", (await detail.inner_text()).strip())
+            if label == "详情":
+                matching_detail_buttons.append(detail)
+
+    # 固定列可能存在重复渲染，按 DOM 节点路径去重。
     unique_detail_buttons = []
-    seen_handles = set()
+    seen_paths = set()
     for button in matching_detail_buttons:
-        handle = await button.element_handle()
-        if handle is None:
-            continue
-        identity = await handle.evaluate("(element) => element")
-        if identity not in seen_handles:
-            seen_handles.add(identity)
+        path = await button.evaluate(
+            """element => {
+                const parts = [];
+                let node = element;
+                while (node && node.nodeType === 1) {
+                    let index = 0;
+                    for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+                        if (sibling.tagName === node.tagName) index++;
+                    }
+                    parts.unshift(node.tagName + ':' + index);
+                    node = node.parentElement;
+                }
+                return parts.join('/');
+            }"""
+        )
+        if path not in seen_paths:
+            seen_paths.add(path)
             unique_detail_buttons.append(button)
     matching_detail_buttons = unique_detail_buttons
 
