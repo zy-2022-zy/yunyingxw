@@ -186,6 +186,79 @@ async def choose_application_calendar_date(frame, target_date: date, panel_index
     await wait_between_actions()
 
 
+async def fill_application_date_filter(frame, start_value: date, end_value: date):
+    """在产品订购申请列表的筛选表单中填入申请时间范围；只填写、不点击查询。
+
+    详情页返回后系统会执行一次默认查询并重置日期筛选，
+    所以每次（包括逐个草稿的端口号查询前）都要重新填时间。
+    返回包含该时间控件（以及“展开”后的其余筛选项）的查询表单 locator。
+    """
+    picker = frame.locator("#cardinformation_applyDate")
+    try:
+        # 申请时间控件在高级筛选里，默认折叠；必要时先点“展开”。
+        if not await picker.is_visible():
+            hidden_form = frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
+            expand_text = hidden_form.get_by_text("展开", exact=True)
+            visible_expand = []
+            for index in range(await expand_text.count()):
+                item = expand_text.nth(index)
+                if await item.is_visible():
+                    visible_expand.append(item)
+            if len(visible_expand) != 1:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"申请时间筛选项当前处于折叠状态，但无法唯一定位可见的“展开”入口（找到 {len(visible_expand)} 个）。",
+                )
+            await wait_between_actions()
+            await visible_expand[0].click(timeout=settings.browser_timeout_ms)
+            await wait_between_actions()
+            await picker.wait_for(state="visible", timeout=settings.browser_timeout_ms)
+
+        inputs = picker.locator("input")
+        if await inputs.count() != 2:
+            raise HTTPException(status_code=422, detail="申请时间控件未找到预期的开始、结束两个输入框。")
+        await picker.click(timeout=settings.browser_timeout_ms)
+        await frame.locator(".ant-calendar-picker-container").wait_for(state="visible", timeout=settings.browser_timeout_ms)
+        await choose_application_calendar_date(frame, start_value, 0)
+        if await frame.locator(".ant-calendar-picker-container:visible").count() == 0:
+            await inputs.nth(1).click(timeout=settings.browser_timeout_ms)
+            await frame.locator(".ant-calendar-picker-container").wait_for(state="visible", timeout=settings.browser_timeout_ms)
+        await choose_application_calendar_date(frame, end_value, 1)
+
+        start_display = await inputs.nth(0).input_value()
+        end_display = await inputs.nth(1).input_value()
+        try:
+            selected_start = date.fromisoformat(start_display.strip().replace("/", "-"))
+            selected_end = date.fromisoformat(end_display.strip().replace("/", "-"))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"申请时间控件返回日期格式无法识别：{start_display!r} 至 {end_display!r}。") from exc
+        if selected_start != start_value or selected_end != end_value:
+            raise HTTPException(status_code=422, detail=f"申请时间选择值不匹配：实际为 {start_display!r} 至 {end_display!r}。")
+    except HTTPException:
+        raise
+    except PlaywrightError as exc:
+        raise HTTPException(status_code=504, detail="填写申请时间筛选失败：" + str(exc)[:300]) from exc
+
+    return frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
+
+
+async def find_application_port_input(query_form):
+    """在查询表单中按标签“端口号”唯一定位输入框；找不到返回 None。"""
+    form_items = query_form.locator(".ant-form-item")
+    for item_index in range(await form_items.count()):
+        item = form_items.nth(item_index)
+        label = item.locator(".ant-form-item-label")
+        if await label.count() == 0:
+            continue
+        label_text = re.sub(r"\s+", "", (await label.inner_text()).strip()).rstrip(":：")
+        if label_text == "端口号":
+            inputs = item.locator("input:visible")
+            if await inputs.count() == 1:
+                return inputs.first
+            return None
+    return None
+
+
 async def read_product_application_table(frame):
     """读取产品订购申请当前页，按表头识别目标表格。"""
     result = await frame.evaluate("""() => {
@@ -1094,6 +1167,30 @@ async def switch_product_application_page(frame, page_obj, target_page: int):
         current_page = expected
 
 
+def parse_error_code_text(raw: str) -> dict:
+    """把详情页“错误码”的复合文本拆成错误码和失败原因。
+
+    页面中的典型格式：“0:【风险库校验】企业证件为高风险企业证件，不允许录入，来源：集团管控”。
+    只保留错误码编号和失败原因，来源等信息直接丢弃。
+    格式不匹配时，错误码留空，原文整体作为失败原因保留。
+    """
+    text = re.sub(r"\s+", " ", (raw or "").strip())
+    result = {"错误码": "", "失败原因": text}
+
+    code_match = re.match(r"^(\S+?)\s*[:：]\s*(.*)$", text)
+    reason = text
+    if code_match and code_match.group(2):
+        result["错误码"] = code_match.group(1)
+        reason = code_match.group(2).strip()
+
+    # 丢弃结尾的“，来源：xxx”片段，不单独输出也不保留在原因里。
+    source_match = re.search(r"[，,、]\s*来源\s*[:：]\s*[^，,、]+$", reason)
+    if source_match:
+        reason = reason[: source_match.start()].strip().rstrip("，,、；;")
+    result["失败原因"] = reason or text
+    return result
+
+
 async def read_product_application_detail_fields(frame):
     """从详情页描述表格中按字段名称读取错误码和报备标志。"""
     return await frame.evaluate(
@@ -1134,15 +1231,21 @@ async def read_product_application_detail_fields(frame):
                 }
                 const valueCell = findContentCell(labels[0]);
                 const content = valueCell?.querySelector('.ant-descriptions-item-content');
-                return {
-                    value: content ? clean(content.innerText) : null,
-                    matches: 1,
-                    content_found: !!content
-                };
+                if (!content) {
+                    return {value: null, matches: 1, content_found: false};
+                }
+                // antd 会把完整文本放进单元格内元素的 title 属性；可见文本可能因
+                // 省略号或换行被截断，因此同时读取 title，取更完整的那个作为值。
+                const inner_text = clean(content.innerText);
+                const titled = content.querySelector('[title]');
+                const title_text = titled ? clean(titled.getAttribute('title') || '') : '';
+                const value = title_text.length >= inner_text.length ? title_text : inner_text;
+                return {value, matches: 1, content_found: true};
             };
             return {
                 error_code: readField('错误码'),
-                report_flag: readField('报备标志')
+                report_flag: readField('报备标志'),
+                report_time: readField('报备时间')
             };
         }"""
     )
@@ -1382,7 +1485,12 @@ async def open_read_and_return_product_application_detail(
         )
 
     await page_obj.wait_for_timeout(250)
-    return {"错误码": error_code, "报备标志": report_flag or ""}
+    report_time = (fields.get("report_time") or {}).get("value") or ""
+    return {
+        "错误码": error_code,
+        "报备标志": report_flag or "",
+        "报备时间": report_time,
+    }
 
 
 @app.get("/api/page/product-order/query")
@@ -1413,53 +1521,11 @@ async def query_product_order_applications_by_date(
         if frame is None:
             raise HTTPException(status_code=404,detail="进入“我的产品-产品订购申请”后，未找到目标申请列表。")
 
-        picker=frame.locator("#cardinformation_applyDate")
-        # 产品订购申请页默认会折叠高级筛选项，申请时间控件虽然已存在于 DOM，
-        # 但处于隐藏状态。先检查可见性，必要时点击查询表单中的“展开”入口。
+        query_form=await fill_application_date_filter(frame,start_value,end_value)
         try:
-            if not await picker.is_visible():
-                form=frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
-                expand_text=form.get_by_text("展开", exact=True)
-                visible_expand=[]
-                for index in range(await expand_text.count()):
-                    item=expand_text.nth(index)
-                    if await item.is_visible():
-                        visible_expand.append(item)
-                if len(visible_expand)!=1:
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"申请时间筛选项当前处于折叠状态，但无法唯一定位可见的“展开”入口（找到 {len(visible_expand)} 个）。",
-                    )
-                await wait_between_actions()
-                await visible_expand[0].click(timeout=settings.browser_timeout_ms)
-                await wait_between_actions()
-                await picker.wait_for(state="visible",timeout=settings.browser_timeout_ms)
-
-            inputs=picker.locator("input")
-            if await inputs.count()!=2:
-                raise HTTPException(status_code=422,detail="申请时间控件未找到预期的开始、结束两个输入框。")
-            await picker.click(timeout=settings.browser_timeout_ms)
-            await frame.locator(".ant-calendar-picker-container").wait_for(state="visible",timeout=settings.browser_timeout_ms)
-            await choose_application_calendar_date(frame,start_value,0)
-            if await frame.locator(".ant-calendar-picker-container:visible").count()==0:
-                await inputs.nth(1).click(timeout=settings.browser_timeout_ms)
-                await frame.locator(".ant-calendar-picker-container").wait_for(state="visible",timeout=settings.browser_timeout_ms)
-            await choose_application_calendar_date(frame,end_value,1)
-
-            start_display=await inputs.nth(0).input_value()
-            end_display=await inputs.nth(1).input_value()
-            try:
-                selected_start=date.fromisoformat(start_display.strip().replace("/","-"))
-                selected_end=date.fromisoformat(end_display.strip().replace("/","-"))
-            except ValueError as exc:
-                raise HTTPException(status_code=422,detail=f"申请时间控件返回日期格式无法识别：{start_display!r} 至 {end_display!r}。") from exc
-            if selected_start!=start_value or selected_end!=end_value:
-                raise HTTPException(status_code=422,detail=f"申请时间选择值不匹配：实际为 {start_display!r} 至 {end_display!r}。")
-
-            form=frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
-            buttons=form.locator("button.ant-btn-primary:visible").filter(has_text=re.compile(r"查\s*询"))
+            buttons=query_form.locator("button.ant-btn-primary:visible").filter(has_text=re.compile(r"查\s*询"))
             if await buttons.count()!=1:
-                raise HTTPException(status_code=422,detail=f"申请列表查询按钮无法唯一定位，当前按钮：{await form.locator('button').all_inner_texts()!r}")
+                raise HTTPException(status_code=422,detail=f"申请列表查询按钮无法唯一定位，当前按钮：{await query_form.locator('button').all_inner_texts()!r}")
             await wait_between_actions()
             await buttons.click(timeout=settings.browser_timeout_ms)
             await wait_between_actions()
@@ -1514,12 +1580,18 @@ async def query_product_order_applications_by_date(
                     "申请页码": page_number,
                     "阶段结果": "待识别",
                     "报备标志": "",
+                    "报备时间": "",
+                    "错误码": "",
                     "失败原因": "",
                 }
 
                 if application_type == "新增" and application_status == "审核通过":
                     result["阶段结果"] = "成功"
                 elif application_type == "新增" and application_status == "草稿":
+                    result["阶段结果"] = "失败"
+                    result["详情读取状态"] = "待处理"
+                    draft_results.append(result)
+                elif application_type == "注销" and application_status == "草稿":
                     result["阶段结果"] = "失败"
                     result["详情读取状态"] = "待处理"
                     draft_results.append(result)
@@ -1532,38 +1604,9 @@ async def query_product_order_applications_by_date(
                     )
                 application_results.append(result)
 
-        # 表单中已有“端口号”筛选项。逐个填写端口号并查询，确保只在目标记录上点详情。
+        # 逐个草稿：详情页返回后系统会执行默认查询并重置申请时间筛选，
+        # 因此每个草稿查询前都重新填申请时间，再叠加端口号查询，确保只在目标记录上点详情。
         if draft_results:
-            picker = frame.locator("#cardinformation_applyDate")
-            query_form = frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
-            form_items = query_form.locator(".ant-form-item")
-            port_input = None
-            for item_index in range(await form_items.count()):
-                item = form_items.nth(item_index)
-                label = item.locator(".ant-form-item-label")
-                if await label.count() == 0:
-                    continue
-                label_text = re.sub(r"\s+", "", (await label.inner_text()).strip()).rstrip(":：")
-                if label_text == "端口号":
-                    inputs = item.locator("input:visible")
-                    if await inputs.count() == 1:
-                        port_input = inputs.first
-                    break
-            if port_input is None:
-                raise HTTPException(
-                    status_code=422,
-                    detail="已识别到草稿记录，但申请列表筛选表单中未能唯一定位“端口号”输入框。",
-                )
-
-            query_buttons = query_form.locator("button.ant-btn-primary:visible").filter(
-                has_text=re.compile(r"查\s*询")
-            )
-            if await query_buttons.count() != 1:
-                raise HTTPException(
-                    status_code=422,
-                    detail="按端口号查询时无法唯一定位申请列表的“查询”按钮。",
-                )
-
             for draft in draft_results:
                 access_port = draft["接入端口号"]
                 if not access_port:
@@ -1572,6 +1615,21 @@ async def query_product_order_applications_by_date(
                     continue
 
                 try:
+                    query_form = await fill_application_date_filter(frame, start_value, end_value)
+                    port_input = await find_application_port_input(query_form)
+                    if port_input is None:
+                        raise HTTPException(
+                            status_code=422,
+                            detail="申请列表筛选表单中未能唯一定位“端口号”输入框。",
+                        )
+                    query_buttons = query_form.locator("button.ant-btn-primary:visible").filter(
+                        has_text=re.compile(r"查\s*询")
+                    )
+                    if await query_buttons.count() != 1:
+                        raise HTTPException(
+                            status_code=422,
+                            detail="按端口号查询时无法唯一定位申请列表的“查询”按钮。",
+                        )
                     await port_input.fill(access_port, timeout=settings.browser_timeout_ms)
                     await wait_between_actions()
                     await query_buttons.click(timeout=settings.browser_timeout_ms)
@@ -1610,8 +1668,12 @@ async def query_product_order_applications_by_date(
                     detail = await open_read_and_return_product_application_detail(
                         page_obj, frame, access_port
                     )
+                    error_text = detail.get("错误码", "")
+                    parsed = parse_error_code_text(error_text)
                     draft["报备标志"] = detail.get("报备标志", "")
-                    draft["失败原因"] = detail.get("错误码", "")
+                    draft["报备时间"] = detail.get("报备时间", "")
+                    draft["错误码"] = parsed["错误码"]
+                    draft["失败原因"] = parsed["失败原因"]
                     draft["详情读取状态"] = "成功"
                 except HTTPException as exc:
                     try:
@@ -1713,7 +1775,7 @@ async def query_product_order_applications_by_date(
         "success_count": sum(1 for item in application_results if item.get("阶段结果") == "成功"),
         "failure_count": sum(1 for item in application_results if item.get("阶段结果") == "失败"),
         "unrecognized_count": sum(1 for item in application_results if item.get("阶段结果") == "待识别"),
-        "message":"已按申请时间筛选产品订购申请列表，读取全部分页，并按申请类型和申请状态完成阶段判断；新增草稿记录已逐条读取详情错误码。"
+        "message":"已按申请时间筛选产品订购申请列表，读取全部分页，并按申请类型和申请状态完成阶段判断；新增或注销的草稿记录已逐条读取详情错误码。"
     }
 
 
