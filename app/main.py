@@ -51,10 +51,37 @@ async def find_unique_visible_text(page, text):
     return None, len(matches)
 
 
-async def open_product_order_application(page, timeout_ms: int):
-    """从主页面左侧菜单进入“我的产品”，再打开“产品订购申请”。"""
-    # DOM 已确认“我的产品”是主页面中的 Ant Design 菜单 li，
-    # 且具有稳定的 title 属性；不再用跨 Frame 文本搜索定位该菜单。
+async def click_visible_return_button(page) -> bool:
+    """点击当前唯一可见的“返 回”按钮，从业务子页面回到“我的产品”功能列表。
+
+    订购关系管理、产品订购申请等子页面停留时，功能入口文本不可见，
+    需要先返回列表。跨 Frame 只有一个可见“返 回”按钮时才点击。
+    """
+    matches = []
+    for frame in page.frames:
+        try:
+            buttons = frame.locator("button:visible").filter(has_text=re.compile(r"返\s*回"))
+            count = await buttons.count()
+            for index in range(count):
+                item = buttons.nth(index)
+                if await item.is_visible():
+                    matches.append(item)
+        except PlaywrightError:
+            continue
+    if len(matches) != 1:
+        return False
+    await matches[0].click(timeout=settings.browser_timeout_ms)
+    await wait_between_actions()
+    return True
+
+
+async def open_my_products_entry(page, timeout_ms: int, entry_text: str):
+    """从主页面左侧菜单进入“我的产品”，再打开指定的子入口页面。
+
+    DOM 已确认“我的产品”是主页面中的 Ant Design 菜单 li，且具有稳定的 title 属性。
+    子入口文本必须全页面唯一可见才点击，避免误选。
+    若“我的产品”停留在其他功能子页面（如订购关系管理），先点击“返 回”回到列表。
+    """
     my_products = page.locator('li.ant-menu-item[title="我的产品"]')
     await my_products.first.wait_for(state="visible", timeout=timeout_ms)
     my_products_count = await my_products.count()
@@ -65,18 +92,40 @@ async def open_product_order_application(page, timeout_ms: int):
     await wait_between_actions()
 
     # 点击菜单后业务内容可能异步加载到 Frame，继续跨 Frame 等待目标入口。
+    # 入口迟迟不出现时，通常是停留在其他功能子页面，点一次“返 回”回到列表。
     deadline_ms = 25_000
     elapsed_ms = 0
+    return_clicked = False
     while elapsed_ms < deadline_ms:
-        target_frame, target = await find_unique_visible_text(page, "产品订购申请")
+        target_frame, target = await find_unique_visible_text(page, entry_text)
         if target_frame is not None:
             await wait_between_actions()
             await target.click(timeout=timeout_ms)
-            return True, "已点击主页面“我的产品”，并打开“产品订购申请”。"
+            return True, f"已点击主页面“我的产品”，并打开“{entry_text}”。"
         if target > 1:
-            return False, "“产品订购申请”出现多个匹配入口，暂未点击，避免误选。"
+            return False, f"“{entry_text}”出现多个匹配入口，暂未点击，避免误选。"
+        if not return_clicked and elapsed_ms >= 3_000:
+            if await click_visible_return_button(page):
+                return_clicked = True
         await page.wait_for_timeout(500)
         elapsed_ms += 500
+
+    # 将实际页面状态带回接口响应，便于下一轮根据真实页面结构定位，
+    # 不输出 URL 查询参数，避免泄露会话信息。
+    frame_summary = []
+    for frame in page.frames:
+        try:
+            text = (await frame.locator("body").inner_text(timeout=2_000)).strip()
+            frame_summary.append(f"{frame.name or '主页面'}: {text[:180]}")
+        except PlaywrightError:
+            frame_summary.append(frame.name or "页面 Frame")
+    summary = "；".join(frame_summary)[:700]
+    return False, f"已点击“我的产品”，但等待 25 秒仍未找到“{entry_text}”入口。当前页面内容：{summary}"
+
+
+async def open_product_order_application(page, timeout_ms: int):
+    """从主页面左侧菜单进入“我的产品”，再打开“产品订购申请”。"""
+    return await open_my_products_entry(page, timeout_ms, "产品订购申请")
 
     # 将实际页面状态带回接口响应，便于下一轮根据真实页面结构定位，
     # 不输出 URL 查询参数，避免泄露会话信息。
@@ -93,8 +142,8 @@ async def open_product_order_application(page, timeout_ms: int):
 
 
 
-async def find_product_application_frame(page, timeout_ms: int = 20_000):
-    """识别当前可见的产品订购申请列表 Frame。"""
+async def find_adcesop_frame_with_columns(page, required_texts, timeout_ms: int = 20_000):
+    """识别当前可见且包含指定关键文本的业务 Frame（/adcesop，且所在 Tab 处于激活状态）。"""
     elapsed = 0
     while elapsed <= timeout_ms:
         for frame in list(page.frames):
@@ -117,7 +166,7 @@ async def find_product_application_frame(page, timeout_ms: int = 20_000):
                 if not active:
                     continue
                 body = await frame.locator("body").inner_text(timeout=1_500)
-                if all(x in body for x in ("接入端口号", "申请时间", "申请状态")):
+                if all(x in body for x in required_texts):
                     return frame
             except PlaywrightError:
                 continue
@@ -126,6 +175,13 @@ async def find_product_application_frame(page, timeout_ms: int = 20_000):
         await page.wait_for_timeout(500)
         elapsed += 500
     return None
+
+
+async def find_product_application_frame(page, timeout_ms: int = 20_000):
+    """识别当前可见的产品订购申请列表 Frame。"""
+    return await find_adcesop_frame_with_columns(
+        page, ("接入端口号", "申请时间", "申请状态"), timeout_ms
+    )
 
 
 async def choose_application_calendar_date(frame, target_date: date, panel_index: int):
@@ -186,37 +242,12 @@ async def choose_application_calendar_date(frame, target_date: date, panel_index
     await wait_between_actions()
 
 
-async def fill_application_date_filter(frame, start_value: date, end_value: date):
-    """在产品订购申请列表的筛选表单中填入申请时间范围；只填写、不点击查询。
-
-    详情页返回后系统会执行一次默认查询并重置日期筛选，
-    所以每次（包括逐个草稿的端口号查询前）都要重新填时间。
-    返回包含该时间控件（以及“展开”后的其余筛选项）的查询表单 locator。
-    """
-    picker = frame.locator("#cardinformation_applyDate")
+async def fill_range_date_filter(frame, picker, start_value: date, end_value: date, field_label: str = "时间"):
+    """在指定的日期范围控件中填入开始/结束日期并校验输入框实际值；只填写、不点击查询。"""
     try:
-        # 申请时间控件在高级筛选里，默认折叠；必要时先点“展开”。
-        if not await picker.is_visible():
-            hidden_form = frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
-            expand_text = hidden_form.get_by_text("展开", exact=True)
-            visible_expand = []
-            for index in range(await expand_text.count()):
-                item = expand_text.nth(index)
-                if await item.is_visible():
-                    visible_expand.append(item)
-            if len(visible_expand) != 1:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"申请时间筛选项当前处于折叠状态，但无法唯一定位可见的“展开”入口（找到 {len(visible_expand)} 个）。",
-                )
-            await wait_between_actions()
-            await visible_expand[0].click(timeout=settings.browser_timeout_ms)
-            await wait_between_actions()
-            await picker.wait_for(state="visible", timeout=settings.browser_timeout_ms)
-
         inputs = picker.locator("input")
         if await inputs.count() != 2:
-            raise HTTPException(status_code=422, detail="申请时间控件未找到预期的开始、结束两个输入框。")
+            raise HTTPException(status_code=422, detail=f"{field_label}控件未找到预期的开始、结束两个输入框。")
         await picker.click(timeout=settings.browser_timeout_ms)
         await frame.locator(".ant-calendar-picker-container").wait_for(state="visible", timeout=settings.browser_timeout_ms)
         await choose_application_calendar_date(frame, start_value, 0)
@@ -231,14 +262,43 @@ async def fill_application_date_filter(frame, start_value: date, end_value: date
             selected_start = date.fromisoformat(start_display.strip().replace("/", "-"))
             selected_end = date.fromisoformat(end_display.strip().replace("/", "-"))
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=f"申请时间控件返回日期格式无法识别：{start_display!r} 至 {end_display!r}。") from exc
+            raise HTTPException(status_code=422, detail=f"{field_label}控件返回日期格式无法识别：{start_display!r} 至 {end_display!r}。") from exc
         if selected_start != start_value or selected_end != end_value:
-            raise HTTPException(status_code=422, detail=f"申请时间选择值不匹配：实际为 {start_display!r} 至 {end_display!r}。")
+            raise HTTPException(status_code=422, detail=f"{field_label}选择值不匹配：实际为 {start_display!r} 至 {end_display!r}。")
     except HTTPException:
         raise
     except PlaywrightError as exc:
-        raise HTTPException(status_code=504, detail="填写申请时间筛选失败：" + str(exc)[:300]) from exc
+        raise HTTPException(status_code=504, detail=f"填写{field_label}筛选失败：" + str(exc)[:300]) from exc
 
+
+async def fill_application_date_filter(frame, start_value: date, end_value: date):
+    """在产品订购申请列表的筛选表单中填入申请时间范围；只填写、不点击查询。
+
+    详情页返回后系统会执行一次默认查询并重置日期筛选，
+    所以每次（包括逐个草稿的端口号查询前）都要重新填时间。
+    返回包含该时间控件（以及“展开”后的其余筛选项）的查询表单 locator。
+    """
+    picker = frame.locator("#cardinformation_applyDate")
+    # 申请时间控件在高级筛选里，默认折叠；必要时先点“展开”。
+    if not await picker.is_visible():
+        hidden_form = frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
+        expand_text = hidden_form.get_by_text("展开", exact=True)
+        visible_expand = []
+        for index in range(await expand_text.count()):
+            item = expand_text.nth(index)
+            if await item.is_visible():
+                visible_expand.append(item)
+        if len(visible_expand) != 1:
+            raise HTTPException(
+                status_code=422,
+                detail=f"申请时间筛选项当前处于折叠状态，但无法唯一定位可见的“展开”入口（找到 {len(visible_expand)} 个）。",
+            )
+        await wait_between_actions()
+        await visible_expand[0].click(timeout=settings.browser_timeout_ms)
+        await wait_between_actions()
+        await picker.wait_for(state="visible", timeout=settings.browser_timeout_ms)
+
+    await fill_range_date_filter(frame, picker, start_value, end_value, "申请时间")
     return frame.locator("form.ant-form.ant-form-vertical").filter(has=picker)
 
 
@@ -259,9 +319,10 @@ async def find_application_port_input(query_form):
     return None
 
 
-async def read_product_application_table(frame):
-    """读取产品订购申请当前页，按表头识别目标表格。"""
-    result = await frame.evaluate("""() => {
+async def read_visible_table(frame, required_columns, not_found_detail):
+    """按表头关键字识别可见表格并读取当前页全部行。"""
+    result = await frame.evaluate(
+        """(required) => {
         const visible=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0};
         const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
         for(const wrapper of [...document.querySelectorAll('.ant-table-wrapper')].filter(visible)){
@@ -269,7 +330,7 @@ async def read_product_application_table(frame):
                 const hr=table.querySelector('thead tr:last-child'); if(!hr) continue;
                 const th=[...hr.querySelectorAll('th')];
                 const columns=th.map((x,i)=>clean(x.innerText)||('列_'+(i+1)));
-                if(!['接入端口号','申请时间','申请状态'].every(x=>columns.includes(x))) continue;
+                if(!required.every(x=>columns.includes(x))) continue;
                 const trs=[...table.querySelectorAll('tbody tr')].filter(visible).filter(x=>!x.classList.contains('ant-table-placeholder'));
                 const rows=trs.map(tr=>{const o={};[...tr.querySelectorAll(':scope > td')].forEach((td,i)=>o[columns[i]||('列_'+(i+1))]=clean(td.innerText));return o;});
                 const active=wrapper.querySelector('.ant-pagination-item-active');
@@ -283,47 +344,62 @@ async def read_product_application_table(frame):
             }
         }
         return {found:false};
-    }""")
+    }""",
+        required_columns,
+    )
     if not result.get("found"):
-        raise HTTPException(status_code=404, detail="未找到包含接入端口号、申请时间和申请状态的可见申请列表。")
+        raise HTTPException(status_code=404, detail=not_found_detail)
     return result
 
 
-async def read_all_product_application_pages(frame, page_obj):
-    first = await read_product_application_table(frame)
+async def read_product_application_table(frame):
+    """读取产品订购申请当前页，按表头识别目标表格。"""
+    return await read_visible_table(
+        frame,
+        ["接入端口号", "申请时间", "申请状态"],
+        "未找到包含接入端口号、申请时间和申请状态的可见申请列表。",
+    )
+
+
+async def read_all_visible_table_pages(frame, page_obj, required_columns, not_found_detail, max_pages: int = 500):
+    first = await read_visible_table(frame, required_columns, not_found_detail)
     total_pages = (first.get("pagination") or {}).get("total_pages") or 1
-    if total_pages > 500:
-        raise HTTPException(status_code=400, detail=f"申请列表共 {total_pages} 页，超过单次安全上限 500 页。")
+    if total_pages > max_pages:
+        raise HTTPException(status_code=400, detail=f"列表共 {total_pages} 页，超过单次安全上限 {max_pages} 页。")
     pages = [{"page":1,"row_count":len(first["rows"]),"rows":first["rows"]}]
     all_rows = list(first["rows"])
     columns = first["columns"]
+    required_js = required_columns
     for target in range(2, total_pages + 1):
-        previous = await frame.evaluate("""() => {
+        previous = await frame.evaluate(
+            """(required) => {
             const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
             for(const w of document.querySelectorAll('.ant-table-wrapper')){
-                const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return h.includes('接入端口号')&&h.includes('申请时间')&&h.includes('申请状态')});
+                const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return required.every(x=>h.includes(x))});
                 if(t)return clean(t.innerText);
             } return '';
-        }""")
+        }""",
+            required_js,
+        )
         next_button = frame.locator(".ant-table-wrapper:visible .ant-pagination-next:visible")
         if await next_button.count()!=1 or "ant-pagination-disabled" in ((await next_button.get_attribute("class")) or ""):
             raise HTTPException(status_code=502, detail=f"无法从第 {target-1} 页切换到第 {target} 页。")
         await wait_between_actions()
         await next_button.click(timeout=settings.browser_timeout_ms)
         try:
-            await frame.wait_for_function("""({expected,previous})=>{
+            await frame.wait_for_function("""({expected,previous,required})=>{
                 const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
                 for(const w of document.querySelectorAll('.ant-table-wrapper')){
-                    const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return h.includes('接入端口号')&&h.includes('申请时间')&&h.includes('申请状态')});
+                    const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return required.every(x=>h.includes(x))});
                     if(!t||w.querySelector('.ant-spin-spinning'))continue;
                     const a=w.querySelector('.ant-pagination-item-active');
                     if(a&&a.textContent.trim()===String(expected)&&clean(t.innerText)!==previous)return true;
                 } return false;
-            }""",arg={"expected":target,"previous":previous},timeout=settings.browser_timeout_ms)
+            }""",arg={"expected":target,"previous":previous,"required":required_columns},timeout=settings.browser_timeout_ms)
             await page_obj.wait_for_timeout(350)
         except PlaywrightError as exc:
             raise HTTPException(status_code=504, detail=f"第 {target} 页翻页后未确认新数据加载完成，已停止读取。") from exc
-        result=await read_product_application_table(frame)
+        result=await read_visible_table(frame, required_columns, not_found_detail)
         if (result.get("pagination") or {}).get("current_page")!=target:
             raise HTTPException(status_code=502,detail=f"请求读取第 {target} 页，但当前页码不一致。")
         if result["columns"]!=columns:
@@ -332,6 +408,15 @@ async def read_all_product_application_pages(frame, page_obj):
         pages.append({"page":target,"row_count":len(rows),"rows":rows})
         all_rows.extend(rows)
     return pages,all_rows,columns
+
+
+async def read_all_product_application_pages(frame, page_obj):
+    return await read_all_visible_table_pages(
+        frame,
+        page_obj,
+        ["接入端口号", "申请时间", "申请状态"],
+        "未找到包含接入端口号、申请时间和申请状态的可见申请列表。",
+    )
 
 
 def safe_original_name(raw: str | None, fallback: str) -> str:
@@ -457,6 +542,49 @@ async def find_batch_result_frame(page):
         except PlaywrightError:
             continue
     return None
+
+
+async def open_batch_result_query_tab(page, timeout_ms: int) -> tuple[bool, str]:
+    """点击主页面左侧菜单“批量处理结果查询”，打开对应标签页。
+
+    该菜单是主页面中的 Ant Design 菜单项，具有稳定的 title 属性。
+    """
+    menu = page.locator('li.ant-menu-item[title="批量处理结果查询"]')
+    try:
+        await menu.first.wait_for(state="visible", timeout=timeout_ms)
+    except PlaywrightError:
+        return False, "主页面左侧菜单中未找到“批量处理结果查询”菜单项。"
+    menu_count = await menu.count()
+    if menu_count != 1:
+        return False, f"“批量处理结果查询”菜单项匹配到 {menu_count} 个元素，避免误点已中止。"
+    await menu.click(timeout=timeout_ms)
+    await wait_between_actions()
+    return True, "已点击左侧菜单“批量处理结果查询”。"
+
+
+async def ensure_batch_result_frame(page, timeout_ms: int):
+    """定位“批量处理结果查询”Frame；标签页未打开时自动点击左侧菜单打开。"""
+    frame = await find_batch_result_frame(page)
+    if frame is not None:
+        return frame
+
+    opened, message = await open_batch_result_query_tab(page, timeout_ms)
+    if not opened:
+        raise HTTPException(status_code=404, detail=message)
+
+    # 菜单点击后标签页和业务 Frame 异步加载，轮询等待其就绪。
+    deadline_ms = 15_000
+    elapsed_ms = 0
+    while elapsed_ms < deadline_ms:
+        frame = await find_batch_result_frame(page)
+        if frame is not None:
+            return frame
+        await page.wait_for_timeout(500)
+        elapsed_ms += 500
+    raise HTTPException(
+        status_code=404,
+        detail=f"已点击“批量处理结果查询”菜单，但等待 15 秒仍未找到可用的结果列表页面。菜单状态：{message}",
+    )
 
 
 async def submit_batch_import_popup(page, excel_path: Path, attachment_path: Path, timeout_ms: int):
@@ -1779,6 +1907,343 @@ async def query_product_order_applications_by_date(
     }
 
 
+@app.get("/api/page/order-relation/query")
+async def query_order_relations_by_date(
+    start_date: str = Query(..., description="订购开始日期，格式 YYYY-MM-DD。"),
+    end_date: str = Query(..., description="订购结束日期，格式 YYYY-MM-DD。"),
+):
+    """进入“我的产品-订购关系管理”，按订购时间筛选并读取全部分页的端口号与报备标志。
+
+    报备标志为“报备成功”即代表该订单最终成功。
+    """
+    try:
+        start_value = date.fromisoformat(start_date)
+        end_value = date.fromisoformat(end_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="日期格式无效，请使用 YYYY-MM-DD。") from exc
+    if end_value < start_value:
+        raise HTTPException(status_code=400, detail="结束日期不能早于开始日期。")
+
+    required_columns = ["接入端口号", "订购时间", "报备标志"]
+    not_found_detail = "未找到包含接入端口号、订购时间和报备标志的可见订购关系列表。"
+
+    async with browser_manager.operation_lock:
+        page_obj = await browser_manager.get_page(settings.browser_timeout_ms)
+        try:
+            opened, message = await open_my_products_entry(
+                page_obj, settings.browser_timeout_ms, "订购关系管理"
+            )
+        except PlaywrightError as exc:
+            raise HTTPException(status_code=504, detail="进入订购关系管理页面失败：" + str(exc)[:300]) from exc
+        if not opened:
+            raise HTTPException(status_code=404, detail=message)
+
+        frame = await find_adcesop_frame_with_columns(
+            page_obj, tuple(required_columns), timeout_ms=settings.browser_timeout_ms
+        )
+        if frame is None:
+            raise HTTPException(status_code=404, detail="进入“我的产品-订购关系管理”后，未找到目标订购关系列表。")
+
+        # 订购时间范围控件：查询表单中唯一的 span.ant-calendar-picker（开始/结束两个输入框）。
+        query_form = frame.locator("form.ant-form.ant-form-vertical")
+        picker = query_form.locator("span.ant-calendar-picker")
+        if await picker.count() != 1:
+            raise HTTPException(
+                status_code=422,
+                detail=f"订购时间控件应唯一，实际找到 {await picker.count()} 个 span.ant-calendar-picker。",
+            )
+        await fill_range_date_filter(frame, picker, start_value, end_value, "订购时间")
+
+        buttons = query_form.locator("button.ant-btn-primary:visible").filter(
+            has_text=re.compile(r"查\s*询")
+        )
+        if await buttons.count() != 1:
+            raise HTTPException(
+                status_code=422,
+                detail=f"订购关系列表查询按钮无法唯一定位，当前按钮：{await query_form.locator('button').all_inner_texts()!r}",
+            )
+        try:
+            await wait_between_actions()
+            await buttons.click(timeout=settings.browser_timeout_ms)
+            await wait_between_actions()
+            await frame.wait_for_function(
+                """(required)=>{
+                    const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
+                    for(const w of document.querySelectorAll('.ant-table-wrapper')){
+                        const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return required.every(x=>h.includes(x))});
+                        if(t&&!w.querySelector('.ant-spin-spinning'))return true;
+                    } return false;
+                }""",
+                arg=required_columns,
+                timeout=settings.browser_timeout_ms,
+            )
+            # 等列表数据稳定后再读取，避免查询请求尚未完成时读到旧数据。
+            previous = None
+            stable = 0
+            for _ in range(10):
+                fingerprint = await frame.evaluate(
+                    """(required)=>{
+                        const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
+                        for(const w of document.querySelectorAll('.ant-table-wrapper')){
+                            if(w.querySelector('.ant-spin-spinning'))continue;
+                            const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return required.every(x=>h.includes(x))});
+                            if(t)return clean(t.innerText)+'|'+clean(w.querySelector('.ant-pagination-total-text')?.innerText);
+                        } return null;
+                    }""",
+                    arg=required_columns,
+                )
+                if fingerprint and fingerprint == previous:
+                    stable += 1
+                    if stable >= 2:
+                        break
+                else:
+                    stable = 0
+                previous = fingerprint
+                await page_obj.wait_for_timeout(500)
+            else:
+                raise HTTPException(status_code=504, detail="订购时间查询后列表数据未能稳定，已停止读取。")
+        except HTTPException:
+            raise
+        except PlaywrightError as exc:
+            raise HTTPException(status_code=504, detail="执行订购时间查询失败：" + str(exc)[:300]) from exc
+
+        pages, rows, columns = await read_all_visible_table_pages(
+            frame, page_obj, required_columns, not_found_detail
+        )
+
+    # 关键信息：端口号 + 报备标志；报备标志为“报备成功”即订单最终成功。
+    records = []
+    for index, row in enumerate(rows, start=1):
+        port = str(row.get("接入端口号") or "").strip()
+        flag = str(row.get("报备标志") or "").strip()
+        records.append({
+            "序号": index,
+            "接入端口号": port,
+            "报备标志": flag,
+            "订购时间": str(row.get("订购时间") or "").strip(),
+            "订购状态": str(row.get("订购状态") or "").strip(),
+            "最终成功": flag == "报备成功",
+        })
+
+    # 同一端口号可能有多条订购记录：任一条报备成功即视为该端口最终成功。
+    port_summary = {}
+    for record in records:
+        port = record["接入端口号"]
+        info = port_summary.setdefault(
+            port, {"接入端口号": port, "记录数": 0, "报备成功数": 0, "最终成功": False, "报备标志": []}
+        )
+        info["记录数"] += 1
+        info["报备标志"].append(record["报备标志"])
+        if record["最终成功"]:
+            info["报备成功数"] += 1
+            info["最终成功"] = True
+    port_list = list(port_summary.values())
+    for info in port_list:
+        info["报备标志"] = sorted(set(x for x in info["报备标志"] if x))
+    success_ports = [info["接入端口号"] for info in port_list if info["最终成功"]]
+    failed_ports = [info for info in port_list if not info["最终成功"]]
+
+    missing_columns = [name for name in required_columns if name not in columns]
+
+    return {
+        "filters": {"start_date": start_value.isoformat(), "end_date": end_value.isoformat(), "time_field": "订购时间"},
+        "columns": columns,
+        "pages": pages,
+        "page_count": len(pages),
+        "rows": rows,
+        "row_count": len(rows),
+        "records": records,
+        "record_count": len(records),
+        "port_summary": {
+            "total_ports": len(port_list),
+            "success_port_count": len(success_ports),
+            "success_ports": success_ports,
+            "failed_ports": failed_ports,
+        },
+        "missing_columns": missing_columns,
+        "message": (
+            "已按订购时间筛选订购关系管理列表并读取全部分页；"
+            "报备标志为“报备成功”的记录代表订单最终成功，"
+            f"本次共 {len(records)} 条记录、{len(port_list)} 个端口，其中 {len(success_ports)} 个端口已报备成功。"
+        ) if not missing_columns else f"订购关系列表缺少必要字段列：{'、'.join(missing_columns)}。",
+    }
+
+
+async def _verify_port_status(port: str, relation_by_port: dict, application_by_port: dict) -> dict:
+    """对单个导入成功的子项端口做最终状态核验。
+
+    优先看订购关系管理的报备标志：报备成功即最终成功；
+    否则到产品订购申请里看该端口号的申请状态：
+    - 有草稿即申请失败（提取详情错误原因）；
+    - 已审核通过但订购关系未显示报备成功，即运营商同步中（不能判成败，建议稍后复查）；
+    - 其余无草稿情况即运营商审核中。
+    """
+    relation_rows = relation_by_port.get(port) or []
+    relation_flags = sorted({r["报备标志"] for r in relation_rows if r["报备标志"]})
+
+    if any(r["最终成功"] for r in relation_rows):
+        return {
+            "核验状态": "最终成功",
+            "订购关系报备标志": "报备成功",
+            "申请状态": "",
+            "错误码": "",
+            "错误原因": "",
+            "核验说明": "订购关系管理中报备标志为“报备成功”，订单完成。",
+        }
+
+    application_rows = application_by_port.get(port) or []
+    application_states = sorted({str(r.get("申请状态") or "").strip() for r in application_rows} - {""})
+
+    draft_rows = [r for r in application_rows if str(r.get("申请状态") or "").strip() == "草稿"]
+    if draft_rows:
+        reasons = [
+            str(r.get("失败原因") or "").strip()
+            for r in draft_rows
+            if str(r.get("失败原因") or "").strip()
+        ]
+        codes = sorted({str(r.get("错误码") or "").strip() for r in draft_rows} - {""})
+        read_failed = [r for r in draft_rows if str(r.get("详情读取状态") or "") == "失败"]
+        if reasons:
+            return {
+                "核验状态": "申请失败",
+                "订购关系报备标志": relation_flags[0] if relation_flags else "未找到记录",
+                "申请状态": "草稿",
+                "错误码": "；".join(codes),
+                "错误原因": "；".join(dict.fromkeys(reasons)),
+                "核验说明": "产品订购申请中存在草稿记录，错误原因来自申请详情页。",
+            }
+        detail_hint = f"；{len(read_failed)} 条草稿详情读取失败" if read_failed else ""
+        return {
+            "核验状态": "申请失败",
+            "订购关系报备标志": relation_flags[0] if relation_flags else "未找到记录",
+            "申请状态": "草稿",
+            "错误码": "",
+            "错误原因": f"存在草稿记录但未能提取到错误原因{detail_hint}",
+            "核验说明": "产品订购申请中存在草稿记录，但详情错误原因未能读取。",
+        }
+
+    state_text = "、".join(application_states) if application_states else "未查询到申请记录"
+
+    # 申请已审核通过但订购关系还没显示报备成功：结果在运营商内部同步中，
+    # 此时尚不能判定最终成败，单独标记提醒，不建议直接当作成功或失败。
+    if "审核通过" in application_states:
+        return {
+            "核验状态": "运营商同步中",
+            "订购关系报备标志": relation_flags[0] if relation_flags else "未找到记录",
+            "申请状态": "；".join(application_states),
+            "错误码": "",
+            "错误原因": "",
+            "核验说明": "产品订购申请已审核通过，但订购关系管理尚未显示报备成功，运营商结果同步中，建议稍后复查订购关系管理。",
+        }
+
+    return {
+        "核验状态": "运营商审核中",
+        "订购关系报备标志": relation_flags[0] if relation_flags else "未找到记录",
+        "申请状态": "；".join(application_states),
+        "错误码": "",
+        "错误原因": "",
+        "核验说明": f"未出现草稿且尚未审核通过，运营商仍在审核（产品订购申请当前状态：{state_text}）。",
+    }
+
+
+@app.get("/api/pipeline/report-status")
+async def pipeline_report_status(
+    start_date: str = Query(..., description="开始日期，格式 YYYY-MM-DD。"),
+    end_date: str = Query(..., description="结束日期，格式 YYYY-MM-DD。"),
+):
+    """整合链路：批量处理结果 → 订购关系管理核验 → 产品订购申请补查。
+
+    1. 批量处理结果查询按状态时间筛选，以待处理文件原文件名为父项，
+       下载并解析结果 Excel 得到成功/失败子项；
+    2. 成功子项端口先到“我的产品-订购关系管理”按订购时间核验报备标志，
+       报备成功即订单完成，不再查产品订购申请；
+    3. 未报备成功的端口再到“我的产品-产品订购申请”按申请时间补查：
+       未出现草稿即运营商审核中（打标记），出现草稿则提取详情错误原因记录。
+    """
+    try:
+        start_value = date.fromisoformat(start_date)
+        end_value = date.fromisoformat(end_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="日期格式无效，请使用 YYYY-MM-DD。") from exc
+    if end_value < start_value:
+        raise HTTPException(status_code=400, detail="结束日期不能早于开始日期。")
+
+    # 第一步：批量处理结果查询 + 逐父项下载解析 Excel（成功/失败子项）。
+    try:
+        step1 = await query_page_table_failures_by_date(start_date=start_date, end_date=end_date)
+    except HTTPException as exc:
+        raise HTTPException(status_code=exc.status_code, detail=f"第一步（批量处理结果下载解析）失败：{exc.detail}") from exc
+    files = step1.get("results") or []
+
+    # 第二步：订购关系管理按订购时间核验报备标志。
+    try:
+        step2 = await query_order_relations_by_date(start_date=start_date, end_date=end_date)
+    except HTTPException as exc:
+        raise HTTPException(status_code=exc.status_code, detail=f"第二步（订购关系管理核验）失败：{exc.detail}") from exc
+    relation_by_port = {}
+    for record in step2.get("records") or []:
+        relation_by_port.setdefault(record["接入端口号"], []).append(record)
+
+    # 第三步：产品订购申请按申请时间补查（草稿详情错误原因已在内部提取）。
+    try:
+        step3 = await query_product_order_applications_by_date(start_date=start_date, end_date=end_date)
+    except HTTPException as exc:
+        raise HTTPException(status_code=exc.status_code, detail=f"第三步（产品订购申请补查）失败：{exc.detail}") from exc
+    application_by_port = {}
+    for row in step3.get("application_results") or []:
+        application_by_port.setdefault(str(row.get("接入端口号") or "").strip(), []).append(row)
+
+    # 汇总：把核验结果写回每个父项的成功明细；失败明细保持导入侧错单原因不变。
+    status_counts = {"最终成功": 0, "运营商同步中": 0, "运营商审核中": 0, "申请失败": 0, "导入失败": 0}
+    total_success_children = 0
+    total_failure_children = 0
+    for parent in files:
+        for item in parent.get("失败明细") or []:
+            item["核验状态"] = "导入失败"
+            status_counts["导入失败"] += 1
+        total_failure_children += len(parent.get("失败明细") or [])
+
+        for item in parent.get("成功明细") or []:
+            port = str(item.get("接入端口号") or "").strip()
+            if not port:
+                item.update({
+                    "核验状态": "运营商审核中",
+                    "订购关系报备标志": "未找到记录",
+                    "申请状态": "",
+                    "错误码": "",
+                    "错误原因": "",
+                    "核验说明": "导入成功但缺少接入端口号，无法核验，请人工确认。",
+                })
+            else:
+                item.update(await _verify_port_status(port, relation_by_port, application_by_port))
+            status_counts[item["核验状态"]] += 1
+        total_success_children += len(parent.get("成功明细") or [])
+
+    return {
+        "filters": {
+            "start_date": start_value.isoformat(),
+            "end_date": end_value.isoformat(),
+            "说明": "同一日期范围用于三个环节：批量处理结果（状态时间）、订购关系管理（订购时间）、产品订购申请（申请时间）。",
+        },
+        "files": files,
+        "file_count": len(files),
+        "summary": {
+            "total_success_children": total_success_children,
+            "total_failure_children": total_failure_children,
+            "status_counts": status_counts,
+            "order_relation_row_count": step2.get("row_count", 0),
+            "application_row_count": step3.get("row_count", 0),
+            "application_draft_count": step3.get("failure_count", 0),
+            "application_unrecognized_count": step3.get("unrecognized_count", 0),
+        },
+        "message": (
+            "整合链路完成：已按原文件名分组批量处理结果并下载解析 Excel；"
+            "成功子项先经订购关系管理核验（报备成功即完成），"
+            "未报备成功的再到产品订购申请补查（无草稿=运营商审核中，有草稿=提取错误原因）。"
+        ),
+    }
+
+
 @app.get("/api/page/table/query")
 async def query_page_table_by_date(
     start_date: str = Query(..., description="开始日期，格式 YYYY-MM-DD。"),
@@ -1793,12 +2258,10 @@ async def query_page_table_by_date(
     if end_value < start_value:
         raise HTTPException(status_code=400, detail="结束日期不能早于开始日期。")
 
-    # 先在当前激活的查询页面设置时间范围并执行查询。
+    # 先在当前激活的查询页面设置时间范围并执行查询；标签页未打开时自动点击菜单打开。
     async with browser_manager.operation_lock:
         page_obj = await browser_manager.get_page(settings.browser_timeout_ms)
-        frame = await find_batch_result_frame(page_obj)
-        if frame is None:
-            raise HTTPException(status_code=404, detail="未找到当前激活的“批量处理结果查询”页面。")
+        frame = await ensure_batch_result_frame(page_obj, settings.browser_timeout_ms)
 
         date_inputs = frame.locator("#batchImportQuery_stateDate input")
         input_count = await date_inputs.count()
@@ -2077,7 +2540,12 @@ def _excel_value_to_text(value):
 
 
 def _parse_batch_result_excel(file_path: Path) -> dict:
-    """解析批量处理结果 Excel：A/H/I/BD 列分别为客户名、接入端口、网关端口、错单原因。"""
+    """解析批量处理结果 Excel：A/H/I/BD 列分别为客户名、接入端口、网关端口、错单原因。
+
+    成功行：错单原因以“处理成功”开头（括号内可能附带预处理警告，仍属成功），
+    或错单原因为空（导入成功时该列可为空）；
+    失败行：错单原因含“导入失败”等其他内容，需要记录错单原因。
+    """
     workbook = load_workbook(filename=file_path, data_only=True, read_only=False)
     try:
         worksheet = workbook[workbook.sheetnames[0]]
@@ -2088,7 +2556,9 @@ def _parse_batch_result_excel(file_path: Path) -> dict:
             customer_name = _excel_value_to_text(worksheet.cell(row=row_number, column=1).value)
             access_port = _excel_value_to_text(worksheet.cell(row=row_number, column=8).value)
             gateway_port = _excel_value_to_text(worksheet.cell(row=row_number, column=9).value)
-            error_reason = _excel_value_to_text(worksheet.cell(row=row_number, column=56).value)
+            error_reason = re.sub(
+                r"\s+", " ", _excel_value_to_text(worksheet.cell(row=row_number, column=56).value)
+            ).strip()
 
             if not any((customer_name, access_port, gateway_port, error_reason)):
                 continue
@@ -2098,7 +2568,7 @@ def _parse_batch_result_excel(file_path: Path) -> dict:
                 "接入端口号": access_port,
                 "网关开通端口号": gateway_port,
             }
-            if "导入成功" in error_reason:
+            if "处理成功" in error_reason or "导入成功" in error_reason or not error_reason:
                 success_details.append(detail)
             else:
                 failure_details.append({
@@ -2271,6 +2741,13 @@ async def query_page_table_failures_by_date(
                     parent.update(parsed_details)
                     parent["下载解析状态"] = "成功"
                     parent["下载文件名"] = download.suggested_filename or filename
+                    # 与列表页失败记录数交叉核对，防止结果文件格式变化导致分类漂移。
+                    expected_failures = _to_nonnegative_int(row_data.get("失败记录数"))
+                    if expected_failures != parsed_details["失败数量"]:
+                        parent["解析核对提示"] = (
+                            f"列表页失败记录数为 {expected_failures}，Excel 解析失败数量为 "
+                            f"{parsed_details['失败数量']}，请人工复核该文件。"
+                        )
                 except Exception as exc:
                     parent["下载解析状态"] = "解析失败" if saved_path.exists() else "下载失败"
                     parent["处理错误"] = str(exc)[:500]
@@ -2289,5 +2766,5 @@ async def query_page_table_failures_by_date(
         "processed_file_count": len(processed_parents),
         "skipped_without_failures": skipped_without_failures,
         "results": processed_parents,
-        "message": "已按状态时间查询全部分页；对所有具有结果文件标识的记录下载并解析 Excel，不再跳过失败记录数为 0 的文件；按“错单原因”包含“导入成功”分类成功明细，其余归入失败明细。",
+        "message": "已按状态时间查询全部分页；对所有具有结果文件标识的记录下载并解析 Excel；错单原因为空或含“处理成功”/“导入成功”归入成功明细，其余（如“导入失败: 原因”）归入失败明细并记录错单原因；解析结果与列表页失败记录数交叉核对，不一致时会标注解析核对提示。",
     }
