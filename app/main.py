@@ -1290,14 +1290,13 @@ async def open_read_and_return_product_application_detail(
         for _ in range(max_polls):
             fields = await read_product_application_detail_fields(frame)
             current_error = (fields.get("error_code") or {}).get("value") or ""
-            current_report = (fields.get("report_flag") or {}).get("value") or ""
             snapshot = await frame.locator(".ant-descriptions:visible").filter(
                 has=frame.locator(".ant-descriptions-item-label").filter(has_text="错误码")
             ).first.inner_text()
             if current_error and (fields.get("error_code") or {}).get("content_found") and snapshot:
                 if snapshot == previous_snapshot:
                     stable_reads += 1
-                    if stable_reads >= 3:
+                    if stable_reads >= 5:
                         break
                 else:
                     stable_reads = 0
