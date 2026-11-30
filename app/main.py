@@ -1153,7 +1153,7 @@ async def open_read_and_return_product_application_detail(
         cell_values = []
         for cell_index in range(await cells.count()):
             cell_values.append(
-                re.sub(r"\\s+", " ", (await cells.nth(cell_index).inner_text()).strip())
+                re.sub(r"\s+", " ", (await cells.nth(cell_index).inner_text()).strip())
             )
         if access_port not in cell_values:
             continue
@@ -1181,7 +1181,7 @@ async def open_read_and_return_product_application_detail(
             detail = detail_texts.nth(detail_index)
             if not await detail.is_visible():
                 continue
-            label = re.sub(r"\\s+", "", (await detail.inner_text()).strip())
+            label = re.sub(r"\s+", "", (await detail.inner_text()).strip())
             if label == "详情":
                 matching_detail_buttons.append(detail)
 
