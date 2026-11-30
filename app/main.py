@@ -888,9 +888,87 @@ async def query_page_table_by_date(
             )
 
         try:
-            await date_inputs.nth(0).fill(start_value.strftime("%Y-%m-%d"))
-            await wait_between_actions()
-            await date_inputs.nth(1).fill(end_value.strftime("%Y-%m-%d"))
+            # Ant Design RangePicker 的输入框为 readonly，必须通过日历面板选择日期。
+            picker = frame.locator("#batchImportQuery_stateDate")
+            await picker.click(timeout=settings.browser_timeout_ms)
+            await frame.locator(".ant-calendar-picker-container").wait_for(
+                state="visible", timeout=settings.browser_timeout_ms
+            )
+
+            async def choose_calendar_date(target_date: date, panel_index: int):
+                popup = frame.locator(".ant-calendar-picker-container:visible")
+                panels = popup.locator(".ant-calendar-range-part")
+                panel_count = await panels.count()
+                if panel_count == 0:
+                    panels = popup.locator(".ant-calendar")
+                    panel_count = await panels.count()
+                if panel_count == 0:
+                    raise HTTPException(status_code=422, detail="日期弹窗已打开，但没有找到日历面板。")
+
+                selected_index = min(panel_index, panel_count - 1)
+                panel = panels.nth(selected_index)
+
+                # 根据日历标题读取当前年月，再通过上一月/下一月按钮逐月切换。
+                for _ in range(240):
+                    year_node = panel.locator(".ant-calendar-year-select")
+                    month_node = panel.locator(".ant-calendar-month-select")
+                    year_text = (await year_node.get_attribute("title")) or (await year_node.inner_text())
+                    month_text = (await month_node.get_attribute("title")) or (await month_node.inner_text())
+                    import re
+                    year_match = re.search(r"20\\d{2}", year_text)
+                    month_match = re.search(r"\\d{1,2}", month_text)
+                    if not year_match or not month_match:
+                        header_text = await panel.locator(".ant-calendar-header").inner_text()
+                        numbers = re.findall(r"20\\d{2}|\\d{1,2}", header_text)
+                        if len(numbers) < 2:
+                            raise HTTPException(status_code=422, detail=f"无法识别日历当前年月：{header_text}")
+                        current_year, current_month = int(numbers[0]), int(numbers[1])
+                    else:
+                        current_year, current_month = int(year_match.group()), int(month_match.group())
+
+                    current_key = current_year * 12 + current_month
+                    target_key = target_date.year * 12 + target_date.month
+                    if current_key == target_key:
+                        break
+                    button_selector = (
+                        ".ant-calendar-next-month-btn" if current_key < target_key
+                        else ".ant-calendar-prev-month-btn"
+                    )
+                    nav_button = panel.locator(button_selector)
+                    if await nav_button.count() != 1:
+                        raise HTTPException(status_code=422, detail="日历缺少月份切换按钮，无法选择目标日期。")
+                    await nav_button.click(timeout=settings.browser_timeout_ms)
+                    await page_obj.wait_for_timeout(120)
+                else:
+                    raise HTTPException(status_code=422, detail=f"日历无法切换到 {target_date:%Y-%m}。")
+
+                date_cell = panel.locator(f'td[title="{target_date.isoformat()}"]')
+                if await date_cell.count() != 1:
+                    raise HTTPException(status_code=422, detail=f"日历中没有找到日期 {target_date.isoformat()}。")
+                if "ant-calendar-disabled-cell" in ((await date_cell.get_attribute("class")) or ""):
+                    raise HTTPException(status_code=422, detail=f"日期 {target_date.isoformat()} 在日历中不可选择。")
+                await date_cell.locator(".ant-calendar-date").click(timeout=settings.browser_timeout_ms)
+                await wait_between_actions()
+
+            await choose_calendar_date(start_value, 0)
+
+            # 选择开始日期后，范围日历仍可能保持打开；若关闭则再次点击结束输入框。
+            popup = frame.locator(".ant-calendar-picker-container:visible")
+            if await popup.count() == 0:
+                await date_inputs.nth(1).click(timeout=settings.browser_timeout_ms)
+                await frame.locator(".ant-calendar-picker-container").wait_for(
+                    state="visible", timeout=settings.browser_timeout_ms
+                )
+            await choose_calendar_date(end_value, 1)
+
+            # 确认控件内部值已由日历交互更新，绝不直接改写 readonly 输入框。
+            start_display = await date_inputs.nth(0).input_value()
+            end_display = await date_inputs.nth(1).input_value()
+            if start_value.strftime("%Y-%m-%d") not in start_display or end_value.strftime("%Y-%m-%d") not in end_display:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"日期选择后控件值校验失败：开始值={start_display!r}，结束值={end_display!r}。",
+                )
             await wait_between_actions()
 
             query_button = frame.get_by_role("button", name="查询", exact=True)
