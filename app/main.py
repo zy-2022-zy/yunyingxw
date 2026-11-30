@@ -1261,11 +1261,8 @@ async def query_page_table_failures_by_date(
             rows = page_info.get("rows") or []
 
             for row_data in rows:
-                failed_count = _to_nonnegative_int(row_data.get("失败记录数"))
-                if failed_count <= 0:
-                    skipped_without_failures += 1
-                    continue
-
+                # 不再按失败记录数筛选：成功、失败记录都需要下载 Excel，
+                # 后续还要将成功明细交给审核页面匹配流程。
                 filename = str(row_data.get("待处理文件原文件名") or "").strip()
                 result_id = str(row_data.get("结果文件标识") or "").strip()
                 parent = {
@@ -1278,7 +1275,7 @@ async def query_page_table_failures_by_date(
 
                 if not result_id:
                     parent["下载解析状态"] = "下载失败"
-                    parent["处理错误"] = "该记录失败记录数大于 0，但结果文件标识为空，无法定位下载文件。"
+                    parent["处理错误"] = "该记录缺少结果文件标识，无法定位下载文件。"
                     processed_parents.append(parent)
                     continue
 
@@ -1373,5 +1370,5 @@ async def query_page_table_failures_by_date(
         "processed_file_count": len(processed_parents),
         "skipped_without_failures": skipped_without_failures,
         "results": processed_parents,
-        "message": "已按状态时间查询全部分页；仅下载失败记录数大于 0 的结果文件，并按“错单原因”包含“导入成功”分类成功明细，其余归入失败明细。",
+        "message": "已按状态时间查询全部分页；对所有具有结果文件标识的记录下载并解析 Excel，不再跳过失败记录数为 0 的文件；按“错单原因”包含“导入成功”分类成功明细，其余归入失败明细。",
     }
