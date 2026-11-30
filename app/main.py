@@ -962,10 +962,8 @@ async def query_page_table_by_date(
                     month_panel = panel.locator(".ant-calendar-month-panel:visible")
                     await month_panel.wait_for(state="visible", timeout=settings.browser_timeout_ms)
 
-                month_option = month_panel.locator(".ant-calendar-month-panel-cell").filter(
-                    has=month_panel.locator(".ant-calendar-month-panel-month").filter(
-                        has_text=month_labels[target_date.month - 1]
-                    )
+                month_option = month_panel.locator(
+                    f'.ant-calendar-month-panel-cell[title="{month_labels[target_date.month - 1]}"]'
                 )
                 if await month_option.count() != 1:
                     raise HTTPException(
