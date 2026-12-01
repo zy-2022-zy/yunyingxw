@@ -172,14 +172,24 @@ async def read_visible_table(frame, required_columns, not_found_detail):
                 if(!required.every(x=>columns.includes(x))) continue;
                 const trs=[...table.querySelectorAll('tbody tr')].filter(visible).filter(x=>!x.classList.contains('ant-table-placeholder'));
                 const rows=trs.map(tr=>{const o={};[...tr.querySelectorAll(':scope > td')].forEach((td,i)=>o[columns[i]||('列_'+(i+1))]=clean(td.innerText));return o;});
+                const pager=wrapper.querySelector('.ant-pagination');
                 const active=wrapper.querySelector('.ant-pagination-item-active');
                 const current=active?Number(clean(active.innerText))||1:1;
                 const totalText=clean(wrapper.querySelector('.ant-pagination-total-text')?.innerText);
                 const m=totalText.match(/(?:共)?\\s*(\\d+)\\s*条/), total=m?Number(m[1]):null;
-                const sizeText=clean(wrapper.querySelector('.ant-pagination-options-size-changer .ant-select-selection-selected-value')?.innerText||wrapper.querySelector('.ant-pagination-options-size-changer .ant-select-selection')?.innerText);
-                const sm=sizeText.match(/(\\d+)/), size=sm?Number(sm[1]):rows.length;
-                const pages=total!==null&&size>0?Math.ceil(total/size):current;
-                return {found:true,columns,rows,pagination:{current_page:current,page_size:size,total,total_pages:Math.max(1,pages)}};
+                const sizeNode=wrapper.querySelector('.ant-pagination-options-size-changer .ant-select-selection-selected-value')
+                    ||wrapper.querySelector('.ant-pagination-options-size-changer .ant-select-selection');
+                const sizeText=clean(sizeNode?.innerText||sizeNode?.getAttribute('title'));
+                const sm=sizeText.match(/(\\d+)/), size=sm?Number(sm[1]):null;
+                const next=wrapper.querySelector('.ant-pagination-next');
+                const hasNext=!!next&&!next.classList.contains('ant-pagination-disabled')&&!next.getAttribute('aria-disabled')?.includes('true');
+                const numbered=[...wrapper.querySelectorAll('.ant-pagination-item')].map(x=>Number(clean(x.innerText))).filter(Number.isFinite);
+                let pages=null;
+                if(!pager) pages=1;
+                else if(total!==null&&size&&size>0) pages=Math.max(1,Math.ceil(total/size));
+                else if(!hasNext&&current===1) pages=1;
+                else if(!wrapper.querySelector('.ant-pagination-jump-last')&&numbered.length) pages=Math.max(...numbered);
+                return {found:true,columns,rows,pagination:{current_page:current,page_size:size,total,total_pages:pages,has_next:hasNext,pagination_present:!!pager}};
             }
         }
         return {found:false};
@@ -286,7 +296,12 @@ async def wait_for_pagination_settled(frame, target_page: int, required_columns=
 
 async def read_all_visible_table_pages(frame, page_obj, required_columns, not_found_detail, max_pages: int = 500):
     first = await read_visible_table(frame, required_columns, not_found_detail)
-    total_pages = (first.get("pagination") or {}).get("total_pages") or 1
+    total_pages = (first.get("pagination") or {}).get("total_pages")
+    if total_pages is None:
+        raise HTTPException(
+            status_code=502,
+            detail="当前结果列表显示存在更多分页，但无法可靠识别总页数；为避免漏读数据，已停止读取。",
+        )
     if total_pages > max_pages:
         raise HTTPException(status_code=400, detail=f"列表共 {total_pages} 页，超过单次安全上限 {max_pages} 页。")
     pages = [{"page":1,"row_count":len(first["rows"]),"rows":first["rows"]}]
@@ -374,7 +389,7 @@ async def read_batch_result_page(page: int | None = None):
             raise HTTPException(status_code=404, detail="未找到可见的“批量处理结果查询”页面；已检查所有 /adcesop Frame 的页面表头。")
 
         # 使用业务字段锁定批量处理结果表格，避免误读同一 Frame 中其他表格的分页器。
-        required_columns = ["待处理文件原文件名", "失败记录数", "结果文件标识"]
+        required_columns = ["待处理文件原文件名", "状态", "状态时间", "结果文件标识"]
 
         async def inspect_target_table():
             try:
@@ -413,6 +428,7 @@ async def read_batch_result_page(page: int | None = None):
                                     return record;
                                 });
 
+                                const pager = wrapper.querySelector('.ant-pagination');
                                 const active = wrapper.querySelector('.ant-pagination-item-active');
                                 const currentPage = active ? Number(clean(active.innerText)) || 1 : 1;
                                 const totalText = clean(wrapper.querySelector('.ant-pagination-total-text')?.innerText);
@@ -421,11 +437,20 @@ async def read_batch_result_page(page: int | None = None):
                                 const sizeNode = wrapper.querySelector(
                                     '.ant-pagination-options-size-changer .ant-select-selection-selected-value'
                                 ) || wrapper.querySelector('.ant-pagination-options-size-changer .ant-select-selection');
-                                const sizeMatch = clean(sizeNode?.innerText).match(/(\\d+)/);
-                                const pageSize = sizeMatch ? Number(sizeMatch[1]) : rows.length;
-                                const totalPages = total !== null && pageSize > 0
-                                    ? Math.max(1, Math.ceil(total / pageSize))
-                                    : currentPage;
+                                const sizeMatch = clean(sizeNode?.innerText || sizeNode?.getAttribute('title')).match(/(\\d+)/);
+                                const pageSize = sizeMatch ? Number(sizeMatch[1]) : null;
+                                const next = wrapper.querySelector('.ant-pagination-next');
+                                const hasNext = !!next && !next.classList.contains('ant-pagination-disabled')
+                                    && !next.getAttribute('aria-disabled')?.includes('true');
+                                const numbered = [...wrapper.querySelectorAll('.ant-pagination-item')]
+                                    .map(item => Number(clean(item.innerText))).filter(Number.isFinite);
+                                let totalPages = null;
+                                if (!pager) totalPages = 1;
+                                else if (total !== null && pageSize && pageSize > 0)
+                                    totalPages = Math.max(1, Math.ceil(total / pageSize));
+                                else if (!hasNext && currentPage === 1) totalPages = 1;
+                                else if (!wrapper.querySelector('.ant-pagination-jump-last') && numbered.length)
+                                    totalPages = Math.max(...numbered);
                                 return {
                                     found: true,
                                     ready: !wrapper.querySelector('.ant-spin-spinning'),
@@ -438,9 +463,7 @@ async def read_batch_result_page(page: int | None = None):
                                         total,
                                         total_pages: totalPages,
                                         has_previous: currentPage > 1,
-                                        has_next: total !== null
-                                            ? currentPage < totalPages
-                                            : !!wrapper.querySelector('.ant-pagination-next:not(.ant-pagination-disabled)')
+                                        has_next: hasNext
                                     }
                                 };
                             }
@@ -464,7 +487,12 @@ async def read_batch_result_page(page: int | None = None):
         # 先读取本次查询结果的真实分页元数据。只有总页数大于 1 时才会触发翻页。
         result = await inspect_target_table()
         pagination = result.get("pagination") or {}
-        total_pages = pagination.get("total_pages") or 1
+        total_pages = pagination.get("total_pages")
+        if total_pages is None:
+            raise HTTPException(
+                status_code=502,
+                detail="批量处理结果列表存在分页，但无法可靠识别总页数；为避免漏读数据，已停止读取。",
+            )
         if total_pages > 500:
             raise HTTPException(status_code=400, detail=f"查询结果共 {total_pages} 页，超过单次安全上限 500 页。")
 
@@ -515,7 +543,7 @@ async def read_batch_result_page(page: int | None = None):
                         ),
                     )
                 # 每次翻页后重新核对总页数，防止查询结果更新或分页元数据变化。
-                if (pagination.get("total_pages") or 1) != total_pages:
+                if pagination.get("total_pages") != total_pages:
                     raise HTTPException(
                         status_code=502,
                         detail="翻页过程中批量处理结果总页数发生变化，已停止读取，请重新执行查询。",
