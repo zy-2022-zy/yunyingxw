@@ -5,24 +5,256 @@
 <title>北京移动自动化任务</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f7fb;color:#243247;font:14px "Microsoft YaHei",sans-serif}.wrap{max-width:1050px;margin:36px auto;padding:0 18px}h1{font-size:24px;margin:0 0 8px}.sub{color:#7d8a9b;margin:0 0 24px}.panel{background:white;border:1px solid #e5ebf2;border-radius:12px;padding:22px;margin:16px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.field{display:flex;flex-direction:column;gap:7px}.full{grid-column:1/-1}label{font-weight:600;color:#536276;font-size:12px}input,textarea{font:inherit;border:1px solid #dce4ed;border-radius:8px;padding:10px 12px;width:100%}textarea{min-height:100px;resize:vertical}button{border:0;border-radius:8px;background:#347bd8;color:white;padding:10px 16px;cursor:pointer;font-weight:600}button.secondary{background:#eef3fa;color:#41546c}button:disabled{opacity:.5;cursor:not-allowed}.actions{display:flex;gap:9px;margin-top:16px;flex-wrap:wrap}.notice{display:none;margin-top:14px;padding:12px;border-radius:8px;white-space:pre-wrap}.notice.show{display:block}.ok{background:#eaf8f1;color:#18774f}.err{background:#fff0f0;color:#b53f46}.info{background:#eef5ff;color:#3269a9}.task{border:1px solid #e8edf3;border-radius:9px;padding:14px;margin-top:10px;display:flex;justify-content:space-between;gap:16px;align-items:center}.meta{color:#8491a2;font-size:12px;margin-top:5px}.status{font-size:12px;background:#fff4df;color:#9a6817;padding:5px 9px;border-radius:20px;white-space:nowrap}.empty{color:#9aa5b2;text-align:center;padding:28px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px}.small{font-size:12px;color:#8794a5}@media(max-width:650px){.grid{grid-template-columns:1fr}.full{grid-column:auto}.task{align-items:flex-start;flex-direction:column}}
+.task .actions{margin-top:9px}.task .actions button{padding:7px 10px}
+.snapshot textarea{display:block;min-height:250px;margin-top:12px;font:12px Consolas,monospace}
+.snapshot p{margin:8px 0}.sub{margin-top:6px}
+.page-options{display:grid;gap:8px}.page-options button{text-align:left;overflow-wrap:anywhere}
 </style></head>
 <body><main class="wrap">
-<div class="top"><div><h1>北京移动自动化任务</h1><p class="sub">本地任务接收与 VPN 连通性验证 · 自动化操作模块将在下一阶段接入</p></div><button class="secondary" onclick="loadTasks()">刷新任务</button></div>
-<section class="panel"><h2 style="font-size:16px;margin:0 0 18px">创建任务</h2>
-<form id="taskForm"><div class="grid">
-<div class="field full"><label for="title">任务名称</label><input id="title" value="北京移动自动化任务" maxlength="120"></div>
-<div class="field full"><label for="systemUrl">北京移动内部系统地址 *</label><input id="systemUrl" type="url" required placeholder="http://或https://内部系统地址"></div>
-<div class="field full"><label for="payload">业务数据 JSON</label><textarea id="payload" placeholder='{"example":"后续按实际业务字段定义"}'>{}</textarea><span class="small">当前仅用于验证任务接收与持久化，请勿填写登录密码等敏感凭据。</span></div>
-</div><div class="actions"><button id="submitBtn">接收任务</button></div></form><div class="notice" id="notice"></div></section>
-<section class="panel"><div class="top"><h2 style="font-size:16px;margin:0">任务列表</h2><span class="small" id="taskCount">0 个任务</span></div><div id="tasks" class="empty">暂无任务</div></section>
+  <div class="top">
+    <div><h1>北京移动 · 页面 DOM 采集</h1><p class="sub">连接 VPN → 打开登录窗口 → 手动登录 → 进入目标页面并采集</p></div>
+    <button class="secondary" id="refreshTasks" type="button">刷新任务</button>
+  </div>
+
+  <section class="panel">
+    <h2>创建本地任务</h2>
+    <form id="taskForm">
+      <div class="grid">
+        <div class="field">
+          <label for="title">任务名称</label>
+          <input id="title" value="北京移动页面采集" maxlength="120">
+        </div>
+        <div class="field">
+          <label for="systemUrl">北京移动登录地址</label>
+          <input id="systemUrl" type="url" required value="https://4aportal.bmcc.com.cn/login/v1/#/login">
+        </div>
+      </div>
+      <div class="actions"><button id="submitBtn" type="submit">创建任务</button></div>
+    </form>
+    <div class="notice" id="notice" aria-live="polite"></div>
+  </section>
+
+  <section class="panel">
+    <div class="top"><h2>任务列表</h2><span class="small" id="taskCount">0 个任务</span></div>
+    <div id="tasks" class="empty">暂无任务</div>
+  </section>
+
+  <section class="panel" id="pagePicker" hidden aria-labelledby="pagePickerHeading">
+    <h2 id="pagePickerHeading">选择要采集的页面</h2>
+    <div class="page-options" id="pageOptions"></div>
+  </section>
+
+  <section class="panel snapshot" id="snapshot" hidden aria-labelledby="snapshotHeading">
+    <div class="top"><h2 id="snapshotHeading">DOM 采集结果</h2></div>
+    <p id="snapshotMeta" role="status"></p>
+    <p class="small">发送前请检查预览中的页面标题、控件标签和标识，按需脱敏。</p>
+    <textarea id="snapshotJson" readonly aria-label="DOM 采集结果 JSON" spellcheck="false"></textarea>
+    <div class="actions">
+      <button type="button" id="copyDom">复制 JSON</button>
+      <button type="button" class="secondary" id="downloadDom">下载 JSON</button>
+    </div>
+    <p class="small" id="exportStatus" aria-live="polite"></p>
+  </section>
 </main>
+
 <script>
-const $=id=>document.getElementById(id);
-function show(msg,type="info"){const n=$("notice");n.textContent=msg;n.className="notice show "+type}
-async function loadTasks(){try{const r=await fetch("/api/beijing-mobile/tasks");const d=await r.json();if(!r.ok)throw Error(d.detail||"读取失败");$("taskCount").textContent=(d.count||0)+" 个任务";if(!d.items.length){$("tasks").className="empty";$("tasks").textContent="暂无任务";return}$("tasks").className="";$("tasks").innerHTML=d.items.map(t=>'<div class="task"><div><strong>'+esc(t.title)+'</strong><div class="meta">任务编号：'+esc(t.task_id)+' · 创建时间：'+esc(t.created_at)+'</div><div class="meta">'+esc(t.system_url)+'</div></div><div><span class="status">'+esc(statusText(t.status))+'</span>'+(t.status==="waiting_vpn"?' <button class="secondary" onclick="checkVpn(\''+esc(t.task_id)+'\')">检测 VPN</button>':"")+'</div></div>').join("")}catch(e){show(e.message,"err")}}
-function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
-function statusText(s){return ({waiting_vpn:"等待连接 VPN",ready:"内网已连通，等待自动化模块",running:"执行中",waiting_disconnect:"等待断开 VPN",uploading_result:"回传结果中",success:"完成",failed:"执行失败",result_upload_failed:"结果回传失败"})[s]||s}
-$("taskForm").addEventListener("submit",async e=>{e.preventDefault();$("submitBtn").disabled=true;try{let payload;try{payload=JSON.parse($("payload").value||"{}")}catch{throw Error("业务数据必须是有效 JSON")};const r=await fetch("/api/beijing-mobile/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:$("title").value,system_url:$("systemUrl").value,payload})});const d=await r.json();if(!r.ok)throw Error(d.detail||"创建任务失败");show("任务已保存。任务编号："+d.task_id+"。请连接北京移动 VPN 后进行连通性检测。","ok");await loadTasks()}catch(e){show(e.message,"err")}finally{$("submitBtn").disabled=false}});
-async function checkVpn(id){try{show("正在检测北京移动内部网站连通性…");const r=await fetch("/api/beijing-mobile/tasks/"+encodeURIComponent(id)+"/vpn-check",{method:"POST"});const d=await r.json();if(!r.ok)throw Error(d.detail||"VPN 检测失败");show(d.message,"ok");await loadTasks()}catch(e){show(e.message,"err")}}
-loadTasks();
+const $ = id => document.getElementById(id);
+const taskApi = "/api/beijing-mobile/tasks";
+const actions = {
+  waiting_vpn: [["vpn-check", "检测内网"]],
+  ready: [["open-page", "打开登录窗口"]],
+  waiting_manual_login: [
+    ["dom", "采集页面 DOM"],
+    ["open-page", "打开或切回 Chrome"],
+    ["end-session", "结束采集会话"]
+  ]
+};
+let busy = false;
+let snapshotFilename = "";
+
+function show(message, type = "info") {
+  $("notice").textContent = message;
+  $("notice").className = "notice show " + type;
+}
+
+async function request(path = "", options) {
+  const response = await fetch(taskApi + path, options);
+  const data = await response.json();
+  if (!response.ok) {
+    const detail = Array.isArray(data.detail)
+      ? data.detail.map(error => error.msg).join("；")
+      : data.detail;
+    throw new Error(detail || "请求失败");
+  }
+  return data;
+}
+
+function statusText(status) {
+  return ({
+    waiting_vpn: "等待连接 VPN",
+    ready: "内网检测通过",
+    waiting_manual_login: "请登录并进入目标页面",
+    running: "执行中",
+    waiting_disconnect: "等待断开 VPN",
+    uploading_result: "回传结果中",
+    success: "完成",
+    failed: "执行失败",
+    result_upload_failed: "结果回传失败"
+  })[status] || status;
+}
+
+function renderTask(task) {
+  const row = document.createElement("div");
+  row.className = "task";
+  const description = document.createElement("div");
+  const name = document.createElement("strong");
+  name.textContent = task.title;
+  const metadata = document.createElement("div");
+  metadata.className = "meta";
+  metadata.textContent = task.task_id + " · " + new Date(task.created_at).toLocaleString();
+  description.append(name, metadata);
+
+  const controls = document.createElement("div");
+  const status = document.createElement("span");
+  status.className = "status";
+  status.textContent = statusText(task.status);
+  const buttons = document.createElement("div");
+  buttons.className = "actions";
+  for (const [action, label] of actions[task.status] || []) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.className = action === "end-session" ? "secondary" : "";
+    button.disabled = busy;
+    button.addEventListener("click", () => runAction(task, action));
+    buttons.append(button);
+  }
+  controls.append(status, buttons);
+  row.append(description, controls);
+  return row;
+}
+
+async function loadTasks() {
+  const {items} = await request();
+  $("taskCount").textContent = items.length + " 个任务";
+  $("tasks").className = items.length ? "" : "empty";
+  $("tasks").replaceChildren(...(items.length ? items.map(renderTask) : ["暂无任务"]));
+}
+
+function setBusy(value) {
+  busy = value;
+  $("refreshTasks").disabled = value;
+  $("submitBtn").disabled = value;
+  document.querySelectorAll("#tasks button, #pageOptions button").forEach(button => { button.disabled = value; });
+}
+
+function choosePage(task, pages) {
+  const buttons = pages.map(page => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary";
+    button.textContent = [page.title || "未命名页面", page.url].filter(Boolean).join(" · ");
+    button.addEventListener("click", () => runAction(task, "dom", page.page_id));
+    return button;
+  });
+  $("pageOptions").replaceChildren(...buttons);
+  $("pagePicker").hidden = false;
+  $("pagePicker").scrollIntoView({block: "nearest"});
+}
+
+async function runAction(task, action, pageId) {
+  if (busy) return;
+  setBusy(true);
+  const messages = {
+    "vpn-check": "正在检测北京移动内网…",
+    "open-page": "正在打开专用 Chrome…",
+    "dom": "正在采集当前页面与子页面…",
+    "end-session": "正在结束采集会话…"
+  };
+  show(messages[action]);
+  try {
+    const isCapture = action === "dom";
+    const taskPath = "/" + encodeURIComponent(task.task_id);
+    if (isCapture && !pageId) {
+      $("pagePicker").hidden = true;
+      const {items} = await request(taskPath + "/pages");
+      if (items.length > 1) {
+        choosePage(task, items);
+        show("专用 Chrome 中有多个页面，请选择要采集的页面。");
+        return;
+      }
+      pageId = items[0].page_id;
+    }
+    const query = isCapture ? "?page_id=" + encodeURIComponent(pageId) : "";
+    const result = await request(taskPath + "/" + action + query, {
+      method: isCapture ? "GET" : "POST"
+    });
+    $("pagePicker").hidden = true;
+    if (isCapture) {
+      const errors = result.frames.filter(frame => frame.error).length;
+      const capturedAt = new Date(result.captured_at);
+      $("snapshotMeta").textContent = [
+        task.title, result.title || result.url || "未命名页面",
+        result.frame_count + " 个 Frame", capturedAt.toLocaleString()
+      ].join(" · ");
+      $("snapshotJson").value = JSON.stringify({task_title: task.title, ...result}, null, 2);
+      snapshotFilename = "北京移动_DOM_" + task.task_id.slice(0, 8) + "_" +
+        capturedAt.toISOString().replace(/[:.]/g, "-") + ".json";
+      $("snapshot").hidden = false;
+      $("exportStatus").textContent = "";
+      show(errors ? "已采集，" + errors + " 个 Frame 读取失败，可在页面加载完成后重试。" : "采集完成，可预览、复制或下载 JSON。", errors ? "info" : "ok");
+      $("snapshot").scrollIntoView({block: "nearest"});
+    } else {
+      show(result.message, "ok");
+      await loadTasks();
+    }
+  } catch (error) {
+    show(error.message, "err");
+  } finally {
+    setBusy(false);
+  }
+}
+
+$("refreshTasks").addEventListener("click", () => loadTasks().catch(error => show(error.message, "err")));
+$("taskForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (busy) return;
+  setBusy(true);
+  try {
+    await request("", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({title: $("title").value, system_url: $("systemUrl").value})
+    });
+    show("任务已保存。连接北京移动 VPN 后，在任务列表中点击检测内网。", "ok");
+    await loadTasks();
+  } catch (error) {
+    show(error.message, "err");
+  } finally {
+    setBusy(false);
+  }
+});
+
+$("copyDom").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("snapshotJson").value);
+    $("exportStatus").textContent = "已复制 JSON。";
+  } catch {
+    $("snapshotJson").focus();
+    $("snapshotJson").select();
+    $("exportStatus").textContent = "已选中 JSON，请按 Ctrl+C 复制。";
+  }
+});
+
+$("downloadDom").addEventListener("click", () => {
+  const blob = new Blob([$("snapshotJson").value], {type: "application/json;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = snapshotFilename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+loadTasks().catch(error => show(error.message, "err"));
 </script></body></html>

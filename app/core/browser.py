@@ -160,6 +160,16 @@ class BrowserManager:
         self._page.set_default_timeout(timeout_ms)
         return self._page
 
+    async def open_manual_context(self, profile_dir: Path) -> BrowserContext:
+        """启动独立的可见 Chrome，会话由调用方关闭。"""
+        if self._playwright is None:
+            self._playwright = await async_playwright().start()
+        return await self._playwright.chromium.launch_persistent_context(
+            user_data_dir=profile_dir,
+            executable_path=self._find_chrome(),
+            headless=False,
+        )
+
     def status(self) -> dict:
         connected = bool(
             self._browser

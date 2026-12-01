@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     browser_timeout_ms: int = 20_000
     browser_cdp_url: str = "http://127.0.0.1:9222"
     browser_user_data_dir: str = _default_profile
+    beijing_mobile_browser_user_data_dir: Path = Path(_default_profile).with_name("ChromeAutomationBeijingMobile")
 
     model_config = SettingsConfigDict(
         env_file=".env",

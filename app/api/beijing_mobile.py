@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field, HttpUrl
 
 from app.services.beijing_mobile_task_store import task_store
@@ -48,5 +48,22 @@ async def check_task_vpn(task_id: str):
 
 @router.post("/tasks/{task_id}/open-page")
 async def open_task_login_page(task_id: str):
-    """在自动化 Chrome 中打开业务系统，等待用户手动登录。"""
+    """在专用 Chrome 中打开业务系统，等待业务人员手动登录。"""
     return await beijing_mobile_task_service.open_login_page(task_id)
+
+
+@router.get("/tasks/{task_id}/pages")
+async def list_task_pages(task_id: str, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return await beijing_mobile_task_service.list_pages(task_id)
+
+
+@router.get("/tasks/{task_id}/dom")
+async def capture_task_dom(task_id: str, response: Response, page_id: str | None = None):
+    response.headers["Cache-Control"] = "no-store"
+    return await beijing_mobile_task_service.capture_dom(task_id, page_id)
+
+
+@router.post("/tasks/{task_id}/end-session")
+async def end_task_session(task_id: str):
+    return await beijing_mobile_task_service.end_session(task_id)

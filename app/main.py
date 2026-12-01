@@ -14,6 +14,7 @@ from app.api.upload import router as upload_router
 from app.api.debug import router as debug_router
 from app.api.query import router as query_router
 from app.api.beijing_mobile import router as beijing_mobile_router
+from app.services.beijing_mobile_service import beijing_mobile_task_service
 
 
 @asynccontextmanager
@@ -23,8 +24,13 @@ async def lifespan(app: FastAPI):
         cdp_url=settings.browser_cdp_url,
         user_data_dir=settings.browser_user_data_dir,
     )
-    yield
-    await browser_manager.close()
+    try:
+        yield
+    finally:
+        try:
+            await beijing_mobile_task_service.close()
+        finally:
+            await browser_manager.close()
 
 
 app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=lifespan)
