@@ -44,3 +44,9 @@ async def get_task(task_id: str):
 async def check_task_vpn(task_id: str):
     """检测当前电脑是否已连通该任务对应的北京移动内网网站。"""
     return await beijing_mobile_task_service.check_vpn(task_id)
+
+
+@router.post("/tasks/{task_id}/open-page")
+async def open_task_login_page(task_id: str):
+    """在自动化 Chrome 中打开业务系统，等待用户手动登录。"""
+    return await beijing_mobile_task_service.open_login_page(task_id)
