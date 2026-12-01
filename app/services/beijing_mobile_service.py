@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 
 from app.core.vpn import ensure_customer_site_reachable
+from app.core.browser import browser_manager
+from app.operators.beijing_mobile.automation import open_system_page
 from app.services.beijing_mobile_task_store import task_store
 
 
@@ -40,6 +42,36 @@ class BeijingMobileTaskService:
             "reachable": True,
             "status": task_store.get(task_id)["status"],
             "message": "北京移动内部网站连接正常，可以进入自动化执行阶段。",
+        }
+
+    async def open_login_page(self, task_id: str) -> dict[str, Any]:
+        """打开北京移动登录页，并保留浏览器供业务人员手动认证。"""
+        task = self.get_task(task_id)
+        if task["status"] not in ("ready", "waiting_manual_login"):
+            raise HTTPException(
+                status_code=409,
+                detail="请先连接北京移动 VPN 并完成连通性检测，再打开登录页面。",
+            )
+        try:
+            async with browser_manager.task_lock:
+                page_info = await open_system_page(task)
+        except Exception as exc:
+            task_store.update(task_id, status="failed", error_message=str(exc))
+            raise HTTPException(
+                status_code=502,
+                detail=f"打开北京移动登录页面失败：{exc}",
+            ) from exc
+
+        task_store.update(
+            task_id,
+            status="waiting_manual_login",
+            result=page_info,
+            error_message="",
+        )
+        return {
+            "task_id": task_id,
+            "status": "waiting_manual_login",
+            **page_info,
         }
 
 
