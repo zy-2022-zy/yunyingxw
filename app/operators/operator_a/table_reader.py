@@ -220,10 +220,22 @@ async def wait_for_pagination_settled(frame, target_page: int, required_columns=
             const active = wrapper.querySelector('.ant-pagination-item-active');
             const current = active ? Number(clean(active.innerText)) || 1 : 1;
             const loading = !!wrapper.querySelector('.ant-spin-spinning');
-            const fingerprint = [...table.querySelectorAll('tbody tr')]
-                .filter(row => visible(row) && !row.classList.contains('ant-table-placeholder'))
-                .map(row => clean(row.innerText)).join('\\n');
-            return {found: true, current, loading, fingerprint};
+            const header = [...(table.querySelectorAll('thead tr:last-child th') || [])]
+                .map(cell => clean(cell.innerText)).join('|');
+            const body = table.querySelector('tbody');
+            if (!body) return {found: true, current, loading, ready: false, fingerprint: ''};
+            const rows = [...body.querySelectorAll('tr')]
+                .filter(row => visible(row) && !row.classList.contains('ant-table-placeholder'));
+            // 忽略勾选框、操作按钮等非业务字段，避免按钮状态或动画导致指纹一直变化。
+            const rowValues = rows.map(row => [...row.querySelectorAll(':scope > td')]
+                .filter(cell => !cell.classList.contains('ant-table-selection-column'))
+                .map(cell => {
+                    const clone = cell.cloneNode(true);
+                    clone.querySelectorAll('button, input, .ant-checkbox, .ant-radio').forEach(node => node.remove());
+                    return clean(clone.innerText);
+                }).join('\\u001f'));
+            const fingerprint = header + '\\n' + rows.length + '\\n' + rowValues.join('\\n');
+            return {found: true, current, loading, ready: true, fingerprint};
         }
         return {found: false, current: null, loading: false, fingerprint: ''};
     }""";
@@ -240,7 +252,7 @@ async def wait_for_pagination_settled(frame, target_page: int, required_columns=
             await frame.wait_for_timeout(200)
             continue
 
-        if latest.get("found") and latest.get("current") == target_page and not latest.get("loading"):
+        if latest.get("found") and latest.get("current") == target_page and latest.get("ready") and not latest.get("loading"):
             fingerprint = latest.get("fingerprint", "")
             if fingerprint == stable_fingerprint:
                 stable_samples += 1
@@ -253,9 +265,9 @@ async def wait_for_pagination_settled(frame, target_page: int, required_columns=
                 (asyncio.get_running_loop().time() - stable_since) * 1000
                 if stable_since is not None else 0
             )
-            # 至少观察 700ms 且连续取得 3 次相同快照，避免页码先更新、
-            # 表格仍短暂保留旧数据时就开始读取。
-            if stable_samples >= 3 and stable_duration >= 700:
+            # 连续两次取得相同业务数据快照，并跨越至少 400ms；
+            # 快照只包含表头和数据单元格，排除勾选框/按钮等易变化的 UI 元素。
+            if stable_samples >= 2 and stable_duration >= 400:
                 return latest
         else:
             stable_fingerprint = None
