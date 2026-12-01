@@ -19,6 +19,8 @@ class BrowserManager:
         self._cdp_url = "http://127.0.0.1:9222"
         self._user_data_dir: str | None = None
         self._startup_timeout_seconds = 20
+        # 同一时刻只允许一个完整业务任务占用浏览器；operation_lock 保护单次页面操作。
+        self.task_lock = asyncio.Lock()
         self.operation_lock = asyncio.Lock()
 
     @staticmethod
