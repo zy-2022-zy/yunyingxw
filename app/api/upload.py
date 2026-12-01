@@ -5,7 +5,7 @@ from app.core.vpn import ensure_customer_site_reachable
 
 router = APIRouter()
 
-@app.post("/api/product-order/batch-import")
+@router.post("/api/product-order/batch-import")
 async def receive_batch_import_task(
     url: str = Form(..., min_length=1, description="运营商系统登录页或入口 URL。"),
     username: str = Form(..., min_length=1, max_length=100, description="运营商系统登录账号，仅用于本次任务。"),
