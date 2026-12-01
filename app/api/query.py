@@ -11,7 +11,7 @@ from app.operators.operator_a.automation import (
 
 router = APIRouter()
 
-@app.get("/api/page/product-order/query")
+@router.get("/api/page/product-order/query")
 async def query_product_order_applications_by_date(
     start_date: str = Query(..., description="申请开始日期，格式 YYYY-MM-DD。"),
     end_date: str = Query(..., description="申请结束日期，格式 YYYY-MM-DD。"),
@@ -296,7 +296,7 @@ async def query_product_order_applications_by_date(
         "message":"已按申请时间筛选产品订购申请列表，读取全部分页，并按申请类型和申请状态完成阶段判断；新增或注销的草稿记录已逐条读取详情错误码。"
     }
 
-@app.get("/api/page/order-relation/query")
+@router.get("/api/page/order-relation/query")
 async def query_order_relations_by_date(
     start_date: str = Query(..., description="订购开始日期，格式 YYYY-MM-DD。"),
     end_date: str = Query(..., description="订购结束日期，格式 YYYY-MM-DD。"),
@@ -550,7 +550,7 @@ async def _pipeline_report_status_impl(start_date: str, end_date: str):
         ),
     }
 
-@app.post("/api/pipeline/report-status")
+@router.post("/api/pipeline/report-status")
 async def pipeline_report_status(
     url: str = Form(..., min_length=1, description="运营商系统登录地址。"),
     username: str = Form(..., min_length=1, max_length=100, description="运营商系统登录账号。"),
@@ -583,7 +583,7 @@ async def pipeline_report_status(
             async with browser_manager.operation_lock:
                 await browser_manager.close_browser()
 
-@app.get("/api/page/table/query")
+@router.get("/api/page/table/query")
 async def query_page_table_by_date(
     start_date: str = Query(..., description="开始日期，格式 YYYY-MM-DD。"),
     end_date: str = Query(..., description="结束日期，格式 YYYY-MM-DD。"),
@@ -863,7 +863,7 @@ async def query_page_table_by_date(
         "message": "已按指定状态时间范围执行查询，并根据实际分页总数顺序读取全部数据。",
     }
 
-@app.get("/api/page/table/query-failures")
+@router.get("/api/page/table/query-failures")
 async def query_page_table_failures_by_date(
     start_date: str = Query(..., description="开始日期，格式 YYYY-MM-DD。"),
     end_date: str = Query(..., description="结束日期，格式 YYYY-MM-DD。"),
