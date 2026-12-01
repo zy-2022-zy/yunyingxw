@@ -182,10 +182,19 @@ class BrowserManager:
 
         if browser is not None:
             try:
-                await browser.close()
+                # connect_over_cdp 的 browser.close() 主要负责断开连接；
+                # 显式发送 Browser.close，确保即使 Chrome 原本不是本服务启动的也会真正退出。
+                cdp_session = await browser.new_browser_cdp_session()
+                try:
+                    await cdp_session.send("Browser.close")
+                finally:
+                    await cdp_session.detach()
             except Exception:
-                # 浏览器可能已由用户或异常流程关闭；继续清理本服务拥有的进程。
-                pass
+                # CDP 会话可能已断开或浏览器已退出，退回 Playwright 关闭流程。
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
 
         await self._stop_owned_chrome()
 
