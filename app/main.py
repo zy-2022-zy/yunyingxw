@@ -2309,9 +2309,9 @@ async def pipeline_report_status(
 ):
     """每次查询使用独立登录会话；整条三阶段核验完成或失败后都关闭 Chrome。"""
     async with browser_manager.task_lock:
+        # 预检失败时尚未启动浏览器，因此直接返回提示，不触发任务结束清理逻辑。
+        await ensure_customer_site_reachable(url)
         try:
-            # 与上传共用同一检测逻辑；无法连接客户内网时直接提示用户连接 VPN。
-            await ensure_customer_site_reachable(url)
             async with browser_manager.operation_lock:
                 page = await browser_manager.get_page(settings.browser_timeout_ms)
                 await login_to_operator_system(page, url, username, password)
