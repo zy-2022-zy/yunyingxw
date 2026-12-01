@@ -46,13 +46,7 @@ async def wait_for_application_list_settled(frame, page_obj, expected_port: str 
                         return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
                     };
                     const form = [...document.querySelectorAll('form.ant-form.ant-form-vertical')].find(visible);
-                    const datePicker = document.querySelector('#cardinformation_applyDate');
-                    if (!form || !visible(datePicker)) return null;
-                    const portItem = [...form.querySelectorAll('.ant-form-item')].find(item =>
-                        clean(item.querySelector('.ant-form-item-label')?.innerText).replace(/[：:]$/, '') === '端口号'
-                    );
-                    const portInput = portItem?.querySelector('input');
-                    if (!portInput || !visible(portInput) || portInput.disabled) return null;
+                    if (!form) return null;
                     const wrapper = [...document.querySelectorAll('.ant-table-wrapper')].find(visible);
                     if (!wrapper || wrapper.querySelector('.ant-spin-spinning')) return null;
                     const table = [...wrapper.querySelectorAll('table')].find(item => {
