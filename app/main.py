@@ -397,8 +397,9 @@ async def read_all_visible_table_pages(frame, page_obj, required_columns, not_fo
                     if(a&&a.textContent.trim()===String(expected)&&clean(t.innerText)!==previous)return true;
                 } return false;
             }""",arg={"expected":target,"previous":previous,"required":required_columns},timeout=settings.browser_timeout_ms)
-            await page_obj.wait_for_timeout(350)        except PlaywrightError as exc:            raise HTTPException(status_code=504, detail=f"第 {target} 页翻页后未确认新数据加载完成，已停止读取。") from exc
-        result=await read_visible_table(frame, required_columns, not_found_detail)
+            await page_obj.wait_for_timeout(350)
+        except PlaywrightError as exc:
+            raise HTTPException(status_code=504, detail=f"第 {target} 页翻页后未确认新数据加载完成，已停止读取。") from exc        result=await read_visible_table(frame, required_columns, not_found_detail)
         if (result.get("pagination") or {}).get("current_page")!=target:
             raise HTTPException(status_code=502,detail=f"请求读取第 {target} 页，但当前页码不一致。")
         if result["columns"]!=columns:
@@ -796,8 +797,8 @@ async def receive_batch_import_task(
                     )
                 except PlaywrightError:
                     pass
-            if "login" in page.url.lower():                raise HTTPException(status_code=401, detail="登录未成功，页面仍停留在登录页；请检查账号或完成页面验证。")
-
+            if "login" in page.url.lower():
+                raise HTTPException(status_code=401, detail="登录未成功，页面仍停留在登录页；请检查账号或完成页面验证。")
             opened, message = await open_product_order_application(
                 page, settings.browser_timeout_ms
             )
@@ -1198,7 +1199,6 @@ async def get_page_table_pages(
             raise HTTPException(
                 status_code=502,                detail=f"第 {page_number} 页表头与前面页面不一致，已停止汇总。",
             )
-
         page_rows = result.get("rows", [])
         pages.append({
             "page": page_number,
@@ -1594,11 +1594,12 @@ async def open_read_and_return_product_application_detail(
         raise HTTPException(status_code=422, detail=f"端口号 {access_port}：{detail_error}")
     if error_info.get("matches") != 1:
         raise HTTPException(
-            status_code=422,            detail=f"端口号 {access_port} 的详情页未能唯一定位“错误码”字段。",
-        )    if report_info.get("matches") != 1:
-        raise HTTPException(
             status_code=422,
-            detail=f"端口号 {access_port} 的详情页未能唯一定位“报备标志”字段。",
+            detail=f"端口号 {access_port} 的详情页未能唯一定位“错误码”字段。",
+        )
+    if report_info.get("matches") != 1:
+        raise HTTPException(
+            status_code=422,            detail=f"端口号 {access_port} 的详情页未能唯一定位“报备标志”字段。",
         )
     if not error_code:
         raise HTTPException(
@@ -1998,7 +1999,6 @@ async def query_order_relations_by_date(
             raise
         except PlaywrightError as exc:
             raise HTTPException(status_code=504, detail="执行订购时间查询失败：" + str(exc)[:300]) from exc
-
         pages, rows, columns = await read_all_visible_table_pages(
             frame, page_obj, required_columns, not_found_detail
         )
@@ -2390,15 +2390,16 @@ async def query_page_table_by_date(
                 selected_start = date.fromisoformat(start_display.strip().replace("/", "-"))
                 selected_end = date.fromisoformat(end_display.strip().replace("/", "-"))
             except ValueError as exc:
-                raise HTTPException(                    status_code=422,
+                raise HTTPException(
+                    status_code=422,
                     detail=f"日期选择后控件返回了无法识别的日期格式：开始值={start_display!r}，结束值={end_display!r}。",
                 ) from exc
-            if selected_start != start_value or selected_end != end_value:                raise HTTPException(
+            if selected_start != start_value or selected_end != end_value:
+                raise HTTPException(
                     status_code=422,
                     detail=(
                         f"日期选择后控件值与请求不一致："
-                        f"请求开始={start_value.isoformat()}，实际开始={start_display!r}；"
-                        f"请求结束={end_value.isoformat()}，实际结束={end_display!r}。"
+                        f"请求开始={start_value.isoformat()}，实际开始={start_display!r}；"                        f"请求结束={end_value.isoformat()}，实际结束={end_display!r}。"
                     ),
                 )
             await wait_between_actions()
