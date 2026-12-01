@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,8 +34,20 @@ class BeijingMobileTaskStore:
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
+    @contextmanager
+    def _connection(self):
+        conn = self._connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
     def initialize(self) -> None:
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS beijing_mobile_tasks (
                     task_id TEXT PRIMARY KEY,
@@ -66,7 +79,7 @@ class BeijingMobileTaskStore:
 
     def create(self, task: dict[str, Any]) -> dict[str, Any]:
         now = _now()
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute(
                 """INSERT INTO beijing_mobile_tasks
                 (task_id,title,system_url,callback_url,payload_json,status,created_at,updated_at)
