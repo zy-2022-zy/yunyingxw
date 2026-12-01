@@ -1,0 +1,118 @@
+"""北京移动本地任务持久化：使用 SQLite 保存任务及状态。"""
+
+import json
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _default_db_path() -> Path:
+    base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "yunyingxw"
+    base.mkdir(parents=True, exist_ok=True)
+    return base / "beijing_mobile_tasks.sqlite3"
+
+
+class BeijingMobileTaskStore:
+    """轻量级 SQLite 仓库。每次操作独立连接，适用于本地单机服务。"""
+
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.db_path = db_path or _default_db_path()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+
+    def initialize(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS beijing_mobile_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    system_url TEXT NOT NULL,
+                    callback_url TEXT,
+                    payload_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    result_json TEXT,
+                    error_message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )"""
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_bj_mobile_tasks_created "
+                "ON beijing_mobile_tasks(created_at DESC)"
+            )
+
+    @staticmethod
+    def _to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        item = dict(row)
+        item["payload"] = json.loads(item.pop("payload_json"))
+        result_json = item.pop("result_json")
+        item["result"] = json.loads(result_json) if result_json else None
+        return item
+
+    def create(self, task: dict[str, Any]) -> dict[str, Any]:
+        now = _now()
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO beijing_mobile_tasks
+                (task_id,title,system_url,callback_url,payload_json,status,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (task["task_id"], task["title"], task["system_url"],
+                 task.get("callback_url"), json.dumps(task.get("payload", {}), ensure_ascii=False),
+                 "waiting_vpn", now, now),
+            )
+        return self.get(task["task_id"])
+
+    def get(self, task_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM beijing_mobile_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+        return self._to_dict(row)
+
+    def list(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM beijing_mobile_tasks ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [self._to_dict(row) for row in rows]
+
+    def update(self, task_id: str, *, status: str | None = None,
+               result: dict[str, Any] | None = None,
+               error_message: str | None = None) -> dict[str, Any] | None:
+        fields = ["updated_at=?"]
+        values: list[Any] = [_now()]
+        if status is not None:
+            fields.append("status=?")
+            values.append(status)
+        if result is not None:
+            fields.append("result_json=?")
+            values.append(json.dumps(result, ensure_ascii=False))
+        if error_message is not None:
+            fields.append("error_message=?")
+            values.append(error_message[:1000])
+        values.append(task_id)
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE beijing_mobile_tasks SET {", ".join(fields)} WHERE task_id=?",
+                values,
+            )
+        return self.get(task_id)
+
+
+task_store = BeijingMobileTaskStore()
