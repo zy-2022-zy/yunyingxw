@@ -194,18 +194,28 @@ async def query_product_order_applications_by_date(
                     draft["错误码"] = parsed["错误码"]
                     draft["失败原因"] = parsed["失败原因"]
                     draft["详情读取状态"] = "成功"
-                except HTTPException as exc:
+                except Exception as exc:
+                    # 单条草稿详情异常不应直接终止整个查询任务。
+                    # 先确认页面仍能恢复到申请列表；恢复成功则记录该条失败并继续后续汇总。
+                    detail_error = (
+                        exc.detail if isinstance(exc, HTTPException)
+                        else f"{type(exc).__name__}: {str(exc)[:300]}"
+                    )
                     try:
                         await read_product_application_table(frame)
-                    except HTTPException as list_exc:
+                    except Exception as list_exc:
+                        list_error = (
+                            list_exc.detail if isinstance(list_exc, HTTPException)
+                            else f"{type(list_exc).__name__}: {str(list_exc)[:300]}"
+                        )
                         raise HTTPException(
                             status_code=502,
                             detail=(
-                                f"端口号 {access_port} 的详情处理未能恢复申请列表，"
-                                f"已停止后续记录处理。详情错误：{exc.detail}；列表状态：{list_exc.detail}"
+                                f"端口号 {access_port} 的详情处理发生异常，且未能恢复申请列表，"
+                                f"已停止后续记录处理。详情错误：{detail_error}；列表状态：{list_error}"
                             ),
                         ) from list_exc
-                    draft["失败原因"] = f"详情读取失败：{exc.detail}"
+                    draft["失败原因"] = f"详情读取失败：{detail_error}"
                     draft["详情读取状态"] = "失败"
 
     # 对接口实际拿到的数据做结构和关键字段校验，不依赖 PowerShell 的中文显示效果。
