@@ -171,17 +171,31 @@ class BrowserManager:
             "cdp_url": self._cdp_url,
         }
 
+    async def close_browser(self) -> None:
+        """关闭当前 CDP 浏览器及本服务启动的 Chrome 进程，但保留 Playwright 供下一次任务复用。"""
+        browser = self._browser
+        self._browser = None
+        self._context = None
+        self._page = None
+
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                # 浏览器可能已由用户或异常流程关闭；继续清理本服务拥有的进程。
+                pass
+
+        await self._stop_owned_chrome()
+
     async def close(self) -> None:
-        """停止服务时只断开 Playwright，不关闭 Chrome，以保留浏览器登录会话。"""
+        """服务停止时断开 Playwright；任务级浏览器关闭由 close_browser 负责。"""
+        await self.close_browser()
         if self._playwright:
             await self._playwright.stop()
         self._playwright = None
         self._browser = None
         self._context = None
         self._page = None
-        # 故意不调用 _stop_owned_chrome()：
-        # Chrome 使用固定 user_data_dir，留在后台可让下次启动服务时复用原登录态。
-        # 用户仍可手动关闭专用 Chrome；若 Chrome 被关闭，下次请求会自动重新启动。
         self._chrome_process = None
 
 
