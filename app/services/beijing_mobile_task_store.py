@@ -91,14 +91,14 @@ class BeijingMobileTaskStore:
         return self.get(task["task_id"])
 
     def get(self, task_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with self._connection() as conn:
             row = conn.execute(
                 "SELECT * FROM beijing_mobile_tasks WHERE task_id=?", (task_id,)
             ).fetchone()
         return self._to_dict(row)
 
     def list(self, limit: int = 50) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(
                 "SELECT * FROM beijing_mobile_tasks ORDER BY created_at DESC LIMIT ?",
                 (limit,),
@@ -120,7 +120,7 @@ class BeijingMobileTaskStore:
             fields.append("error_message=?")
             values.append(error_message[:1000])
         values.append(task_id)
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute(
                 "UPDATE beijing_mobile_tasks SET " + ", ".join(fields) + " WHERE task_id=?",
                 values,
