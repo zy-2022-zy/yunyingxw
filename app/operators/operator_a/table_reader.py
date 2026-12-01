@@ -198,6 +198,80 @@ async def read_product_application_table(frame):
         "未找到包含接入端口号、申请时间和申请状态的可见申请列表。",
     )
 
+
+async def wait_for_pagination_settled(frame, target_page: int, required_columns=None, timeout_ms: int | None = None):
+    """等待目标页码、请求结束及表格内容稳定；允许相邻页数据文本相同。"""
+    timeout_ms = timeout_ms or settings.browser_timeout_ms
+    inspect_script = """(required) => {
+        const clean = value => (value || '').replace(/\\s+/g, ' ').trim();
+        const visible = element => {
+            const style = getComputedStyle(element);
+            const rect = element.getBoundingClientRect();
+            return style.display !== 'none' && style.visibility !== 'hidden' &&
+                rect.width > 0 && rect.height > 0;
+        };
+        for (const wrapper of [...document.querySelectorAll('.ant-table-wrapper')].filter(visible)) {
+            const table = [...wrapper.querySelectorAll('table')].filter(visible).find(item => {
+                if (!required || !required.length) return true;
+                const header = clean(item.querySelector('thead tr:last-child')?.innerText);
+                return required.every(column => header.includes(column));
+            });
+            if (!table) continue;
+            const active = wrapper.querySelector('.ant-pagination-item-active');
+            const current = active ? Number(clean(active.innerText)) || 1 : 1;
+            const loading = !!wrapper.querySelector('.ant-spin-spinning');
+            const fingerprint = [...table.querySelectorAll('tbody tr')]
+                .filter(row => visible(row) && !row.classList.contains('ant-table-placeholder'))
+                .map(row => clean(row.innerText)).join('\\n');
+            return {found: true, current, loading, fingerprint};
+        }
+        return {found: false, current: null, loading: false, fingerprint: ''};
+    }""";
+
+    started = asyncio.get_running_loop().time()
+    stable_fingerprint = None
+    stable_samples = 0
+    stable_since = None
+    latest = {"found": False, "current": None, "loading": False, "fingerprint": ""}
+    while (asyncio.get_running_loop().time() - started) * 1000 < timeout_ms:
+        try:
+            latest = await frame.evaluate(inspect_script, required_columns or [])
+        except PlaywrightError:
+            await frame.wait_for_timeout(200)
+            continue
+
+        if latest.get("found") and latest.get("current") == target_page and not latest.get("loading"):
+            fingerprint = latest.get("fingerprint", "")
+            if fingerprint == stable_fingerprint:
+                stable_samples += 1
+            else:
+                stable_fingerprint = fingerprint
+                stable_samples = 1
+                stable_since = asyncio.get_running_loop().time()
+
+            stable_duration = (
+                (asyncio.get_running_loop().time() - stable_since) * 1000
+                if stable_since is not None else 0
+            )
+            # 至少观察 700ms 且连续取得 3 次相同快照，避免页码先更新、
+            # 表格仍短暂保留旧数据时就开始读取。
+            if stable_samples >= 3 and stable_duration >= 700:
+                return latest
+        else:
+            stable_fingerprint = None
+            stable_samples = 0
+            stable_since = None
+
+        await frame.wait_for_timeout(200)
+
+    actual_page = latest.get("current") if latest.get("found") else "未知"
+    state = "仍在加载" if latest.get("loading") else "表格未稳定"
+    raise HTTPException(
+        status_code=504,
+        detail=f"已触发翻页，目标第 {target_page} 页；当前识别页码：{actual_page}，{state}。为避免重复点击造成跳页，本次停止读取。",
+    )
+
+
 async def read_all_visible_table_pages(frame, page_obj, required_columns, not_found_detail, max_pages: int = 500):
     first = await read_visible_table(frame, required_columns, not_found_detail)
     total_pages = (first.get("pagination") or {}).get("total_pages") or 1
@@ -223,19 +297,7 @@ async def read_all_visible_table_pages(frame, page_obj, required_columns, not_fo
             raise HTTPException(status_code=502, detail=f"无法从第 {target-1} 页切换到第 {target} 页。")
         await wait_between_actions()
         await next_button.click(timeout=settings.browser_timeout_ms)
-        try:
-            await frame.wait_for_function("""({expected,previous,required})=>{
-                const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
-                for(const w of document.querySelectorAll('.ant-table-wrapper')){
-                    const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return required.every(x=>h.includes(x))});
-                    if(!t||w.querySelector('.ant-spin-spinning'))continue;
-                    const a=w.querySelector('.ant-pagination-item-active');
-                    if(a&&a.textContent.trim()===String(expected)&&clean(t.innerText)!==previous)return true;
-                } return false;
-            }""",arg={"expected":target,"previous":previous,"required":required_columns},timeout=settings.browser_timeout_ms)
-            await page_obj.wait_for_timeout(350)
-        except PlaywrightError as exc:
-            raise HTTPException(status_code=504, detail=f"第 {target} 页翻页后未确认新数据加载完成，已停止读取。") from exc
+        await wait_for_pagination_settled(frame, target, required_columns)
         result=await read_visible_table(frame, required_columns, not_found_detail)
         if (result.get("pagination") or {}).get("current_page")!=target:
             raise HTTPException(status_code=502,detail=f"请求读取第 {target} 页，但当前页码不一致。")
@@ -280,37 +342,14 @@ async def switch_product_application_page(frame, page_obj, target_page: int):
                 detail=f"申请列表分页控件在第 {current_page} 页已禁用，无法切换到第 {target_page} 页。",
             )
 
-        previous_text = await frame.locator(
-            ".ant-table-wrapper:visible table:visible"
-        ).first.inner_text()
         await wait_between_actions()
         await button.click(timeout=settings.browser_timeout_ms)
         expected = current_page + (1 if direction == "next" else -1)
-        try:
-            await frame.wait_for_function(
-                """({expected, previousText}) => {
-                    const clean = value => (value || '').replace(/\\s+/g, ' ').trim();
-                    for (const wrapper of document.querySelectorAll('.ant-table-wrapper')) {
-                        if (wrapper.querySelector('.ant-spin-spinning')) continue;
-                        const active = wrapper.querySelector('.ant-pagination-item-active');
-                        const table = [...wrapper.querySelectorAll('table')].find(item => {
-                            const head = clean(item.querySelector('thead tr:last-child')?.innerText);
-                            return head.includes('接入端口号') && head.includes('申请时间') && head.includes('申请状态');
-                        });
-                        if (active && Number(clean(active.innerText)) === expected &&
-                            table && clean(table.innerText) !== previousText) return true;
-                    }
-                    return false;
-                }""",
-                arg={"expected": expected, "previousText": previous_text},
-                timeout=settings.browser_timeout_ms,
-            )
-        except PlaywrightError as exc:
-            raise HTTPException(
-                status_code=504,
-                detail=f"申请列表切换到第 {expected} 页后未确认新数据加载完成。",
-            ) from exc
-        await page_obj.wait_for_timeout(350)
+        await wait_for_pagination_settled(
+            frame,
+            expected,
+            ["接入端口号", "申请时间", "申请状态"],
+        )
         current_page = expected
 
 
@@ -360,33 +399,7 @@ async def read_batch_result_page(page: int | None = None):
                 await wait_between_actions()
                 await pager_button.click()
                 expected_page = current_page + (1 if direction == "next" else -1)
-                try:
-                    await frame.wait_for_function(
-                        """({expected, previous}) => {
-                            const active = document.querySelector('.ant-pagination-item-active');
-                            const table = document.querySelector('.ant-table-wrapper');
-                            if (!active || active.textContent.trim() !== String(expected) || !table) return false;
-                            // 等待本次表格请求完成，不能在 loading 状态时读取。
-                            if (table.querySelector('.ant-spin-spinning')) return false;
-                            const fingerprint = [...table.querySelectorAll('tbody tr')]
-                                .filter(row => row.getBoundingClientRect().width > 0)
-                                .map(row => (row.innerText || '').replace(/\\s+/g, ' ').trim())
-                                .join('\\n');
-                            return fingerprint !== previous;
-                        }""",
-                        arg={"expected": expected_page, "previous": previous_fingerprint},
-                        timeout=settings.browser_timeout_ms,
-                    )
-                    # 给 React/Ant Design 一次短暂的渲染稳定时间，再核验页码。
-                    await page_obj.wait_for_timeout(350)
-                    settled_page = await frame.locator(".ant-pagination-item-active").inner_text()
-                    if settled_page.strip() != str(expected_page):
-                        raise PlaywrightError("分页状态在数据更新后发生变化")
-                except PlaywrightError:
-                    raise HTTPException(
-                        status_code=504,
-                        detail=f"已触发翻页，但等待第 {expected_page} 页的新数据加载完成超时；为避免返回上一页数据，本次不返回表格结果。",
-                    )
+                await wait_for_pagination_settled(frame, expected_page)
                 current_page = expected_page
 
         try:
