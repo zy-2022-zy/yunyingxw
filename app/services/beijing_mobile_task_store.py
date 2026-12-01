@@ -109,7 +109,7 @@ class BeijingMobileTaskStore:
         values.append(task_id)
         with self._connect() as conn:
             conn.execute(
-                f"UPDATE beijing_mobile_tasks SET {", ".join(fields)} WHERE task_id=?",
+                "UPDATE beijing_mobile_tasks SET " + ", ".join(fields) + " WHERE task_id=?",
                 values,
             )
         return self.get(task_id)
