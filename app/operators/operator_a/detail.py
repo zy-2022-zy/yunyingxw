@@ -26,6 +26,72 @@ from app.config import settings
 
 
 
+
+async def wait_for_application_list_settled(frame, page_obj, expected_port: str | None = None):
+    """等待申请列表及筛选控件恢复，并要求表格业务数据连续稳定。"""
+    started = asyncio.get_running_loop().time()
+    previous = None
+    stable_samples = 0
+    stable_since = None
+    timeout_ms = settings.browser_timeout_ms
+    while (asyncio.get_running_loop().time() - started) * 1000 < timeout_ms:
+        try:
+            snapshot = await frame.evaluate(
+                """(expectedPort) => {
+                    const clean = value => (value || '').replace(/\\s+/g, ' ').trim();
+                    const visible = element => {
+                        if (!element) return false;
+                        const style = getComputedStyle(element);
+                        const rect = element.getBoundingClientRect();
+                        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+                    };
+                    const form = [...document.querySelectorAll('form.ant-form.ant-form-vertical')].find(visible);
+                    const datePicker = document.querySelector('#cardinformation_applyDate');
+                    if (!form || !visible(datePicker)) return null;
+                    const portItem = [...form.querySelectorAll('.ant-form-item')].find(item =>
+                        clean(item.querySelector('.ant-form-item-label')?.innerText).replace(/[：:]$/, '') === '端口号'
+                    );
+                    const portInput = portItem?.querySelector('input');
+                    if (!portInput || !visible(portInput) || portInput.disabled) return null;
+                    const wrapper = [...document.querySelectorAll('.ant-table-wrapper')].find(visible);
+                    if (!wrapper || wrapper.querySelector('.ant-spin-spinning')) return null;
+                    const table = [...wrapper.querySelectorAll('table')].find(item => {
+                        const head = clean(item.querySelector('thead tr:last-child')?.innerText);
+                        return head.includes('接入端口号') && head.includes('申请时间') && head.includes('申请状态');
+                    });
+                    if (!table) return null;
+                    const rows = [...table.querySelectorAll('tbody tr')].filter(visible)
+                        .filter(row => !row.classList.contains('ant-table-placeholder'));
+                    const rowData = rows.map(row => [...row.querySelectorAll(':scope > td')].map(cell => clean(cell.innerText)).join('|'));
+                    if (expectedPort && rows.length && !rows.some(row => [...row.querySelectorAll(':scope > td')].some(cell => clean(cell.innerText) === expectedPort))) return null;
+                    return {fingerprint: clean(table.querySelector('thead')?.innerText) + '::' + rowData.join('\\n') + '::' + clean(wrapper.querySelector('.ant-pagination-total-text')?.innerText)};
+                }""",
+                expected_port,
+            )
+        except PlaywrightError:
+            snapshot = None
+        fingerprint = snapshot.get("fingerprint") if snapshot else None
+        if fingerprint:
+            if fingerprint == previous:
+                stable_samples += 1
+            else:
+                previous = fingerprint
+                stable_samples = 1
+                stable_since = asyncio.get_running_loop().time()
+            elapsed = (asyncio.get_running_loop().time() - stable_since) * 1000 if stable_since else 0
+            if stable_samples >= 3 and elapsed >= 700:
+                return
+        else:
+            previous = None
+            stable_samples = 0
+            stable_since = None
+        await page_obj.wait_for_timeout(250)
+    raise HTTPException(
+        status_code=504,
+        detail=("返回后申请列表、查询控件或表格数据未能稳定" +
+                (f"（目标端口：{expected_port}）" if expected_port else "") + "，已停止后续查询。"),
+    )
+
 async def read_product_application_detail_fields(frame):
     """从详情页描述表格中按字段名称读取错误码和报备标志。"""
     return await frame.evaluate(
@@ -281,23 +347,11 @@ async def open_read_and_return_product_application_detail(
             )
 
     try:
-        await frame.wait_for_function(
-            """() => {
-                const clean = value => (value || '').replace(/\\s+/g, ' ').trim();
-                return [...document.querySelectorAll('.ant-table-wrapper')].some(wrapper => {
-                    if (wrapper.querySelector('.ant-spin-spinning')) return false;
-                    return [...wrapper.querySelectorAll('table')].some(table => {
-                        const head = clean(table.querySelector('thead tr:last-child')?.innerText);
-                        return head.includes('接入端口号') && head.includes('申请时间') && head.includes('申请状态');
-                    });
-                });
-            }""",
-            timeout=settings.browser_timeout_ms,
-        )
-    except PlaywrightError as exc:
+        await wait_for_application_list_settled(frame, page_obj)
+    except HTTPException as exc:
         raise HTTPException(
             status_code=504,
-            detail=f"端口号 {access_port} 详情读取后未能返回产品订购申请列表。",
+            detail=f"端口号 {access_port} 详情读取后未能完整恢复产品订购申请列表：{exc.detail}",
         ) from exc
 
     if detail_error:
