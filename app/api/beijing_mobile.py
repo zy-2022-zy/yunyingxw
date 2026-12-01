@@ -31,7 +31,8 @@ async def create_task(request: CreateTaskRequest):
 
 @router.get("/tasks")
 async def list_tasks(limit: int = Query(default=50, ge=1, le=200)):
-    return {"items": task_store.list(limit=limit), "count": len(task_store.list(limit=limit))}
+    items = task_store.list(limit=limit)
+    return {"items": items, "count": len(items)}
 
 
 @router.get("/tasks/{task_id}")
