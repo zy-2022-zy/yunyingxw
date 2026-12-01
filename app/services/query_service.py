@@ -16,74 +16,81 @@ from app.operators.operator_a.automation import (
 async def query_product_order_applications_by_date(
     start_date: str = Query(..., description="申请开始日期，格式 YYYY-MM-DD。"),
     end_date: str = Query(..., description="申请结束日期，格式 YYYY-MM-DD。"),
+    target_ports: list[str] | None = None,
 ):
-    """进入“我的产品-产品订购申请”，按申请时间筛选并读取全部分页。"""
+    """按申请时间查询产品订购申请；整合流程传入 target_ports 时只逐端口补查。"""
     try:
-        start_value=date.fromisoformat(start_date)
-        end_value=date.fromisoformat(end_date)
+        start_value = date.fromisoformat(start_date)
+        end_value = date.fromisoformat(end_date)
     except ValueError as exc:
-        raise HTTPException(status_code=400,detail="日期格式无效，请使用 YYYY-MM-DD。") from exc
-    if end_value<start_value:
-        raise HTTPException(status_code=400,detail="结束日期不能早于开始日期。")
+        raise HTTPException(status_code=400, detail="日期格式无效，请使用 YYYY-MM-DD。") from exc
+    if end_value < start_value:
+        raise HTTPException(status_code=400, detail="结束日期不能早于开始日期。")
+
+    requested_ports = list(dict.fromkeys(
+        str(port or "").strip() for port in (target_ports or []) if str(port or "").strip()
+    )) if target_ports is not None else None
 
     async with browser_manager.operation_lock:
-        page_obj=await browser_manager.get_page(settings.browser_timeout_ms)
-        frame=await find_product_application_frame(page_obj,timeout_ms=2_000)
+        page_obj = await browser_manager.get_page(settings.browser_timeout_ms)
+        frame = await find_product_application_frame(page_obj, timeout_ms=2_000)
         if frame is None:
             try:
-                opened,message=await open_product_order_application(page_obj,settings.browser_timeout_ms)
+                opened, message = await open_product_order_application(page_obj, settings.browser_timeout_ms)
             except PlaywrightError as exc:
-                raise HTTPException(status_code=504,detail="进入产品订购申请页面失败："+str(exc)[:300]) from exc
+                raise HTTPException(status_code=504, detail="进入产品订购申请页面失败：" + str(exc)[:300]) from exc
             if not opened:
-                raise HTTPException(status_code=404,detail=message)
-            frame=await find_product_application_frame(page_obj,timeout_ms=settings.browser_timeout_ms)
+                raise HTTPException(status_code=404, detail=message)
+            frame = await find_product_application_frame(page_obj, timeout_ms=settings.browser_timeout_ms)
         if frame is None:
-            raise HTTPException(status_code=404,detail="进入“我的产品-产品订购申请”后，未找到目标申请列表。")
+            raise HTTPException(status_code=404, detail="进入“我的产品-产品订购申请”后，未找到目标申请列表。")
 
-        query_form=await fill_application_date_filter(frame,start_value,end_value)
-        try:
-            buttons=query_form.locator("button.ant-btn-primary:visible").filter(has_text=re.compile(r"查\s*询"))
-            if await buttons.count()!=1:
-                raise HTTPException(status_code=422,detail=f"申请列表查询按钮无法唯一定位，当前按钮：{await query_form.locator('button').all_inner_texts()!r}")
+        pages, rows, columns = [], [], []
+        if requested_ports is None:
+            # 独立调用接口时保持原有行为：按日期读取全部分页。
+            query_form = await fill_application_date_filter(frame, start_value, end_value)
+            buttons = query_form.locator("button.ant-btn-primary:visible").filter(has_text=re.compile(r"查\\s*询"))
+            if await buttons.count() != 1:
+                raise HTTPException(status_code=422, detail="申请列表查询按钮无法唯一定位。")
             await wait_between_actions()
             await buttons.click(timeout=settings.browser_timeout_ms)
-            await wait_between_actions()
-            await frame.wait_for_function("""()=>{
-                const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
-                for(const w of document.querySelectorAll('.ant-table-wrapper')){
-                    const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return h.includes('接入端口号')&&h.includes('申请时间')&&h.includes('申请状态')});
-                    if(t&&!w.querySelector('.ant-spin-spinning'))return true;
-                } return false;
-            }""",timeout=settings.browser_timeout_ms)
-            await page_obj.wait_for_timeout(800)
-            previous=None
-            stable=0
-            for _ in range(10):
-                fingerprint=await frame.evaluate("""()=>{
-                    const clean=s=>(s||'').replace(/\\s+/g,' ').trim();
-                    for(const w of document.querySelectorAll('.ant-table-wrapper')){
-                        if(w.querySelector('.ant-spin-spinning'))continue;
-                        const t=[...w.querySelectorAll('table')].find(x=>{const h=clean(x.querySelector('thead tr:last-child')?.innerText);return h.includes('接入端口号')&&h.includes('申请时间')&&h.includes('申请状态')});
-                        if(t)return clean(t.innerText)+'|'+clean(w.querySelector('.ant-pagination-total-text')?.innerText);
-                    } return null;
-                }""")
-                if fingerprint and fingerprint==previous:
-                    stable+=1
-                    if stable>=2:break
-                else:stable=0
-                previous=fingerprint
-                await page_obj.wait_for_timeout(500)
-            else:
-                raise HTTPException(status_code=504,detail="申请时间查询后列表数据未能稳定，已停止读取。")
-        except HTTPException:
-            raise
-        except PlaywrightError as exc:
-            raise HTTPException(status_code=504,detail="设置申请时间或执行查询失败："+str(exc)[:300]) from exc
+            await wait_for_application_list_settled(frame, page_obj)
+            pages, rows, columns = await read_all_product_application_pages(frame, page_obj)
+        else:
+            # 整合流程只检查第二步未匹配成功的端口，逐个查询，不再扫描整张申请列表。
+            for access_port in requested_ports:
+                query_form = await fill_application_date_filter(frame, start_value, end_value)
+                port_input = await find_application_port_input(query_form)
+                if port_input is None:
+                    raise HTTPException(status_code=422, detail="申请列表筛选表单中未能唯一定位“端口号”输入框。")
+                query_buttons = query_form.locator("button.ant-btn-primary:visible").filter(
+                    has_text=re.compile(r"查\\s*询")
+                )
+                if await query_buttons.count() != 1:
+                    raise HTTPException(status_code=422, detail="按端口号查询时无法唯一定位申请列表的“查询”按钮。")
+                await port_input.fill(access_port, timeout=settings.browser_timeout_ms)
+                await wait_between_actions()
+                await query_buttons.click(timeout=settings.browser_timeout_ms)
+                await wait_for_application_list_settled(frame, page_obj, access_port)
+                port_pages, port_rows, port_columns = await read_all_product_application_pages(frame, page_obj)
+                if not columns:
+                    columns = port_columns
+                elif port_columns != columns:
+                    raise HTTPException(status_code=502, detail="逐端口查询时申请列表表头发生变化，已停止读取。")
+                for page_info in port_pages:
+                    page_number = len(pages) + 1
+                    normalized_rows = []
+                    for row in page_info.get("rows") or []:
+                        if str(row.get("接入端口号") or "").strip() == access_port:
+                            normalized_rows.append(row)
+                    pages.append({
+                        "page": page_number,
+                        "row_count": len(normalized_rows),
+                        "rows": normalized_rows,
+                        "查询端口号": access_port,
+                    })
+                    rows.extend(normalized_rows)
 
-        pages,rows,columns=await read_all_product_application_pages(frame,page_obj)
-
-        # 第一遍读取全部分页后，先在内存中完成状态判断并收集草稿端口号。
-        # 后续详情处理直接用端口号筛选，不再为了寻找草稿记录反复切换原分页。
         application_results = []
         draft_results = []
         for page_info in pages:
@@ -103,14 +110,9 @@ async def query_product_order_applications_by_date(
                     "错误码": "",
                     "失败原因": "",
                 }
-
                 if application_type == "新增" and application_status == "审核通过":
                     result["阶段结果"] = "成功"
-                elif application_type == "新增" and application_status == "草稿":
-                    result["阶段结果"] = "失败"
-                    result["详情读取状态"] = "待处理"
-                    draft_results.append(result)
-                elif application_type == "注销" and application_status == "草稿":
+                elif application_type in ("新增", "注销") and application_status == "草稿":
                     result["阶段结果"] = "失败"
                     result["详情读取状态"] = "待处理"
                     draft_results.append(result)
@@ -123,8 +125,7 @@ async def query_product_order_applications_by_date(
                     )
                 application_results.append(result)
 
-        # 逐个草稿：详情页返回后系统会执行默认查询并重置申请时间筛选，
-        # 因此每个草稿查询前都重新填申请时间，再叠加端口号查询，确保只在目标记录上点详情。
+        # 草稿详情按端口逐条打开；返回后等待列表、筛选控件和数据快照全部稳定，再开始下一条。
         if draft_results:
             for draft in draft_results:
                 access_port = draft["接入端口号"]
@@ -132,77 +133,44 @@ async def query_product_order_applications_by_date(
                     draft["失败原因"] = "草稿记录缺少接入端口号，无法查询详情。"
                     draft["详情读取状态"] = "失败"
                     continue
-
                 try:
                     query_form = await fill_application_date_filter(frame, start_value, end_value)
                     port_input = await find_application_port_input(query_form)
                     if port_input is None:
-                        raise HTTPException(
-                            status_code=422,
-                            detail="申请列表筛选表单中未能唯一定位“端口号”输入框。",
-                        )
+                        raise HTTPException(status_code=422, detail="申请列表筛选表单中未能唯一定位“端口号”输入框。")
                     query_buttons = query_form.locator("button.ant-btn-primary:visible").filter(
-                        has_text=re.compile(r"查\s*询")
+                        has_text=re.compile(r"查\\s*询")
                     )
                     if await query_buttons.count() != 1:
-                        raise HTTPException(
-                            status_code=422,
-                            detail="按端口号查询时无法唯一定位申请列表的“查询”按钮。",
-                        )
+                        raise HTTPException(status_code=422, detail="按端口号查询时无法唯一定位申请列表的“查询”按钮。")
                     await port_input.fill(access_port, timeout=settings.browser_timeout_ms)
                     await wait_between_actions()
                     await query_buttons.click(timeout=settings.browser_timeout_ms)
-                    await frame.wait_for_function(
-                        """({port}) => {
-                            const clean = value => (value || '').replace(/\\s+/g, ' ').trim();
-                            for (const wrapper of document.querySelectorAll('.ant-table-wrapper')) {
-                                if (wrapper.querySelector('.ant-spin-spinning')) continue;
-                                const table = [...wrapper.querySelectorAll('table')].find(item => {
-                                    const head = clean(item.querySelector('thead tr:last-child')?.innerText);
-                                    return head.includes('接入端口号') && head.includes('申请时间') && head.includes('申请状态');
-                                });
-                                if (!table) continue;
-                                const active = wrapper.querySelector('.ant-pagination-item-active');
-                                if (active && active.textContent.trim() !== '1') continue;
-                                const rows = [...table.querySelectorAll('tbody tr')].filter(row => !row.classList.contains('ant-table-placeholder'));
-                                if (rows.length !== 1) continue;
-                                if ([...rows[0].querySelectorAll(':scope > td')].some(cell => clean(cell.innerText) === port)) return true;
-                            }
-                            return false;
-                        }""",
-                        arg={"port": access_port},
-                        timeout=settings.browser_timeout_ms,
-                    )
+                    await wait_for_application_list_settled(frame, page_obj, access_port)
                     table_result = await read_product_application_table(frame)
                     matching_rows = [
                         row for row in table_result["rows"]
                         if str(row.get("接入端口号") or "").strip() == access_port
                     ]
-                    if len(table_result["rows"]) != 1 or len(matching_rows) != 1:
+                    if len(matching_rows) != 1:
                         raise HTTPException(
                             status_code=422,
-                            detail=f"端口号筛选后应只返回目标记录，实际返回 {len(table_result['rows'])} 条，其中目标端口匹配 {len(matching_rows)} 条。",
+                            detail=f"端口号筛选后应只返回一条目标记录，实际匹配 {len(matching_rows)} 条。",
                         )
-
-                    detail = await open_read_and_return_product_application_detail(
-                        page_obj, frame, access_port
-                    )
-                    error_text = detail.get("错误码", "")
-                    parsed = parse_error_code_text(error_text)
+                    detail = await open_read_and_return_product_application_detail(page_obj, frame, access_port)
+                    parsed = parse_error_code_text(detail.get("错误码", ""))
                     draft["报备标志"] = detail.get("报备标志", "")
                     draft["报备时间"] = detail.get("报备时间", "")
                     draft["错误码"] = parsed["错误码"]
                     draft["失败原因"] = parsed["失败原因"]
                     draft["详情读取状态"] = "成功"
                 except Exception as exc:
-                    # 单条草稿详情异常不应直接终止整个查询任务。
-                    # 先确认页面仍能恢复到申请列表；恢复成功则记录该条失败并继续后续汇总。
                     detail_error = (
                         exc.detail if isinstance(exc, HTTPException)
                         else f"{type(exc).__name__}: {str(exc)[:300]}"
                     )
                     try:
-                        await read_product_application_table(frame)
+                        await wait_for_application_list_settled(frame, page_obj)
                     except Exception as list_exc:
                         list_error = (
                             list_exc.detail if isinstance(list_exc, HTTPException)
@@ -501,11 +469,38 @@ async def _pipeline_report_status_impl(start_date: str, end_date: str):
     for record in step2.get("records") or []:
         relation_by_port.setdefault(record["接入端口号"], []).append(record)
 
-    # 第三步：产品订购申请按申请时间补查（草稿详情错误原因已在内部提取）。
-    try:
-        step3 = await query_product_order_applications_by_date(start_date=start_date, end_date=end_date)
-    except HTTPException as exc:
-        raise HTTPException(status_code=exc.status_code, detail=f"第三步（产品订购申请补查）失败：{exc.detail}") from exc
+    # 第三步：仅补查第二步没有“报备成功”记录的导入成功端口。
+    imported_success_ports = {
+        str(item.get("接入端口号") or "").strip()
+        for parent in files
+        for item in (parent.get("成功明细") or [])
+        if str(item.get("接入端口号") or "").strip()
+    }
+    relation_success_ports = {
+        str(record.get("接入端口号") or "").strip()
+        for record in (step2.get("records") or [])
+        if record.get("最终成功") and str(record.get("接入端口号") or "").strip()
+    }
+    unresolved_ports = sorted(imported_success_ports - relation_success_ports)
+
+    if unresolved_ports:
+        try:
+            step3 = await query_product_order_applications_by_date(
+                start_date=start_date,
+                end_date=end_date,
+                target_ports=unresolved_ports,
+            )
+        except HTTPException as exc:
+            raise HTTPException(status_code=exc.status_code, detail=f"第三步（产品订购申请补查）失败：{exc.detail}") from exc
+    else:
+        # 第二步已全部匹配成功时，完全跳过第三步，不进入产品订购申请页面。
+        step3 = {
+            "application_results": [],
+            "row_count": 0,
+            "failure_count": 0,
+            "unrecognized_count": 0,
+            "message": "第二步所有导入成功端口均已报备成功，已跳过第三步。",
+        }
     application_by_port = {}
     for row in step3.get("application_results") or []:
         application_by_port.setdefault(str(row.get("接入端口号") or "").strip(), []).append(row)
