@@ -1,0 +1,45 @@
+"""北京移动任务 API。路由只负责协议适配，业务逻辑位于 service 层。"""
+
+from typing import Any
+
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, Field, HttpUrl
+
+from app.services.beijing_mobile_task_store import task_store
+from app.services.beijing_mobile_service import beijing_mobile_task_service
+
+router = APIRouter(prefix="/api/beijing-mobile", tags=["北京移动"])
+
+
+class CreateTaskRequest(BaseModel):
+    title: str = Field(default="北京移动自动化任务", max_length=120)
+    system_url: HttpUrl
+    payload: dict[str, Any] = Field(default_factory=dict)
+    callback_url: HttpUrl | None = None
+
+
+@router.post("/tasks")
+async def create_task(request: CreateTaskRequest):
+    """接收上游业务数据并持久化；当前由本地前端调用，后续可由业务平台调用。"""
+    return beijing_mobile_task_service.create_task(
+        title=request.title,
+        system_url=str(request.system_url),
+        payload=request.payload,
+        callback_url=str(request.callback_url) if request.callback_url else None,
+    )
+
+
+@router.get("/tasks")
+async def list_tasks(limit: int = Query(default=50, ge=1, le=200)):
+    return {"items": task_store.list(limit=limit), "count": len(task_store.list(limit=limit))}
+
+
+@router.get("/tasks/{task_id}")
+async def get_task(task_id: str):
+    return beijing_mobile_task_service.get_task(task_id)
+
+
+@router.post("/tasks/{task_id}/vpn-check")
+async def check_task_vpn(task_id: str):
+    """检测当前电脑是否已连通该任务对应的北京移动内网网站。"""
+    return await beijing_mobile_task_service.check_vpn(task_id)
