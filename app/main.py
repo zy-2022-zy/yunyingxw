@@ -397,8 +397,7 @@ async def read_all_visible_table_pages(frame, page_obj, required_columns, not_fo
                     if(a&&a.textContent.trim()===String(expected)&&clean(t.innerText)!==previous)return true;
                 } return false;
             }""",arg={"expected":target,"previous":previous,"required":required_columns},timeout=settings.browser_timeout_ms)
-            await page_obj.wait_for_timeout(350)        except PlaywrightError as exc:
-            raise HTTPException(status_code=504, detail=f"第 {target} 页翻页后未确认新数据加载完成，已停止读取。") from exc
+            await page_obj.wait_for_timeout(350)        except PlaywrightError as exc:            raise HTTPException(status_code=504, detail=f"第 {target} 页翻页后未确认新数据加载完成，已停止读取。") from exc
         result=await read_visible_table(frame, required_columns, not_found_detail)
         if (result.get("pagination") or {}).get("current_page")!=target:
             raise HTTPException(status_code=502,detail=f"请求读取第 {target} 页，但当前页码不一致。")
@@ -797,8 +796,7 @@ async def receive_batch_import_task(
                     )
                 except PlaywrightError:
                     pass
-            if "login" in page.url.lower():
-                raise HTTPException(status_code=401, detail="登录未成功，页面仍停留在登录页；请检查账号或完成页面验证。")
+            if "login" in page.url.lower():                raise HTTPException(status_code=401, detail="登录未成功，页面仍停留在登录页；请检查账号或完成页面验证。")
 
             opened, message = await open_product_order_application(
                 page, settings.browser_timeout_ms
@@ -1196,9 +1194,9 @@ async def get_page_table_pages(
         columns = result.get("columns", [])
         if expected_columns is None:
             expected_columns = columns
-        elif columns != expected_columns:            raise HTTPException(
-                status_code=502,
-                detail=f"第 {page_number} 页表头与前面页面不一致，已停止汇总。",
+        elif columns != expected_columns:
+            raise HTTPException(
+                status_code=502,                detail=f"第 {page_number} 页表头与前面页面不一致，已停止汇总。",
             )
 
         page_rows = result.get("rows", [])
@@ -1597,8 +1595,7 @@ async def open_read_and_return_product_application_detail(
     if error_info.get("matches") != 1:
         raise HTTPException(
             status_code=422,            detail=f"端口号 {access_port} 的详情页未能唯一定位“错误码”字段。",
-        )
-    if report_info.get("matches") != 1:
+        )    if report_info.get("matches") != 1:
         raise HTTPException(
             status_code=422,
             detail=f"端口号 {access_port} 的详情页未能唯一定位“报备标志”字段。",
@@ -1997,8 +1994,7 @@ async def query_order_relations_by_date(
                     stable = 0
                 previous = fingerprint                await page_obj.wait_for_timeout(500)
             else:
-                raise HTTPException(status_code=504, detail="订购时间查询后列表数据未能稳定，已停止读取。")
-        except HTTPException:
+                raise HTTPException(status_code=504, detail="订购时间查询后列表数据未能稳定，已停止读取。")        except HTTPException:
             raise
         except PlaywrightError as exc:
             raise HTTPException(status_code=504, detail="执行订购时间查询失败：" + str(exc)[:300]) from exc
@@ -2397,8 +2393,7 @@ async def query_page_table_by_date(
                 raise HTTPException(                    status_code=422,
                     detail=f"日期选择后控件返回了无法识别的日期格式：开始值={start_display!r}，结束值={end_display!r}。",
                 ) from exc
-            if selected_start != start_value or selected_end != end_value:
-                raise HTTPException(
+            if selected_start != start_value or selected_end != end_value:                raise HTTPException(
                     status_code=422,
                     detail=(
                         f"日期选择后控件值与请求不一致："
