@@ -15,7 +15,7 @@
 .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:17px}.field{display:flex;flex-direction:column;gap:7px}.field.full{grid-column:1/-1}.field label{font-size:12px;font-weight:650;color:#526174}.field input{width:100%;border:1px solid #dfe6ef;border-radius:8px;padding:11px 12px;color:#243244;background:#fff;outline:none;font-size:13px}.field input:focus{border-color:#6da1e9;box-shadow:0 0 0 3px #eaf2ff}.field input[type=file]{padding:9px;background:#fbfcfe}.hint{font-size:11px;color:#98a3b1}.actions{display:flex;align-items:center;gap:10px;margin-top:20px;flex-wrap:wrap}.btn{border:1px solid #dce4ed;background:#fff;color:#4b5b70;border-radius:8px;padding:10px 16px;font-size:12px;font-weight:650}.btn:hover{background:#f7f9fc}.btn.primary{background:#347bd8;color:#fff;border-color:#347bd8;box-shadow:0 3px 8px #347bd82b}.btn.primary:hover{background:#286bc2}.btn:disabled{opacity:.55;cursor:not-allowed}.notice{border-radius:9px;padding:12px 14px;font-size:12px;line-height:1.6;margin-top:15px;display:none;white-space:pre-wrap;word-break:break-word}.notice.show{display:block}.notice.success{background:#eaf8f1;color:#18774f;border:1px solid #cceedd}.notice.error{background:#fff0f0;color:#b53f46;border:1px solid #f5d6d8}.notice.info{background:#eef5ff;color:#3269a9;border:1px solid #d8e7fc}
 .toolbar{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.toolbar .field{min-width:180px}.toolbar .field input{min-width:180px}.table-wrap{overflow:auto;border:1px solid #edf0f4;border-radius:9px}table{width:100%;border-collapse:collapse;min-width:760px;font-size:12px}th{background:#f7f9fc;color:#748296;font-weight:650;text-align:left;padding:12px 13px;white-space:nowrap;border-bottom:1px solid #e9eef4}td{padding:12px 13px;border-bottom:1px solid #f0f2f6;color:#465568;vertical-align:top;line-height:1.55}tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafcff}.tag{display:inline-flex;align-items:center;border-radius:20px;padding:3px 8px;font-size:10px;font-weight:650;white-space:nowrap;background:#f0f2f5;color:#6c7887}.tag.green{background:#e8f7ef;color:#188052}.tag.red{background:#fff0f0;color:#c14b50}.tag.blue{background:#edf4ff;color:#3976c5}.tag.orange{background:#fff5e7;color:#a76b17}.empty{padding:44px 16px;text-align:center;color:#9aa5b2;font-size:12px}.result-summary{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}.mini{border:1px solid #e9eef4;border-radius:8px;padding:9px 12px;font-size:11px;color:#738196}.mini b{font-size:15px;color:#26364a;margin-right:5px}.file-group{border:1px solid #e9eef4;border-radius:10px;margin-top:12px;overflow:hidden}.file-title{background:#f8fafc;padding:12px 15px;display:flex;justify-content:space-between;gap:12px;align-items:center;font-size:12px;font-weight:650}.file-body{padding:12px 14px}.subhead{font-size:11px;color:#7e8b9b;margin:10px 0 8px}.hidden{display:none!important}
 @media(max-width:900px){.shell{grid-template-columns:205px 1fr}.content{padding:24px 20px}.topbar{padding:0 20px}.stats{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:640px){.shell{display:block}.sidebar{padding:12px;gap:12px}.brand{padding:4px}.nav-label,.side-foot{display:none}.nav{grid-template-columns:repeat(4,1fr);gap:4px}.nav button{justify-content:center;padding:9px 4px;flex-direction:column;gap:4px;font-size:10px}.nav .ico{font-size:15px}.topbar{height:52px;padding:0 14px}.content{padding:20px 13px}.page-head h1{font-size:20px}.stats{gap:9px}.stat{padding:13px}.stat strong{font-size:22px}.stat small{font-size:10px}.quick-grid,.form-grid{grid-template-columns:1fr}.field.full{grid-column:auto}.panel{padding:15px}.status-pill{font-size:10px;padding:6px 9px}}
+@media(max-width:640px){.shell{display:block}.sidebar{padding:12px;gap:12px}.brand{padding:4px}.nav-label,.side-foot{display:none}.nav{grid-template-columns:repeat(5,1fr);gap:4px}.nav button{justify-content:center;padding:9px 4px;flex-direction:column;gap:4px;font-size:10px}.nav .ico{font-size:15px}.topbar{height:52px;padding:0 14px}.content{padding:20px 13px}.page-head h1{font-size:20px}.stats{gap:9px}.stat{padding:13px}.stat strong{font-size:22px}.stat small{font-size:10px}.quick-grid,.form-grid{grid-template-columns:1fr}.field.full{grid-column:auto}.panel{padding:15px}.status-pill{font-size:10px;padding:6px 9px}}
 </style>
 </head>
 <body>
@@ -27,6 +27,7 @@
     <button data-page="upload"><span class="ico">↑</span>一键上传</button>
     <button data-page="query"><span class="ico">⌕</span>结果查询</button>
     <button data-page="records"><span class="ico">▤</span>报备明细</button>
+    <button data-page="beijing"><span class="ico">京</span>北京移动</button>
   </nav></div>
   <div class="side-foot">运营商报备自动化助手<br>本机服务 · 数据来自当前浏览器会话</div>
 </aside>
@@ -46,6 +47,26 @@
     <div class="quick" data-go="query"><div class="quick-icon">⌕</div><div><strong>查询报备结果</strong><small>自动核验导入结果及运营商状态</small></div><span class="arrow">›</span></div>
   </div></div>
   <div class="panel"><div class="panel-head"><h2>最近一次任务</h2><span class="muted" id="lastQueryTime">尚未执行查询</span></div><div id="lastTask" class="empty">执行一次结果查询后，这里会展示本次任务摘要。</div></div>
+</section>
+<section class="page" id="page-beijing">
+  <div class="page-head"><div><div class="eyebrow">BEIJING MOBILE</div><h1>北京移动自动化</h1><p class="sub">创建任务、检测内网连接，并在专用 Chrome 中打开登录页面。账号认证由业务人员手动完成。</p></div><button class="btn" type="button" onclick="loadBeijingTasks()">刷新任务</button></div>
+  <div class="panel">
+    <div class="panel-head"><h2>连接与登录</h2><span class="tag blue">人工登录模式</span></div>
+    <form id="bjTaskForm">
+      <div class="form-grid">
+        <div class="field full"><label for="bjTitle">任务名称</label><input id="bjTitle" value="北京移动自动化任务" maxlength="120"></div>
+        <div class="field full"><label for="bjUrl">北京移动登录地址</label><input id="bjUrl" type="url" value="https://4aportal.bmcc.com.cn/login/v1/#/login" required></div>
+        <div class="field full"><label for="bjPayload">业务数据 JSON（可选）</label><input id="bjPayload" value="{}" spellcheck="false"><span class="hint">当前阶段只打开登录页面，不会读取或提交业务数据；不要填写密码等敏感信息。</span></div>
+      </div>
+      <div class="actions"><button class="btn primary" id="bjCreateBtn" type="submit">创建北京移动任务</button></div>
+    </form>
+    <div class="notice" id="bjNotice"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><h2>任务列表</h2><span class="muted" id="bjTaskCount">0 个任务</span></div>
+    <div id="bjTasks" class="empty">暂无北京移动任务</div>
+  </div>
+  <div class="panel"><div class="panel-head"><h2>操作步骤</h2></div><div class="muted" style="line-height:2">1. 先手动连接北京移动 VPN。<br>2. 点击任务的“检测 VPN”，确认本机可以访问北京移动系统。<br>3. 点击“打开登录页面”，系统会启动或复用自动化专用 Chrome。<br>4. 请在弹出的自动化 Chrome 窗口中完成账号登录及语音认证。登录窗口会保持打开，暂不自动关闭。</div></div>
 </section>
 <section class="page" id="page-upload">
   <div class="page-head"><div><div class="eyebrow">BATCH IMPORT</div><h1>一键上传报备</h1><p class="sub">填写运营商系统登录信息并上传两个业务文件，系统将调用本机 Chrome 自动完成提交。</p></div></div>
@@ -94,8 +115,8 @@
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels={home:"工作台",upload:"一键上传",query:"结果查询",records:"报备明细"};
-function go(name){document.querySelectorAll(".page").forEach(x=>x.classList.toggle("active",x.id==="page-"+name));document.querySelectorAll(".nav button").forEach(x=>x.classList.toggle("active",x.dataset.page===name));$("crumb").textContent=labels[name];}
+const labels={home:"工作台",upload:"一键上传",query:"结果查询",records:"报备明细",beijing:"北京移动"};
+function go(name){document.querySelectorAll(".page").forEach(x=>x.classList.toggle("active",x.id==="page-"+name));document.querySelectorAll(".nav button").forEach(x=>x.classList.toggle("active",x.dataset.page===name));$("crumb").textContent=labels[name];if(name==="beijing")loadBeijingTasks();}
 document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>go(b.dataset.page)));
 document.querySelectorAll("[data-go]").forEach(b=>b.addEventListener("click",()=>go(b.dataset.go)));
 function notice(id,message,type="info"){const el=$(id);el.textContent=message;el.className="notice show "+type;}
@@ -115,6 +136,14 @@ function renderQuery(data){const s=data.summary||{},counts=s.status_counts||{};c
 $("queryForm").addEventListener("submit",async e=>{e.preventDefault();clearNotice("queryNotice");const start=$("startDate").value,end=$("endDate").value;if(!start||!end||end<start){notice("queryNotice","请填写有效日期范围，结束日期不能早于开始日期。","error");return;}const btn=$("queryBtn");btn.disabled=true;btn.textContent="查询执行中…";notice("queryNotice","正在重新启动浏览器并登录，随后执行完整核验链路：读取批量处理结果、核验订购关系、补查产品订购申请。该过程可能需要一些时间，请保持页面打开。","info");try{const response=await fetch("/api/pipeline/report-status",{method:"POST",body:new FormData(e.currentTarget)});const data=await response.json();if(!response.ok)throw new Error(data.detail||"查询失败");latestResult=data;renderQuery(data);notice("queryNotice","查询完成："+(data.message||"已取得结果"),"success");}catch(err){notice("queryNotice","查询失败："+err.message,"error");}finally{$("queryPassword").value="";btn.disabled=false;btn.textContent="开始查询";refreshStatus();}});
 function exportCsv(){if(!latestResult)return;const rows=flatten(latestResult);const headers=["文件名","接入端口号","核验状态","订购关系报备标志","申请状态","错误码","错误原因","核验说明"];const quote=v=>'"'+String(v??"").replace(/"/g,'""')+'"';const csv="\ufeff"+[headers,...rows.map(r=>headers.map(h=>r[h]??""))].map(row=>row.map(quote).join(",")).join("\r\n");const blob=new Blob([csv],{type:"text/csv;charset=utf-8;"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="报备核验结果_"+(latestResult.filters?.start_date||"")+".csv";a.click();URL.revokeObjectURL(a.href);}
 $("exportBtn").addEventListener("click",exportCsv);$("recordsExport").addEventListener("click",exportCsv);
+
+const bjBase="/api/beijing-mobile";
+function bjNotice(message,type="info"){const el=$("bjNotice");el.textContent=message;el.className="notice show "+(type==="ok"?"success":type==="err"?"error":"info");}
+function bjStatus(s){return ({waiting_vpn:"等待连接 VPN",ready:"VPN 已连接，可打开登录页",waiting_manual_login:"等待人工登录/语音认证",running:"执行中",success:"完成",failed:"打开失败"})[s]||s||"未知状态";}
+async function loadBeijingTasks(){try{const r=await fetch(bjBase+"/tasks");const d=await r.json();if(!r.ok)throw Error(d.detail||"读取任务失败");$("bjTaskCount").textContent=(d.count||0)+" 个任务";if(!d.items?.length){$("bjTasks").className="empty";$("bjTasks").textContent="暂无北京移动任务";return;}$("bjTasks").className="";$("bjTasks").innerHTML=d.items.map(t=>'<div class="file-group"><div class="file-title"><span>'+esc(t.title)+'</span>'+tag(bjStatus(t.status))+'</div><div class="file-body"><div class="muted">任务编号：'+esc(t.task_id)+'</div><div class="muted" style="margin-top:5px;word-break:break-all">'+esc(t.system_url)+'</div><div class="actions">'+(t.status==="waiting_vpn"?'<button class="btn" onclick="checkBeijingVpn(\''+esc(t.task_id)+'\')">检测 VPN</button>':"")+(["ready","waiting_manual_login"].includes(t.status)?'<button class="btn primary" onclick="openBeijingPage(\''+esc(t.task_id)+'\')">打开登录页面</button>':"")+'</div>'+(t.result?.title?'<div class="hint" style="margin-top:9px">当前页面：'+esc(t.result.title)+' · '+esc(t.result.url)+'</div>':"")+'</div></div>').join("");}catch(e){bjNotice(e.message,"err");}}
+$("bjTaskForm").addEventListener("submit",async e=>{e.preventDefault();const btn=$("bjCreateBtn");btn.disabled=true;try{let payload;try{payload=JSON.parse($("bjPayload").value||"{}");}catch{throw Error("业务数据 JSON 格式不正确");}const r=await fetch(bjBase+"/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:$("bjTitle").value,system_url:$("bjUrl").value,payload})});const d=await r.json();if(!r.ok)throw Error(d.detail||"创建任务失败");bjNotice("任务创建成功。请先连接北京移动 VPN，再点击任务列表中的“检测 VPN”。","ok");await loadBeijingTasks();}catch(err){bjNotice(err.message,"err");}finally{btn.disabled=false;}});
+async function checkBeijingVpn(id){try{bjNotice("正在检测北京移动内网连接…");const r=await fetch(bjBase+"/tasks/"+encodeURIComponent(id)+"/vpn-check",{method:"POST"});const d=await r.json();if(!r.ok)throw Error(d.detail||"VPN 检测失败");bjNotice(d.message||"VPN 检测成功，可以打开登录页面。","ok");await loadBeijingTasks();}catch(e){bjNotice(e.message,"err");}}
+async function openBeijingPage(id){try{bjNotice("正在启动/连接自动化 Chrome 并打开北京移动登录页…");const r=await fetch(bjBase+"/tasks/"+encodeURIComponent(id)+"/open-page",{method:"POST"});const d=await r.json();if(!r.ok)throw Error(d.detail||"打开登录页面失败");bjNotice(d.message+"\n页面标题："+(d.title||"未获取到标题")+"\n请在自动化 Chrome 窗口中完成登录。","ok");await loadBeijingTasks();}catch(e){bjNotice(e.message,"err");}}
 $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new Date().toISOString().slice(0,10);
 </script>
 </body>
