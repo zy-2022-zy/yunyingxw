@@ -366,124 +366,160 @@ async def switch_product_application_page(frame, page_obj, target_page: int):
 
 
 async def read_batch_result_page(page: int | None = None):
-    """接口用途：读取当前业务 Frame 中可见表格的数据；可选指定页码，为后续批量翻页读取预留能力。"""
+    """读取批量处理结果当前页；翻页范围严格由本次查询后的总页数决定。"""
     async with browser_manager.operation_lock:
         page_obj = await browser_manager.get_page(settings.browser_timeout_ms)
         frame = await find_batch_result_frame(page_obj)
         if frame is None:
             raise HTTPException(status_code=404, detail="未找到可见的“批量处理结果查询”页面；已检查所有 /adcesop Frame 的页面表头。")
 
-        # 默认不切换页面；只有明确传入 page 参数时才执行分页跳转。
-        if page is not None:
-            # Ant Design 分页器只显示部分页码；逐页点击上一页/下一页，
-            # 因此即使目标页码暂时不在可见页码按钮中，也能读取几十页的数据。
-            active_page = frame.locator(".ant-pagination-item-active")
-            active_text = (await active_page.first.inner_text()).strip() if await active_page.count() else "1"
+        # 使用业务字段锁定批量处理结果表格，避免误读同一 Frame 中其他表格的分页器。
+        required_columns = ["待处理文件原文件名", "失败记录数", "结果文件标识"]
+
+        async def inspect_target_table():
             try:
-                current_page = int(active_text)
-            except ValueError:
-                current_page = 1
+                result = await frame.evaluate(
+                    """(required) => {
+                        const clean = value => (value || '').replace(/\\s+/g, ' ').trim();
+                        const visible = element => {
+                            const style = getComputedStyle(element);
+                            const rect = element.getBoundingClientRect();
+                            return style.display !== 'none' && style.visibility !== 'hidden' &&
+                                rect.width > 0 && rect.height > 0;
+                        };
+                        const wrappers = [...document.querySelectorAll('.ant-table-wrapper')].filter(visible);
+                        for (let wrapperIndex = 0; wrapperIndex < wrappers.length; wrapperIndex++) {
+                            const wrapper = wrappers[wrapperIndex];
+                            const tables = [...wrapper.querySelectorAll('table')].filter(visible);
+                            for (const table of tables) {
+                                const headerRow = table.querySelector('thead tr:last-child');
+                                if (!headerRow) continue;
+                                const headerCells = [...headerRow.querySelectorAll('th')];
+                                const columns = headerCells.map((cell, index) =>
+                                    clean(cell.innerText) || ('列_' + (index + 1))
+                                );
+                                if (!required.every(column => columns.includes(column))) continue;
 
-            # 防止错误页码导致大量无意义点击；真实总页数稍后也会由表格元数据返回。
-            if page > 500:
-                raise HTTPException(status_code=400, detail="单次指定页码不能超过 500。")
+                                const body = table.querySelector('tbody');
+                                if (!body) return {found: true, wrapper_index: wrapperIndex, ready: false};
+                                const bodyRows = [...body.querySelectorAll('tr')]
+                                    .filter(visible)
+                                    .filter(row => !row.classList.contains('ant-table-placeholder'));
+                                const rows = bodyRows.map(row => {
+                                    const record = {};
+                                    [...row.querySelectorAll(':scope > td')].forEach((cell, index) => {
+                                        record[columns[index] || ('列_' + (index + 1))] = clean(cell.innerText);
+                                    });
+                                    return record;
+                                });
 
-            while current_page != page:
-                direction = "next" if current_page < page else "prev"
-                pager_button = frame.locator(f".ant-pagination-{direction}")
-                if await pager_button.count() != 1 or "ant-pagination-disabled" in (await pager_button.get_attribute("class") or ""):
-                    raise HTTPException(
-                        status_code=404,
-                        detail=f"当前列表无法继续翻页，未能到达第 {page} 页；已停留在第 {current_page} 页。",
-                    )
-                # 先记录当前页数据指纹。Ant Design 页码高亮可能先于接口数据更新，
-                # 因此不能只等待 active page 变化，否则会把上一页数据误认为目标页。
-                previous_fingerprint = await frame.evaluate(
-                    """() => {
-                        const table = document.querySelector('.ant-table-wrapper');
-                        if (!table) return '';
-                        return [...table.querySelectorAll('tbody tr')]
-                            .filter(row => row.getBoundingClientRect().width > 0)
-                            .map(row => (row.innerText || '').replace(/\\s+/g, ' ').trim())
-                            .join('\\n');
-                    }"""
-                )
-                await wait_between_actions()
-                await pager_button.click()
-                expected_page = current_page + (1 if direction == "next" else -1)
-                await wait_for_pagination_settled(frame, expected_page)
-                current_page = expected_page
-
-        try:
-            result = await frame.evaluate(
-                """() => {
-                    const visible = el => {
-                        const style = getComputedStyle(el);
-                        const rect = el.getBoundingClientRect();
-                        return style.display !== 'none' && style.visibility !== 'hidden' &&
-                            rect.width > 0 && rect.height > 0;
-                    };
-                    const clean = value => (value || '').replace(/\\s+/g, ' ').trim();
-                    const tables = [...document.querySelectorAll('.ant-table-wrapper table, table')]
-                        .filter(visible);
-                    const table = tables[0];
-                    if (!table) {
-                        return {found: false, columns: [], rows: [], pagination: null};
-                    }
-
-                    const headerRow = table.querySelector('thead tr:last-child');
-                    const headerCells = headerRow ? [...headerRow.querySelectorAll('th')] : [];
-                    const columns = headerCells.map((cell, index) => clean(cell.innerText) || ('列_' + (index + 1)));
-                    const bodyRows = [...table.querySelectorAll('tbody tr')]
-                        .filter(visible)
-                        .filter(row => !row.classList.contains('ant-table-placeholder'));
-                    const rows = bodyRows.map(row => {
-                        const cells = [...row.querySelectorAll(':scope > td')];
-                        const values = cells.map(cell => clean(cell.innerText));
-                        const record = {};
-                        values.forEach((value, index) => {
-                            const key = columns[index] || ('列_' + (index + 1));
-                            record[key] = value;
-                        });
-                        return record;
-                    });
-
-                    const active = document.querySelector('.ant-pagination-item-active');
-                    const currentPage = active ? Number(clean(active.innerText)) || 1 : 1;
-                    const totalText = clean(document.querySelector('.ant-pagination-total-text')?.innerText);
-                    const totalMatch = totalText.match(/(?:共)?\\s*(\\d+)\\s*条/);
-                    const total = totalMatch ? Number(totalMatch[1]) : null;
-                    const sizeText = clean(document.querySelector('.ant-pagination-options-size-changer .ant-select-selection-selected-value')?.innerText ||
-                        document.querySelector('.ant-pagination-options-size-changer .ant-select-selection')?.innerText);
-                    const sizeMatch = sizeText.match(/(\\d+)/);
-                    const pageSize = sizeMatch ? Number(sizeMatch[1]) : rows.length;
-                    const pageItems = [...document.querySelectorAll('.ant-pagination-item')]
-                        .map(item => Number(item.getAttribute('title') || clean(item.innerText)))
-                        .filter(number => Number.isInteger(number) && number > 0);
-                    const lastVisiblePage = pageItems.length ? Math.max(...pageItems) : currentPage;
-                    const totalPages = total !== null && pageSize > 0
-                        ? Math.ceil(total / pageSize)
-                        : lastVisiblePage;
-                    return {
-                        found: true,
-                        columns,
-                        rows,
-                        pagination: {
-                            current_page: currentPage,
-                            page_size: pageSize,
-                            total,
-                            total_pages: totalPages,
-                            has_previous: currentPage > 1,
-                            has_next: total !== null ? currentPage < totalPages : currentPage < lastVisiblePage
+                                const active = wrapper.querySelector('.ant-pagination-item-active');
+                                const currentPage = active ? Number(clean(active.innerText)) || 1 : 1;
+                                const totalText = clean(wrapper.querySelector('.ant-pagination-total-text')?.innerText);
+                                const totalMatch = totalText.match(/(?:共)?\\s*(\\d+)\\s*条/);
+                                const total = totalMatch ? Number(totalMatch[1]) : null;
+                                const sizeNode = wrapper.querySelector(
+                                    '.ant-pagination-options-size-changer .ant-select-selection-selected-value'
+                                ) || wrapper.querySelector('.ant-pagination-options-size-changer .ant-select-selection');
+                                const sizeMatch = clean(sizeNode?.innerText).match(/(\\d+)/);
+                                const pageSize = sizeMatch ? Number(sizeMatch[1]) : rows.length;
+                                const totalPages = total !== null && pageSize > 0
+                                    ? Math.max(1, Math.ceil(total / pageSize))
+                                    : currentPage;
+                                return {
+                                    found: true,
+                                    ready: !wrapper.querySelector('.ant-spin-spinning'),
+                                    wrapper_index: wrapperIndex,
+                                    columns,
+                                    rows,
+                                    pagination: {
+                                        current_page: currentPage,
+                                        page_size: pageSize,
+                                        total,
+                                        total_pages: totalPages,
+                                        has_previous: currentPage > 1,
+                                        has_next: total !== null
+                                            ? currentPage < totalPages
+                                            : !!wrapper.querySelector('.ant-pagination-next:not(.ant-pagination-disabled)')
+                                    }
+                                };
+                            }
                         }
-                    };
-                }"""
-            )
-        except PlaywrightError as exc:
-            raise HTTPException(status_code=502, detail="读取网页表格失败：" + str(exc)[:300]) from exc
+                        return {found: false};
+                    }""",
+                    required_columns,
+                )
+            except PlaywrightError as exc:
+                raise HTTPException(status_code=502, detail="读取批量处理结果表格失败：" + str(exc)[:300]) from exc
 
-        if not result.get("found"):
-            raise HTTPException(status_code=404, detail="当前业务页面没有找到可见表格。")
+            if not result.get("found"):
+                raise HTTPException(
+                    status_code=404,
+                    detail="未找到包含待处理文件原文件名、失败记录数和结果文件标识的批量处理结果表格。",
+                )
+            if not result.get("ready"):
+                raise HTTPException(status_code=504, detail="批量处理结果表格仍在加载，暂时不能读取分页信息。")
+            return result
+
+        # 先读取本次查询结果的真实分页元数据。只有总页数大于 1 时才会触发翻页。
+        result = await inspect_target_table()
+        pagination = result.get("pagination") or {}
+        total_pages = pagination.get("total_pages") or 1
+        if total_pages > 500:
+            raise HTTPException(status_code=400, detail=f"查询结果共 {total_pages} 页，超过单次安全上限 500 页。")
+
+        if page is not None:
+            if page < 1:
+                raise HTTPException(status_code=400, detail="指定页码必须大于或等于 1。")
+            if page > total_pages:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"本次查询实际只有 {total_pages} 页，不能读取第 {page} 页。",
+                )
+
+            while pagination.get("current_page", 1) != page:
+                current_page = pagination.get("current_page", 1)
+                direction = "next" if current_page < page else "prev"
+                wrapper = frame.locator(".ant-table-wrapper:visible").nth(result["wrapper_index"])
+                pager_button = wrapper.locator(
+                    f".ant-pagination-{direction}:visible"
+                )
+                if await pager_button.count() != 1:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"批量处理结果列表无法从第 {current_page} 页切换到第 {page} 页。",
+                    )
+                button_class = (await pager_button.get_attribute("class")) or ""
+                if "ant-pagination-disabled" in button_class:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"批量处理结果列表第 {current_page} 页的翻页按钮已禁用，无法到达第 {page} 页。",
+                    )
+
+                await wait_between_actions()
+                await pager_button.click(timeout=settings.browser_timeout_ms)
+                expected_page = current_page + (1 if direction == "next" else -1)
+                await wait_for_pagination_settled(
+                    frame,
+                    expected_page,
+                    required_columns=required_columns,
+                )
+                result = await inspect_target_table()
+                pagination = result.get("pagination") or {}
+                if pagination.get("current_page") != expected_page:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=(
+                            f"请求读取第 {expected_page} 页，但批量处理结果表格实际页码为 "
+                            f"{pagination.get('current_page')}；已停止，避免混入旧页数据。"
+                        ),
+                    )
+                # 每次翻页后重新核对总页数，防止查询结果更新或分页元数据变化。
+                if (pagination.get("total_pages") or 1) != total_pages:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="翻页过程中批量处理结果总页数发生变化，已停止读取，请重新执行查询。",
+                    )
 
         return {
             "url": page_obj.url.split("?", 1)[0].split("#", 1)[0],
@@ -492,6 +528,8 @@ async def read_batch_result_page(page: int | None = None):
             "rows": result["rows"],
             "row_count": len(result["rows"]),
             "pagination": result["pagination"],
-            "message": "已读取当前激活标签页的表格数据；指定 page 时会等待目标页数据实际更新并退出加载状态后再读取，不传 page 参数不会切换网页分页。",
+            "message": (
+                f"已根据本次查询实际总页数 {total_pages} 页读取批量处理结果；"
+                "仅在总页数大于 1 且目标页不等于当前页时才执行翻页。"
+            ),
         }
-
