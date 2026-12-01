@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>北京移动自动化任务</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f7fb;color:#243247;font:14px "Microsoft YaHei",sans-serif}.wrap{max-width:1050px;margin:36px auto;padding:0 18px}h1{font-size:24px;margin:0 0 8px}.sub{color:#7d8a9b;margin:0 0 24px}.panel{background:white;border:1px solid #e5ebf2;border-radius:12px;padding:22px;margin:16px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.field{display:flex;flex-direction:column;gap:7px}.full{grid-column:1/-1}label{font-weight:600;color:#536276;font-size:12px}input,textarea{font:inherit;border:1px solid #dce4ed;border-radius:8px;padding:10px 12px;width:100%}textarea{min-height:100px;resize:vertical}button{border:0;border-radius:8px;background:#347bd8;color:white;padding:10px 16px;cursor:pointer;font-weight:600}button.secondary{background:#eef3fa;color:#41546c}button:disabled{opacity:.5;cursor:not-allowed}.actions{display:flex;gap:9px;margin-top:16px;flex-wrap:wrap}.notice{display:none;margin-top:14px;padding:12px;border-radius:8px;white-space:pre-wrap}.notice.show{display:block}.ok{background:#eaf8f1;color:#18774f}.err{background:#fff0f0;color:#b53f46}.info{background:#eef5ff;color:#3269a9}.task{border:1px solid #e8edf3;border-radius:9px;padding:14px;margin-top:10px;display:flex;justify-content:space-between;gap:16px;align-items:center}.meta{color:#8491a2;font-size:12px;margin-top:5px}.status{font-size:12px;background:#fff4df;color:#9a6817;padding:5px 9px;border-radius:20px;white-space:nowrap}.empty{color:#9aa5b2;text-align:center;padding:28px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px}.small{font-size:12px;color:#8794a5}@media(max-width:650px){.grid{grid-template-columns:1fr}.full{grid-column:auto}.task{align-items:flex-start;flex-direction:column}}
+</style></head>
+<body><main class="wrap">
+<div class="top"><div><h1>北京移动自动化任务</h1><p class="sub">本地任务接收与 VPN 连通性验证 · 自动化操作模块将在下一阶段接入</p></div><button class="secondary" onclick="loadTasks()">刷新任务</button></div>
+<section class="panel"><h2 style="font-size:16px;margin:0 0 18px">创建任务</h2>
+<form id="taskForm"><div class="grid">
+<div class="field full"><label for="title">任务名称</label><input id="title" value="北京移动自动化任务" maxlength="120"></div>
+<div class="field full"><label for="systemUrl">北京移动内部系统地址 *</label><input id="systemUrl" type="url" required placeholder="http://或https://内部系统地址"></div>
+<div class="field full"><label for="payload">业务数据 JSON</label><textarea id="payload" placeholder='{"example":"后续按实际业务字段定义"}'>{}</textarea><span class="small">当前仅用于验证任务接收与持久化，请勿填写登录密码等敏感凭据。</span></div>
+</div><div class="actions"><button id="submitBtn">接收任务</button></div></form><div class="notice" id="notice"></div></section>
+<section class="panel"><div class="top"><h2 style="font-size:16px;margin:0">任务列表</h2><span class="small" id="taskCount">0 个任务</span></div><div id="tasks" class="empty">暂无任务</div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+function show(msg,type="info"){const n=$("notice");n.textContent=msg;n.className="notice show "+type}
+async function loadTasks(){try{const r=await fetch("/api/beijing-mobile/tasks");const d=await r.json();if(!r.ok)throw Error(d.detail||"读取失败");$("taskCount").textContent=(d.count||0)+" 个任务";if(!d.items.length){$("tasks").className="empty";$("tasks").textContent="暂无任务";return}$("tasks").className="";$("tasks").innerHTML=d.items.map(t=>'<div class="task"><div><strong>'+esc(t.title)+'</strong><div class="meta">任务编号：'+esc(t.task_id)+' · 创建时间：'+esc(t.created_at)+'</div><div class="meta">'+esc(t.system_url)+'</div></div><div><span class="status">'+esc(statusText(t.status))+'</span>'+(t.status==="waiting_vpn"?' <button class="secondary" onclick="checkVpn(\''+esc(t.task_id)+'\')">检测 VPN</button>':"")+'</div></div>').join("")}catch(e){show(e.message,"err")}}
+function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function statusText(s){return ({waiting_vpn:"等待连接 VPN",ready:"内网已连通，等待自动化模块",running:"执行中",waiting_disconnect:"等待断开 VPN",uploading_result:"回传结果中",success:"完成",failed:"执行失败",result_upload_failed:"结果回传失败"})[s]||s}
+$("taskForm").addEventListener("submit",async e=>{e.preventDefault();$("submitBtn").disabled=true;try{let payload;try{payload=JSON.parse($("payload").value||"{}")}catch{throw Error("业务数据必须是有效 JSON")};const r=await fetch("/api/beijing-mobile/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:$("title").value,system_url:$("systemUrl").value,payload})});const d=await r.json();if(!r.ok)throw Error(d.detail||"创建任务失败");show("任务已保存。任务编号："+d.task_id+"。请连接北京移动 VPN 后进行连通性检测。","ok");await loadTasks()}catch(e){show(e.message,"err")}finally{$("submitBtn").disabled=false}});
+async function checkVpn(id){try{show("正在检测北京移动内部网站连通性…");const r=await fetch("/api/beijing-mobile/tasks/"+encodeURIComponent(id)+"/vpn-check",{method:"POST"});const d=await r.json();if(!r.ok)throw Error(d.detail||"VPN 检测失败");show(d.message,"ok");await loadTasks()}catch(e){show(e.message,"err")}}
+loadTasks();
+</script></body></html>
