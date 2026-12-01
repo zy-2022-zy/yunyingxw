@@ -49,7 +49,7 @@ async def query_product_order_applications_by_date(
         if requested_ports is None:
             # 独立调用接口时保持原有行为：按日期读取全部分页。
             query_form = await fill_application_date_filter(frame, start_value, end_value)
-            buttons = query_form.locator("button.ant-btn-primary:visible").filter(has_text=re.compile(r"查\\s*询"))
+            buttons = query_form.locator("button.ant-btn-primary:visible").filter(has_text=re.compile(r"查\s*询"))
             if await buttons.count() != 1:
                 raise HTTPException(status_code=422, detail="申请列表查询按钮无法唯一定位。")
             await wait_between_actions()
@@ -64,7 +64,7 @@ async def query_product_order_applications_by_date(
                 if port_input is None:
                     raise HTTPException(status_code=422, detail="申请列表筛选表单中未能唯一定位“端口号”输入框。")
                 query_buttons = query_form.locator("button.ant-btn-primary:visible").filter(
-                    has_text=re.compile(r"查\\s*询")
+                    has_text=re.compile(r"查\s*询")
                 )
                 if await query_buttons.count() != 1:
                     raise HTTPException(status_code=422, detail="按端口号查询时无法唯一定位申请列表的“查询”按钮。")
@@ -139,7 +139,7 @@ async def query_product_order_applications_by_date(
                     if port_input is None:
                         raise HTTPException(status_code=422, detail="申请列表筛选表单中未能唯一定位“端口号”输入框。")
                     query_buttons = query_form.locator("button.ant-btn-primary:visible").filter(
-                        has_text=re.compile(r"查\\s*询")
+                        has_text=re.compile(r"查\s*询")
                     )
                     if await query_buttons.count() != 1:
                         raise HTTPException(status_code=422, detail="按端口号查询时无法唯一定位申请列表的“查询”按钮。")
