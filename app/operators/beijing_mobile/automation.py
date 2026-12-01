@@ -12,7 +12,7 @@ from app.core.browser import browser_manager
 async def open_system_page(url: str) -> tuple[BrowserContext, Page, int | None]:
     profile_dir = settings.beijing_mobile_browser_user_data_dir.expanduser().resolve()
     if profile_dir == Path(settings.browser_user_data_dir).expanduser().resolve():
-        raise ValueError("北京移动与运营商 A 必须使用不同的 Chrome 配置目录。")
+        raise ValueError("北京移动与广东移动 必须使用不同的 Chrome 配置目录。")
     context = await browser_manager.open_manual_context(profile_dir)
     try:
         page = context.pages[0] if context.pages else await context.new_page()

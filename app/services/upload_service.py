@@ -1,4 +1,4 @@
-"""运营商 A 上传业务流程；保留原有任务暂存、VPN 检测和网页提交步骤。"""
+"""广东移动 上传业务流程；保留原有任务暂存、VPN 检测和网页提交步骤。"""
 
 from app.operators.operator_a.automation import *  # noqa: F401,F403
 from app.core.vpn import ensure_customer_site_reachable
