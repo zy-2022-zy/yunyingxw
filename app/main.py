@@ -811,26 +811,27 @@ async def receive_batch_import_task(
             encoding="utf-8",
         )
 
-        # 一个业务任务独占浏览器操作锁，避免不同任务交叉操作同一 Chrome 页面。
-        async with browser_manager.operation_lock:
-            try:
-                page = await browser_manager.get_page(settings.browser_timeout_ms)
-    
-                await login_to_operator_system(page, url, username, password)
-    
-                opened, message = await open_product_order_application(
-                    page, settings.browser_timeout_ms
-                )
-                if not opened:
-                    raise HTTPException(status_code=502, detail=message)
-    
-                submitted, upload_message = await submit_batch_import_popup(
-                    page, excel_path, attachment_path, settings.browser_timeout_ms
-                )
-                if not submitted:
-                    raise HTTPException(status_code=502, detail=upload_message)
-            finally:
-                await browser_manager.close_browser()
+        # 完整任务独占 task_lock，避免上传与查询并发使用同一个 Chrome 会话。
+        async with browser_manager.task_lock:
+            async with browser_manager.operation_lock:
+                try:
+                    page = await browser_manager.get_page(settings.browser_timeout_ms)
+        
+                    await login_to_operator_system(page, url, username, password)
+        
+                    opened, message = await open_product_order_application(
+                        page, settings.browser_timeout_ms
+                    )
+                    if not opened:
+                        raise HTTPException(status_code=502, detail=message)
+        
+                    submitted, upload_message = await submit_batch_import_popup(
+                        page, excel_path, attachment_path, settings.browser_timeout_ms
+                    )
+                    if not submitted:
+                        raise HTTPException(status_code=502, detail=upload_message)
+                finally:
+                    await browser_manager.close_browser()
 
         # 更新任务元数据状态，不保存账号密码；文件保留在本机暂存目录以便排查。
         task_metadata["status"] = "submitted"
@@ -2267,26 +2268,27 @@ async def pipeline_report_status(
     end_date: str = Form(..., description="结束日期，格式 YYYY-MM-DD。"),
 ):
     """每次查询使用独立登录会话；整条三阶段核验完成或失败后都关闭 Chrome。"""
-    try:
-        async with browser_manager.operation_lock:
-            page = await browser_manager.get_page(settings.browser_timeout_ms)
-            await login_to_operator_system(page, url, username, password)
+    async with browser_manager.task_lock:
+        try:
+            async with browser_manager.operation_lock:
+                page = await browser_manager.get_page(settings.browser_timeout_ms)
+                await login_to_operator_system(page, url, username, password)
 
-        return await _pipeline_report_status_impl(
-            start_date=start_date,
-            end_date=end_date,
-        )
-    except HTTPException:
-        raise
-    except (PlaywrightError, FileNotFoundError, RuntimeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="查询任务登录或浏览器执行失败：" + str(exc)[:400],
-        ) from exc
-    finally:
-        # 无论登录、任一查询阶段或最终汇总是否成功，都关闭本次任务的浏览器。
-        async with browser_manager.operation_lock:
-            await browser_manager.close_browser()
+            return await _pipeline_report_status_impl(
+                start_date=start_date,
+                end_date=end_date,
+            )
+        except HTTPException:
+            raise
+        except (PlaywrightError, FileNotFoundError, RuntimeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="查询任务登录或浏览器执行失败：" + str(exc)[:400],
+            ) from exc
+        finally:
+            # 无论登录、任一查询阶段或最终汇总是否成功，都关闭本次任务的浏览器。
+            async with browser_manager.operation_lock:
+                await browser_manager.close_browser()
 
 
 @app.get("/api/page/table/query")
