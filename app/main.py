@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 import shutil
@@ -122,6 +123,43 @@ async def open_my_products_entry(page, timeout_ms: int, entry_text: str):
             frame_summary.append(frame.name or "页面 Frame")
     summary = "；".join(frame_summary)[:700]
     return False, f"已点击“我的产品”，但等待 25 秒仍未找到“{entry_text}”入口。当前页面内容：{summary}"
+
+
+async def ensure_customer_site_reachable(url: str, timeout_seconds: float = 5.0) -> None:
+    """在启动 Chrome 前探测客户系统 URL 对应的主机端口是否可达。"""
+    try:
+        parsed_url = urlsplit(url.strip())
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname:
+            raise ValueError("URL 必须是有效的 http 或 https 地址。")
+        port = parsed_url.port or (443 if parsed_url.scheme == "https" else 80)
+        host = parsed_url.hostname
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    writer = None
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port),
+            timeout=timeout_seconds,
+        )
+    except (OSError, asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        safe_target = f"{host}:{port}"
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"暂时无法连接客户系统（{safe_target}）。"
+                "请先连接对应客户的 VPN，确认内网可访问后再重试。"
+            ),
+        ) from exc
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
+            except (OSError, asyncio.TimeoutError):
+                pass
 
 
 async def login_to_operator_system(page, url: str, username: str, password: str):
@@ -813,6 +851,8 @@ async def receive_batch_import_task(
 
         # 完整任务独占 task_lock，避免上传与查询并发使用同一个 Chrome 会话。
         async with browser_manager.task_lock:
+            # 先探测客户内网端口；VPN 未连通时不启动 Chrome，也不进入登录流程。
+            await ensure_customer_site_reachable(url)
             async with browser_manager.operation_lock:
                 try:
                     page = await browser_manager.get_page(settings.browser_timeout_ms)
@@ -2270,6 +2310,8 @@ async def pipeline_report_status(
     """每次查询使用独立登录会话；整条三阶段核验完成或失败后都关闭 Chrome。"""
     async with browser_manager.task_lock:
         try:
+            # 与上传共用同一检测逻辑；无法连接客户内网时直接提示用户连接 VPN。
+            await ensure_customer_site_reachable(url)
             async with browser_manager.operation_lock:
                 page = await browser_manager.get_page(settings.browser_timeout_ms)
                 await login_to_operator_system(page, url, username, password)
