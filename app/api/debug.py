@@ -4,7 +4,7 @@ from app.operators.operator_a.automation import *  # noqa: F401,F403
 
 router = APIRouter()
 
-@app.get("/api/page/dom")
+@router.get("/api/page/dom")
 async def get_page_dom(
     include_html: bool = Query(
         default=False,
@@ -163,7 +163,7 @@ async def get_page_dom(
             ),
         }
 
-@app.get("/api/page/table")
+@router.get("/api/page/table")
 async def get_page_table(
     page: int | None = Query(
         default=None,
@@ -326,7 +326,7 @@ async def get_page_table(
             "message": "已读取当前激活标签页的表格数据；指定 page 时会等待目标页数据实际更新并退出加载状态后再读取，不传 page 参数不会切换网页分页。",
         }
 
-@app.get("/api/page/table/pages")
+@router.get("/api/page/table/pages")
 async def get_page_table_pages(
     start_page: int = Query(default=1, ge=1, description="起始页码，默认第 1 页。"),
     end_page: int = Query(default=3, ge=1, description="结束页码，包含该页，默认第 3 页。"),
