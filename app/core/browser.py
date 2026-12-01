@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page, Playwright
 
+from app.core.task_manager import TaskManager
+
 
 class BrowserManager:
     """按需启动专用 Chrome，并通过 CDP 管理浏览器连接。"""
@@ -19,9 +21,10 @@ class BrowserManager:
         self._cdp_url = "http://127.0.0.1:9222"
         self._user_data_dir: str | None = None
         self._startup_timeout_seconds = 20
-        # 同一时刻只允许一个完整业务任务占用浏览器；operation_lock 保护单次页面操作。
-        self.task_lock = asyncio.Lock()
-        self.operation_lock = asyncio.Lock()
+        # 锁由任务管理器创建，浏览器管理器保留兼容访问属性。
+        self.task_manager = TaskManager()
+        self.task_lock = self.task_manager.task_lock
+        self.operation_lock = self.task_manager.operation_lock
 
     @staticmethod
     def _find_chrome() -> str:
