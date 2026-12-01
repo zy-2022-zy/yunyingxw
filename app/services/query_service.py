@@ -46,6 +46,8 @@ async def query_product_order_applications_by_date(
             raise HTTPException(status_code=404, detail="进入“我的产品-产品订购申请”后，未找到目标申请列表。")
 
         pages, rows, columns = [], [], []
+        application_results = []
+        draft_results = []
         if requested_ports is None:
             # 独立调用接口时保持原有行为：按日期读取全部分页。
             query_form = await fill_application_date_filter(frame, start_value, end_value)
@@ -77,12 +79,16 @@ async def query_product_order_applications_by_date(
                     columns = port_columns
                 elif port_columns != columns:
                     raise HTTPException(status_code=502, detail="逐端口查询时申请列表表头发生变化，已停止读取。")
+                matching_port_rows = [
+                    row for page_info in port_pages for row in (page_info.get("rows") or [])
+                    if str(row.get("接入端口号") or "").strip() == access_port
+                ]
                 for page_info in port_pages:
                     page_number = len(pages) + 1
-                    normalized_rows = []
-                    for row in page_info.get("rows") or []:
-                        if str(row.get("接入端口号") or "").strip() == access_port:
-                            normalized_rows.append(row)
+                    normalized_rows = [
+                        row for row in (page_info.get("rows") or [])
+                        if str(row.get("接入端口号") or "").strip() == access_port
+                    ]
                     pages.append({
                         "page": page_number,
                         "row_count": len(normalized_rows),
@@ -91,42 +97,104 @@ async def query_product_order_applications_by_date(
                     })
                     rows.extend(normalized_rows)
 
-        application_results = []
-        draft_results = []
-        for page_info in pages:
-            page_number = page_info.get("page") or 1
-            for row in page_info.get("rows") or []:
-                access_port = str(row.get("接入端口号") or "").strip()
-                application_type = str(row.get("申请类型") or "").strip()
-                application_status = str(row.get("申请状态") or "").strip()
-                result = {
-                    "接入端口号": access_port,
-                    "申请类型": application_type,
-                    "申请状态": application_status,
-                    "申请页码": page_number,
-                    "阶段结果": "待识别",
-                    "报备标志": "",
-                    "报备时间": "",
-                    "错误码": "",
-                    "失败原因": "",
-                }
-                if application_type == "新增" and application_status == "审核通过":
-                    result["阶段结果"] = "成功"
-                elif application_type in ("新增", "注销") and application_status == "草稿":
-                    result["阶段结果"] = "失败"
-                    result["详情读取状态"] = "待处理"
-                    draft_results.append(result)
-                elif application_type == "注销" and application_status == "不需要审核":
-                    result["阶段结果"] = "成功"
-                else:
-                    result["失败原因"] = (
-                        f"暂不支持的申请类型与状态组合：{application_type or '空'} + "
-                        f"{application_status or '空'}"
-                    )
-                application_results.append(result)
+                # 当前端口查完立即判断；若为草稿则马上进详情读取，返回并等待稳定后才查下一个端口。
+                for row in matching_port_rows:
+                    application_type = str(row.get("申请类型") or "").strip()
+                    application_status = str(row.get("申请状态") or "").strip()
+                    result = {
+                        "接入端口号": access_port,
+                        "申请类型": application_type,
+                        "申请状态": application_status,
+                        "申请页码": len(pages),
+                        "阶段结果": "待识别",
+                        "报备标志": "",
+                        "报备时间": "",
+                        "错误码": "",
+                        "失败原因": "",
+                    }
+                    if application_type == "新增" and application_status == "审核通过":
+                        result["阶段结果"] = "成功"
+                    elif application_type in ("新增", "注销") and application_status == "草稿":
+                        result["阶段结果"] = "失败"
+                        if len(matching_port_rows) != 1:
+                            result["失败原因"] = f"端口号对应 {len(matching_port_rows)} 条申请记录，无法唯一定位草稿详情。"
+                            result["详情读取状态"] = "失败"
+                        else:
+                            try:
+                                detail = await open_read_and_return_product_application_detail(
+                                    page_obj, frame, access_port
+                                )
+                                parsed = parse_error_code_text(detail.get("错误码", ""))
+                                result["报备标志"] = detail.get("报备标志", "")
+                                result["报备时间"] = detail.get("报备时间", "")
+                                result["错误码"] = parsed["错误码"]
+                                result["失败原因"] = parsed["失败原因"]
+                                result["详情读取状态"] = "成功"
+                            except Exception as exc:
+                                detail_error = (
+                                    exc.detail if isinstance(exc, HTTPException)
+                                    else f"{type(exc).__name__}: {str(exc)[:300]}"
+                                )
+                                try:
+                                    await wait_for_application_list_settled(frame, page_obj)
+                                except Exception as list_exc:
+                                    list_error = (
+                                        list_exc.detail if isinstance(list_exc, HTTPException)
+                                        else f"{type(list_exc).__name__}: {str(list_exc)[:300]}"
+                                    )
+                                    raise HTTPException(
+                                        status_code=502,
+                                        detail=(
+                                            f"端口号 {access_port} 的详情处理发生异常，且未能恢复申请列表，"
+                                            f"已停止后续端口查询。详情错误：{detail_error}；列表状态：{list_error}"
+                                        ),
+                                    ) from list_exc
+                                result["失败原因"] = f"详情读取失败：{detail_error}"
+                                result["详情读取状态"] = "失败"
+                    elif application_type == "注销" and application_status == "不需要审核":
+                        result["阶段结果"] = "成功"
+                    else:
+                        result["失败原因"] = (
+                            f"暂不支持的申请类型与状态组合：{application_type or '空'} + "
+                            f"{application_status or '空'}"
+                        )
+                    application_results.append(result)
 
-        # 草稿详情按端口逐条打开；返回后等待列表、筛选控件和数据快照全部稳定，再开始下一条。
-        if draft_results:
+        if requested_ports is None:
+            for page_info in pages:
+                page_number = page_info.get("page") or 1
+                for row in page_info.get("rows") or []:
+                    access_port = str(row.get("接入端口号") or "").strip()
+                    application_type = str(row.get("申请类型") or "").strip()
+                    application_status = str(row.get("申请状态") or "").strip()
+                    result = {
+                        "接入端口号": access_port,
+                        "申请类型": application_type,
+                        "申请状态": application_status,
+                        "申请页码": page_number,
+                        "阶段结果": "待识别",
+                        "报备标志": "",
+                        "报备时间": "",
+                        "错误码": "",
+                        "失败原因": "",
+                    }
+                    if application_type == "新增" and application_status == "审核通过":
+                        result["阶段结果"] = "成功"
+                    elif application_type in ("新增", "注销") and application_status == "草稿":
+                        result["阶段结果"] = "失败"
+                        result["详情读取状态"] = "待处理"
+                        draft_results.append(result)
+                    elif application_type == "注销" and application_status == "不需要审核":
+                        result["阶段结果"] = "成功"
+                    else:
+                        result["失败原因"] = (
+                            f"暂不支持的申请类型与状态组合：{application_type or '空'} + "
+                            f"{application_status or '空'}"
+                        )
+                    application_results.append(result)
+
+        # 独立调用接口保留原有草稿详情处理；整合流程已在逐端口循环内完成详情读取。
+        if requested_ports is None and draft_results:
             for draft in draft_results:
                 access_port = draft["接入端口号"]
                 if not access_port:
