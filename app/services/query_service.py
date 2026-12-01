@@ -272,7 +272,12 @@ async def query_product_order_applications_by_date(
         "success_count": sum(1 for item in application_results if item.get("阶段结果") == "成功"),
         "failure_count": sum(1 for item in application_results if item.get("阶段结果") == "失败"),
         "unrecognized_count": sum(1 for item in application_results if item.get("阶段结果") == "待识别"),
-        "message":"已按申请时间筛选产品订购申请列表，读取全部分页，并按申请类型和申请状态完成阶段判断；新增或注销的草稿记录已逐条读取详情错误码。"
+        "queried_ports": requested_ports if requested_ports is not None else [],
+        "message": (
+            f"已按申请时间逐个补查 {len(requested_ports)} 个待核验端口，并读取草稿详情错误码。"
+            if requested_ports is not None
+            else "已按申请时间筛选产品订购申请列表，读取全部分页，并按申请类型和申请状态完成阶段判断；新增或注销的草稿记录已逐条读取详情错误码。"
+        )
     }
 
 async def query_order_relations_by_date(
@@ -442,8 +447,8 @@ async def _pipeline_report_status_impl(start_date: str, end_date: str):
        下载并解析结果 Excel 得到成功/失败子项；
     2. 成功子项端口先到“我的产品-订购关系管理”按订购时间核验报备标志，
        报备成功即订单完成，不再查产品订购申请；
-    3. 未报备成功的端口再到“我的产品-产品订购申请”按申请时间补查：
-       未出现草稿即运营商审核中（打标记），出现草稿则提取详情错误原因记录。
+    3. 仅对第二步未匹配到“报备成功”的导入成功端口逐个补查产品订购申请：
+       审核通过但订购关系未同步时标记运营商同步中；草稿则读取详情错误原因。
     """
     try:
         start_value = date.fromisoformat(start_date)
