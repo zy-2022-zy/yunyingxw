@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import RedirectResponse
 
 from app.browser import browser_manager
 from app.config import settings
@@ -41,9 +41,10 @@ app.include_router(query_router)
 app.include_router(beijing_mobile_router)
 
 @app.get("/beijing-mobile", include_in_schema=False)
+@app.get("/beijing_mobile.html", include_in_schema=False)
 async def beijing_mobile_page():
-    """北京移动本地任务操作页面；页面仅调用 FastAPI API，不承载业务逻辑。"""
-    return FileResponse(Path(__file__).resolve().parent.parent / "static" / "beijing_mobile.html")
+    """将原北京移动入口转到工作台内的北京移动 Tab。"""
+    return RedirectResponse("/#beijing-mobile")
 
 
 # 静态前端必须在所有 API 路由注册之后挂载。

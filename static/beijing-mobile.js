@@ -1,64 +1,5 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>北京移动自动化任务</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#f4f7fb;color:#243247;font:14px "Microsoft YaHei",sans-serif}.wrap{max-width:1050px;margin:36px auto;padding:0 18px}h1{font-size:24px;margin:0 0 8px}.sub{color:#7d8a9b;margin:0 0 24px}.panel{background:white;border:1px solid #e5ebf2;border-radius:12px;padding:22px;margin:16px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.field{display:flex;flex-direction:column;gap:7px}.full{grid-column:1/-1}label{font-weight:600;color:#536276;font-size:12px}input,textarea{font:inherit;border:1px solid #dce4ed;border-radius:8px;padding:10px 12px;width:100%}textarea{min-height:100px;resize:vertical}button{border:0;border-radius:8px;background:#347bd8;color:white;padding:10px 16px;cursor:pointer;font-weight:600}button.secondary{background:#eef3fa;color:#41546c}button:disabled{opacity:.5;cursor:not-allowed}.actions{display:flex;gap:9px;margin-top:16px;flex-wrap:wrap}.notice{display:none;margin-top:14px;padding:12px;border-radius:8px;white-space:pre-wrap}.notice.show{display:block}.ok{background:#eaf8f1;color:#18774f}.err{background:#fff0f0;color:#b53f46}.info{background:#eef5ff;color:#3269a9}.task{border:1px solid #e8edf3;border-radius:9px;padding:14px;margin-top:10px;display:flex;justify-content:space-between;gap:16px;align-items:center}.meta{color:#8491a2;font-size:12px;margin-top:5px}.status{font-size:12px;background:#fff4df;color:#9a6817;padding:5px 9px;border-radius:20px;white-space:nowrap}.empty{color:#9aa5b2;text-align:center;padding:28px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px}.small{font-size:12px;color:#8794a5}@media(max-width:650px){.grid{grid-template-columns:1fr}.full{grid-column:auto}.task{align-items:flex-start;flex-direction:column}}
-.task .actions{margin-top:9px}.task .actions button{padding:7px 10px}
-.snapshot textarea{display:block;min-height:250px;margin-top:12px;font:12px Consolas,monospace}
-.snapshot p{margin:8px 0}.sub{margin-top:6px}
-.page-options{display:grid;gap:8px}.page-options button{text-align:left;overflow-wrap:anywhere}
-</style></head>
-<body><main class="wrap">
-  <div class="top">
-    <div><h1>北京移动 · 页面 DOM 采集</h1><p class="sub">连接 VPN → 打开登录窗口 → 手动登录 → 进入目标页面并采集</p></div>
-    <button class="secondary" id="refreshTasks" type="button">刷新任务</button>
-  </div>
-
-  <section class="panel">
-    <h2>创建本地任务</h2>
-    <form id="taskForm">
-      <div class="grid">
-        <div class="field">
-          <label for="title">任务名称</label>
-          <input id="title" value="北京移动页面采集" maxlength="120">
-        </div>
-        <div class="field">
-          <label for="systemUrl">北京移动登录地址</label>
-          <input id="systemUrl" type="url" required value="https://4aportal.bmcc.com.cn/login/v1/#/login">
-        </div>
-      </div>
-      <div class="actions"><button id="submitBtn" type="submit">创建任务</button></div>
-    </form>
-    <div class="notice" id="notice" aria-live="polite"></div>
-  </section>
-
-  <section class="panel">
-    <div class="top"><h2>任务列表</h2><span class="small" id="taskCount">0 个任务</span></div>
-    <div id="tasks" class="empty">暂无任务</div>
-  </section>
-
-  <section class="panel" id="pagePicker" hidden aria-labelledby="pagePickerHeading">
-    <h2 id="pagePickerHeading">选择要采集的页面</h2>
-    <div class="page-options" id="pageOptions"></div>
-  </section>
-
-  <section class="panel snapshot" id="snapshot" hidden aria-labelledby="snapshotHeading">
-    <div class="top"><h2 id="snapshotHeading">DOM 采集结果</h2></div>
-    <p id="snapshotMeta" role="status"></p>
-    <p class="small">发送前请检查预览中的页面标题、控件标签和标识，按需脱敏。</p>
-    <textarea id="snapshotJson" readonly aria-label="DOM 采集结果 JSON" spellcheck="false"></textarea>
-    <div class="actions">
-      <button type="button" id="copyDom">复制 JSON</button>
-      <button type="button" class="secondary" id="downloadDom">下载 JSON</button>
-    </div>
-    <p class="small" id="exportStatus" aria-live="polite"></p>
-  </section>
-</main>
-
-<script>
-const $ = id => document.getElementById(id);
+const root = document.getElementById("page-beijing");
+const $ = id => root.querySelector("#" + id);
 const taskApi = "/api/beijing-mobile/tasks";
 const actions = {
   waiting_vpn: [["vpn-check", "检测内网"]],
@@ -105,18 +46,18 @@ function statusText(status) {
 
 function renderTask(task) {
   const row = document.createElement("div");
-  row.className = "task";
+  row.className = "bj-task";
   const description = document.createElement("div");
   const name = document.createElement("strong");
   name.textContent = task.title;
   const metadata = document.createElement("div");
-  metadata.className = "meta";
+  metadata.className = "muted";
   metadata.textContent = task.task_id + " · " + new Date(task.created_at).toLocaleString();
   description.append(name, metadata);
 
   const controls = document.createElement("div");
   const status = document.createElement("span");
-  status.className = "status";
+  status.className = "tag orange";
   status.textContent = statusText(task.status);
   const buttons = document.createElement("div");
   buttons.className = "actions";
@@ -124,7 +65,7 @@ function renderTask(task) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = label;
-    button.className = action === "end-session" ? "secondary" : "";
+    button.className = action === "dom" || action === "open-page" && task.status === "ready" ? "btn primary" : "btn";
     button.disabled = busy;
     button.addEventListener("click", () => runAction(task, action));
     buttons.append(button);
@@ -145,14 +86,14 @@ function setBusy(value) {
   busy = value;
   $("refreshTasks").disabled = value;
   $("submitBtn").disabled = value;
-  document.querySelectorAll("#tasks button, #pageOptions button").forEach(button => { button.disabled = value; });
+  root.querySelectorAll("#tasks button, #pageOptions button").forEach(button => { button.disabled = value; });
 }
 
 function choosePage(task, pages) {
   const buttons = pages.map(page => {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "secondary";
+    button.className = "btn";
     button.textContent = [page.title || "未命名页面", page.url].filter(Boolean).join(" · ");
     button.addEventListener("click", () => runAction(task, "dom", page.page_id));
     return button;
@@ -202,34 +143,43 @@ async function runAction(task, action, pageId) {
         capturedAt.toISOString().replace(/[:.]/g, "-") + ".json";
       $("snapshot").hidden = false;
       $("exportStatus").textContent = "";
-      show(errors ? "已采集，" + errors + " 个 Frame 读取失败，可在页面加载完成后重试。" : "采集完成，可预览、复制或下载 JSON。", errors ? "info" : "ok");
+      show(errors ? "已采集，" + errors + " 个 Frame 读取失败，可在页面加载完成后重试。" : "采集完成，可预览、复制或下载 JSON。", errors ? "info" : "success");
       $("snapshot").scrollIntoView({block: "nearest"});
     } else {
-      show(result.message, "ok");
+      show(result.message, "success");
       await loadTasks();
     }
   } catch (error) {
-    show(error.message, "err");
+    show(error.message, "error");
   } finally {
     setBusy(false);
   }
 }
 
-$("refreshTasks").addEventListener("click", () => loadTasks().catch(error => show(error.message, "err")));
+$("refreshTasks").addEventListener("click", () => loadTasks().catch(error => show(error.message, "error")));
 $("taskForm").addEventListener("submit", async event => {
   event.preventDefault();
   if (busy) return;
   setBusy(true);
   try {
+    const task = {title: $("title").value, system_url: $("systemUrl").value};
+    const businessData = $("bjPayload").value.trim();
+    if (businessData) {
+      try {
+        task.payload = JSON.parse(businessData);
+      } catch {
+        throw new Error("业务数据必须是有效 JSON。");
+      }
+    }
     await request("", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({title: $("title").value, system_url: $("systemUrl").value})
+      body: JSON.stringify(task)
     });
-    show("任务已保存。连接北京移动 VPN 后，在任务列表中点击检测内网。", "ok");
+    show("任务已保存。连接北京移动 VPN 后，在任务列表中点击检测内网。", "success");
     await loadTasks();
   } catch (error) {
-    show(error.message, "err");
+    show(error.message, "error");
   } finally {
     setBusy(false);
   }
@@ -256,5 +206,9 @@ $("downloadDom").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
-loadTasks().catch(error => show(error.message, "err"));
-</script></body></html>
+function refreshTab() {
+  if (!busy) loadTasks().catch(error => show(error.message, "error"));
+}
+
+root.addEventListener("beijing-tab-shown", refreshTab);
+if (root.classList.contains("active")) refreshTab();
