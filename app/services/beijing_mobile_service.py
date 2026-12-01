@@ -56,7 +56,7 @@ class BeijingMobileTaskService:
             async with browser_manager.task_lock:
                 page_info = await open_system_page(task)
         except Exception as exc:
-            task_store.update(task_id, status="failed", error_message=str(exc))
+            task_store.update(task_id, status="ready", error_message=str(exc))
             raise HTTPException(
                 status_code=502,
                 detail=f"打开北京移动登录页面失败：{exc}",
