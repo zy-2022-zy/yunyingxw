@@ -48,6 +48,9 @@ Copy-Item -Recurse -Force (Join-Path $root "app") (Join-Path $pkgDir "app")
 Copy-Item -Force (Join-Path $root "run.py") $pkgDir
 Copy-Item -Force (Join-Path $root "README.md") $pkgDir
 Copy-Item -Force (Join-Path $root ".env.example") (Join-Path $pkgDir ".env")
+if (Test-Path (Join-Path $root "static")) {
+    Copy-Item -Recurse -Force (Join-Path $root "static") (Join-Path $pkgDir "static")
+}
 
 # 清理 __pycache__，减小包体积。
 Get-ChildItem -Path $pkgDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
