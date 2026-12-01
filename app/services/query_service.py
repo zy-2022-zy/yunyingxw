@@ -813,7 +813,7 @@ async def query_page_table_by_date(
             raise HTTPException(status_code=504, detail="设置时间范围或执行查询失败：" + str(exc)[:300]) from exc
 
     # 由查询后的真实分页元数据决定读取页数，不写死页数或记录条数。
-    first_result = await get_page_table(page=1)
+    first_result = await read_batch_result_page(page=1)
     first_pagination = first_result.get("pagination") or {}
     total_pages = first_pagination.get("total_pages")
     if not isinstance(total_pages, int) or total_pages < 1:
@@ -830,7 +830,7 @@ async def query_page_table_by_date(
     expected_columns = first_result.get("columns", [])
 
     for page_number in range(2, total_pages + 1):
-        result = await get_page_table(page=page_number)
+        result = await read_batch_result_page(page=page_number)
         pagination = result.get("pagination") or {}
         if pagination.get("current_page") != page_number:
             raise HTTPException(
@@ -878,7 +878,7 @@ async def query_page_table_failures_by_date(
     for page_info in pages:
         page_number = page_info.get("page")
         # 先切换并确认当前页数据已更新，再在该页逐行触发下载。
-        await get_page_table(page=page_number)
+        await read_batch_result_page(page=page_number)
 
         async with browser_manager.operation_lock:
             page_obj = await browser_manager.get_page(settings.browser_timeout_ms)
