@@ -265,9 +265,9 @@ async def wait_for_pagination_settled(frame, target_page: int, required_columns=
                 (asyncio.get_running_loop().time() - stable_since) * 1000
                 if stable_since is not None else 0
             )
-            # 连续两次取得相同业务数据快照，并跨越至少 400ms；
+            # 连续三次取得相同业务数据快照，并跨越至少 700ms；
             # 快照只包含表头和数据单元格，排除勾选框/按钮等易变化的 UI 元素。
-            if stable_samples >= 2 and stable_duration >= 400:
+            if stable_samples >= 3 and stable_duration >= 700:
                 return latest
         else:
             stable_fingerprint = None
