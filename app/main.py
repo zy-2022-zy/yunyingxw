@@ -124,6 +124,43 @@ async def open_my_products_entry(page, timeout_ms: int, entry_text: str):
     return False, f"已点击“我的产品”，但等待 25 秒仍未找到“{entry_text}”入口。当前页面内容：{summary}"
 
 
+async def login_to_operator_system(page, url: str, username: str, password: str):
+    """统一登录入口：打开目标运营商地址，必要时填写账号密码并等待登录结果。"""
+    parsed_url = urlsplit(url.strip())
+    if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+        raise HTTPException(status_code=400, detail="url 必须是有效的 http 或 https 地址。")
+
+    await page.goto(
+        url.strip(),
+        wait_until="domcontentloaded",
+        timeout=settings.browser_timeout_ms,
+    )
+
+    if "login" in page.url.lower():
+        await page.locator("#loginNumber").wait_for(
+            state="visible", timeout=settings.browser_timeout_ms
+        )
+        await page.locator("#loginNumber").fill(username)
+        await wait_between_actions()
+        await page.locator("#password").fill(password)
+        await wait_between_actions()
+        await page.locator('button[type="submit"]').click()
+        try:
+            await page.wait_for_url(
+                lambda current_url: "login" not in str(current_url).lower(),
+                timeout=15_000,
+            )
+        except PlaywrightError:
+            # 登录失败会在下面统一判断；部分系统登录后不改变 URL，不能只依赖 URL 等待。
+            pass
+
+    if "login" in page.url.lower():
+        raise HTTPException(
+            status_code=401,
+            detail="登录未成功，页面仍停留在登录页；请检查账号或完成页面验证。",
+        )
+
+
 async def open_product_order_application(page, timeout_ms: int):
     """从主页面左侧菜单进入“我的产品”，再打开“产品订购申请”。"""
     return await open_my_products_entry(page, timeout_ms, "产品订购申请")
@@ -776,43 +813,24 @@ async def receive_batch_import_task(
 
         # 一个业务任务独占浏览器操作锁，避免不同任务交叉操作同一 Chrome 页面。
         async with browser_manager.operation_lock:
-            page = await browser_manager.get_page(settings.browser_timeout_ms)
-
-            # 每个任务都使用上游传入的 URL 打开目标登录页/系统入口。
-            await page.goto(
-                url.strip(),
-                wait_until="domcontentloaded",
-                timeout=settings.browser_timeout_ms,
-            )
-
-            if "login" in page.url.lower():
-                await page.locator("#loginNumber").fill(username)
-                await wait_between_actions()
-                await page.locator("#password").fill(password)
-                await wait_between_actions()
-                await page.locator('button[type="submit"]').click()
-                try:
-                    await page.wait_for_url(
-                        lambda current_url: "login" not in str(current_url).lower(),
-                        timeout=15_000,
-                    )
-                except PlaywrightError:
-                    pass
-
-            if "login" in page.url.lower():
-                raise HTTPException(status_code=401, detail="登录未成功，页面仍停留在登录页；请检查账号或完成页面验证。")
-
-            opened, message = await open_product_order_application(
-                page, settings.browser_timeout_ms
-            )
-            if not opened:
-                raise HTTPException(status_code=502, detail=message)
-
-            submitted, upload_message = await submit_batch_import_popup(
-                page, excel_path, attachment_path, settings.browser_timeout_ms
-            )
-            if not submitted:
-                raise HTTPException(status_code=502, detail=upload_message)
+            try:
+                page = await browser_manager.get_page(settings.browser_timeout_ms)
+    
+                await login_to_operator_system(page, url, username, password)
+    
+                opened, message = await open_product_order_application(
+                    page, settings.browser_timeout_ms
+                )
+                if not opened:
+                    raise HTTPException(status_code=502, detail=message)
+    
+                submitted, upload_message = await submit_batch_import_popup(
+                    page, excel_path, attachment_path, settings.browser_timeout_ms
+                )
+                if not submitted:
+                    raise HTTPException(status_code=502, detail=upload_message)
+            finally:
+                await browser_manager.close_browser()
 
         # 更新任务元数据状态，不保存账号密码；文件保留在本机暂存目录以便排查。
         task_metadata["status"] = "submitted"
@@ -2146,11 +2164,7 @@ async def _verify_port_status(port: str, relation_by_port: dict, application_by_
     }
 
 
-@app.get("/api/pipeline/report-status")
-async def pipeline_report_status(
-    start_date: str = Query(..., description="开始日期，格式 YYYY-MM-DD。"),
-    end_date: str = Query(..., description="结束日期，格式 YYYY-MM-DD。"),
-):
+async def _pipeline_report_status_impl(start_date: str, end_date: str):
     """整合链路：批量处理结果 → 订购关系管理核验 → 产品订购申请补查。
 
     1. 批量处理结果查询按状态时间筛选，以待处理文件原文件名为父项，
@@ -2242,6 +2256,37 @@ async def pipeline_report_status(
             "未报备成功的再到产品订购申请补查（无草稿=运营商审核中，有草稿=提取错误原因）。"
         ),
     }
+
+
+@app.post("/api/pipeline/report-status")
+async def pipeline_report_status(
+    url: str = Form(..., min_length=1, description="运营商系统登录地址。"),
+    username: str = Form(..., min_length=1, max_length=100, description="运营商系统登录账号。"),
+    password: str = Form(..., min_length=1, description="运营商系统登录密码。"),
+    start_date: str = Form(..., description="开始日期，格式 YYYY-MM-DD。"),
+    end_date: str = Form(..., description="结束日期，格式 YYYY-MM-DD。"),
+):
+    """每次查询使用独立登录会话；整条三阶段核验完成或失败后都关闭 Chrome。"""
+    try:
+        async with browser_manager.operation_lock:
+            page = await browser_manager.get_page(settings.browser_timeout_ms)
+            await login_to_operator_system(page, url, username, password)
+
+        return await _pipeline_report_status_impl(
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except HTTPException:
+        raise
+    except (PlaywrightError, FileNotFoundError, RuntimeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="查询任务登录或浏览器执行失败：" + str(exc)[:400],
+        ) from exc
+    finally:
+        # 无论登录、任一查询阶段或最终汇总是否成功，都关闭本次任务的浏览器。
+        async with browser_manager.operation_lock:
+            await browser_manager.close_browser()
 
 
 @app.get("/api/page/table/query")
