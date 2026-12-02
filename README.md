@@ -75,6 +75,18 @@ http://127.0.0.1:8000/
 
 旧的独立打开浏览器、单独登录和站点连通性检查接口已合并或移除，业务入口统一为批量订购任务接口。
 
+## 杭州电信子端口查询
+
+在工作台切换到「杭州电信 → 运营商查询」，填写主端口，按需填写子端口，并选择「子端口记录」或「审核失败记录」。结果以端口为维度展示，无法单独确认某一次报备是否审核通过。
+
+本机入口为 `POST /api/hangzhou-telecom/query`，请求示例为 `{"kind":"ports","pport":"10690000","cport":"106900000001","page":1,"rows":10}`。`kind` 还支持 `failures`，`cport` 可省略。
+
+1. 在服务端 `.env` 中填入平台确认的接口基地址（至 `/zjpdtc/cportInfoByToken`）、APP_ID、APP_KEY、签名 secret、平台 SM2 公钥 PEM 路径和本方 SM2 私钥 PEM 路径。当前私钥文件须可由服务非交互读取，使用无口令 PEM，并限制文件权限。变量名见 `.env.example`。
+2. 服务端需要支持 SM2 的 OpenSSL 3。如果系统找不到 `openssl`，请用 `HANGZHOU_TELECOM_OPENSSL` 指定可执行文件路径。修改配置后重启服务。
+3. 默认按北京时间生成时间戳，采用带 `04` 前缀的十六进制 SM2 密文、`C1C3C2` 顺序和完整大写 SM3 值，签名覆盖密文字符串。协议示例未明确的密文顺序及签名取值可分别用 `HANGZHOU_TELECOM_SM2_ORDER` 和 `HANGZHOU_TELECOM_SIGN_DATA` 调整，联调以平台提供的完整报文为准。
+
+快速上报在页面中保留演示模式。运营商查询直接使用后台接口凭证，不经过浏览器自动化。
+
 ## 上游 Agent 调用方式
 
 调用 `POST /api/product-order/batch-import`，使用 `multipart/form-data`，当前只需要传入以下五个字段：

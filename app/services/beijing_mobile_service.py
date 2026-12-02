@@ -220,11 +220,13 @@ class BeijingMobileTaskService:
                 raise HTTPException(502, "端口信息管理页面未就绪。请确认保持登录且 VPN 可用，再重试。") from exc
             return {"task_id": task_id, **result}
 
-    async def read_port_status(self, task_id: str, main_port: str) -> dict[str, Any]:
+    async def read_port_status(
+        self, task_id: str, main_port: str | None, child_ports: list[str] | None = None
+    ) -> dict[str, Any]:
         async with self._session_lock:
             page = await self._port_query_page(task_id)
             try:
-                result = await query_port_workflow(page, main_port)
+                result = await query_port_workflow(page, main_port, child_ports=child_ports)
             except PortManagementError as exc:
                 raise HTTPException(502, str(exc)) from exc
             return {"task_id": task_id, **result}

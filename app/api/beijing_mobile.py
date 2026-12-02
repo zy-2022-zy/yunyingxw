@@ -3,7 +3,7 @@
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Response
-from pydantic import BaseModel, Field, HttpUrl, StringConstraints
+from pydantic import BaseModel, Field, HttpUrl, StringConstraints, model_validator
 
 from app.services.beijing_mobile_task_store import task_store
 from app.services.beijing_mobile_service import beijing_mobile_task_service
@@ -18,8 +18,22 @@ class CreateTaskRequest(BaseModel):
     callback_url: HttpUrl | None = None
 
 
+PortNumber = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
 class PortManagementRequest(BaseModel):
-    main_port: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+    main_port: PortNumber
+
+
+class PortStatusRequest(BaseModel):
+    main_port: PortNumber | None = None
+    child_ports: list[PortNumber] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_filters(self):
+        if self.main_port is None and not self.child_ports:
+            raise ValueError("请至少填写主端口号或一个子端口号。")
+        return self
 
 
 @router.post("/login")
@@ -82,10 +96,12 @@ async def read_port_management(task_id: str, request: PortManagementRequest, res
 
 
 @router.post("/tasks/{task_id}/port-status")
-async def read_port_status(task_id: str, request: PortManagementRequest, response: Response):
-    """先读取端口录入校验，再读取端口管理结果。"""
+@router.post("/tasks/{task_id}/port-status/by-child")
+@router.post("/tasks/{task_id}/port-status/search")
+async def read_port_status(task_id: str, request: PortStatusRequest, response: Response):
+    """按主端口号或多个子端口号查询录入，再核对校验通过的子端口。"""
     response.headers["Cache-Control"] = "no-store"
-    return await beijing_mobile_task_service.read_port_status(task_id, request.main_port)
+    return await beijing_mobile_task_service.read_port_status(task_id, request.main_port, request.child_ports)
 
 
 @router.post("/tasks/{task_id}/end-session")

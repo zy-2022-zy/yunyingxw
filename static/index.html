@@ -38,8 +38,10 @@
 #page-beijing #pagePicker,#page-beijing #snapshot,#page-beijing #portManagement{scroll-margin-top:82px}
 #portQueryResults{margin-top:14px}
 #portQueryResults h3{font-size:14px;margin:16px 0 9px}
+#entryResult td,#managementResult td{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:650px){#page-beijing .bj-task{flex-direction:column}}
 </style>
+<link rel="stylesheet" href="/hangzhou-telecom.css">
 </head>
 <body>
 <div class="shell">
@@ -53,6 +55,10 @@
   </nav>
   <nav class="nav" id="beijing-nav" aria-label="北京移动功能" hidden>
     <button data-page="beijing"><span class="ico" aria-hidden="true">⌕</span>DOM 采集</button>
+  </nav>
+  <nav class="nav" id="hangzhou-nav" aria-label="杭州电信功能" hidden>
+    <button type="button" data-hz-view="report"><span class="ico" aria-hidden="true">↑</span>快速上报</button>
+    <button type="button" data-hz-view="live"><span class="ico" aria-hidden="true">⌕</span>运营商查询</button>
   </nav></div>
   <div class="side-foot">运营商报备自动化助手<br>本机服务 · 数据来自当前浏览器会话</div>
 </aside>
@@ -61,7 +67,8 @@
 <div class="content">
 <div class="operator-tabs" role="tablist" aria-label="运营商">
   <button type="button" id="tab-operator-a" role="tab" aria-selected="true" aria-controls="operator-a-panel">广东移动</button>
-  <button type="button" id="tab-beijing" role="tab" aria-selected="false" aria-controls="page-beijing" tabindex="-1">北京移动</button>
+  <button type="button" id="tab-beijing" role="tab" aria-selected="false" aria-controls="page-beijing" data-operator-hash="#beijing-mobile" tabindex="-1">北京移动</button>
+  <button type="button" id="tab-hangzhou" role="tab" aria-selected="false" aria-controls="page-hangzhou" data-operator-hash="#hangzhou-telecom" tabindex="-1">杭州电信</button>
 </div>
 <div id="operator-a-panel" role="tabpanel" aria-labelledby="tab-operator-a" tabindex="0">
 <section class="page active" id="page-home">
@@ -139,10 +146,15 @@
       <form class="toolbar" id="portManagementForm">
         <div class="field">
           <label for="managementMainPort">主端口号</label>
-          <input id="managementMainPort" type="text" maxlength="64" required autocomplete="off">
+          <input id="managementMainPort" type="text" maxlength="64" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="managementChildPorts">子端口号</label>
+          <textarea id="managementChildPorts" rows="2" aria-describedby="portQueryHint" placeholder="可粘贴多个，用换行、逗号或空格分隔"></textarea>
         </div>
         <button class="btn primary" id="managementSubmit" type="submit">查询</button>
       </form>
+      <p class="muted" id="portQueryHint">主端口号和子端口号至少填写一项。两项都填时，只查询指定主端口下的子端口。</p>
       <div class="notice" id="managementNotice" aria-live="polite"></div>
       <div id="portQueryResults" hidden>
         <h3>子端口汇总</h3>
@@ -200,22 +212,146 @@
       <p class="muted" id="exportStatus" aria-live="polite"></p>
     </section>
 </section>
+<section class="page" id="page-hangzhou" role="tabpanel" aria-labelledby="tab-hangzhou" tabindex="0">
+  <header class="hz-hero">
+    <div>
+      <h1 id="hz-title" tabindex="-1">子端口报备</h1>
+      <p id="hz-description">批量填写子端口，校验通过后提交。</p>
+    </div>
+    <div class="hz-environment" id="hz-demo-indicator"><span>演示模式</span><small>当前页面内试用 · 请使用测试资料</small></div>
+  </header>
+
+  <div class="hz-layout" id="hz-report-view">
+    <form class="panel hz-form" id="hz-report-form" autocomplete="off" novalidate>
+      <div class="hz-panel-head">
+        <div><h2>报备信息</h2><p>同一单内的子端口共用客户资料、签名和短信模板。</p></div>
+        <button class="btn" id="hz-fill-example" type="button">填入示例</button>
+      </div>
+      <div class="hz-grid">
+        <div class="field"><label for="hz-company">客户单位名称 <span>*</span></label><input id="hz-company" name="companyName" placeholder="请输入客户单位全称" required></div>
+        <div class="field"><label for="hz-pport">所属主端口 <span>*</span></label><input id="hz-pport" name="pport" inputmode="numeric" pattern="[0-9]+" placeholder="例如 10690000" required></div>
+      </div>
+      <div class="hz-grid hz-section">
+        <div class="field"><label for="hz-signature">子端口签名 <span>*</span></label><input id="hz-signature" name="cportsignature" placeholder="例如 示例通知" required></div>
+        <div class="field"><label for="hz-business-type">业务类型 <span>*</span></label>
+          <select id="hz-business-type" name="businessType" required>
+            <option value="">选择业务类型</option><option value="1">账号注册</option><option value="2">账号登录</option>
+            <option value="3">广告促销</option><option value="4">通知提醒</option><option value="5">公共服务</option><option value="6">其他</option>
+          </select>
+        </div>
+        <div class="field hz-wide"><label for="hz-template">短信模板 <span>*</span></label><textarea id="hz-template" name="smsmb" rows="2" placeholder="例如【示例通知】您的订单已发货。" required></textarea></div>
+      </div>
+      <div class="hz-section field">
+        <div class="hz-label-line"><label for="hz-ports">子端口清单 <span>*</span></label><span id="hz-port-count" class="hz-count" aria-live="polite">0 / 10</span></div>
+        <textarea id="hz-ports" name="ports" rows="3" inputmode="numeric" spellcheck="false" placeholder="106900000001&#10;106900000002" aria-describedby="hz-port-hint" required></textarea>
+        <span class="hz-help" id="hz-port-hint">可从 Excel 粘贴一列端口号，也可用逗号或空格分隔。</span>
+      </div>
+      <details class="hz-details" id="hz-materials">
+        <summary>实名与接入资料 <span>展开填写</span></summary>
+        <div class="hz-grid">
+          <div class="field"><label for="hz-unit-type">单位证件类型 <span>*</span></label><select id="hz-unit-type" name="unitIdType" required><option value="1">营业执照</option><option value="2" selected>统一社会信用代码证书</option><option value="3">事业单位法人证书</option><option value="4">其他</option></select></div>
+          <div class="field"><label for="hz-credit">统一社会信用代码 <span>*</span></label><input id="hz-credit" name="companyNum" required></div>
+          <div class="field"><label for="hz-legal-name">责任人姓名 <span>*</span></label><input id="hz-legal-name" name="registName" required></div>
+          <div class="field"><label for="hz-agency-name">经办人姓名 <span>*</span></label><input id="hz-agency-name" name="agencyName" required></div>
+          <div class="field"><label for="hz-legal-type">责任人证件类型 <span>*</span></label><select id="hz-legal-type" name="legalCertificationType" required><option value="1">身份证</option><option value="2">护照</option><option value="3">其他</option></select></div>
+          <div class="field"><label for="hz-agency-type">经办人证件类型 <span>*</span></label><select id="hz-agency-type" name="agencyCertificationType" required><option value="1">身份证</option><option value="2">护照</option><option value="3">其他</option></select></div>
+          <div class="field"><label for="hz-legal-id">责任人证件号码 <span>*</span></label><input id="hz-legal-id" name="legalCertificationID" required></div>
+          <div class="field"><label for="hz-agency-id">经办人证件号码 <span>*</span></label><input id="hz-agency-id" name="agencyCertificationID" required></div>
+          <div class="field"><label for="hz-auth-start">授权开始日期 <span>*</span></label><input id="hz-auth-start" name="registStartTime" type="date" required></div>
+          <div class="field"><label for="hz-auth-end">授权结束日期 <span>*</span></label><input id="hz-auth-end" name="registEndTime" type="date" required></div>
+          <div class="field"><label for="hz-access-time">端口入网日期 <span>*</span></label><input id="hz-access-time" name="accesstime" type="date" required></div>
+          <div class="field"><label for="hz-usage">具体用途 <span>*</span></label><input id="hz-usage" name="smsPortusage" required></div>
+          <div class="field"><label for="hz-op-room">运营商机房及设备位置 <span>*</span></label><input id="hz-op-room" name="locationOfOPServerRoom" required></div>
+          <div class="field"><label for="hz-sp-room">企业机房及设备位置 <span>*</span></label><input id="hz-sp-room" name="locationOfSPServerRoom" required></div>
+          <div class="field"><label for="hz-category">业务大类编码 <span>*</span></label><input id="hz-category" name="businessCategory" required></div>
+          <div class="field"><label for="hz-subcategory">业务细类编码 <span>*</span></label><input id="hz-subcategory" name="businessCategorySub" required></div>
+          <div class="field"><label for="hz-authorization">单位授权书链接</label><input id="hz-authorization" name="imgOfAuthrizationurl" type="url" placeholder="https://example.invalid/…"></div>
+          <div class="field"><label for="hz-license">营业执照链接</label><input id="hz-license" name="businesslicenseUrl" type="url" placeholder="https://example.invalid/…"></div>
+        </div>
+      </details>
+      <div class="hz-form-feedback" id="hz-form-feedback" role="status" hidden></div>
+      <div class="hz-actions">
+        <button class="btn" type="reset">清空</button>
+        <button class="btn primary" type="submit">演示上报</button>
+      </div>
+    </form>
+    <aside class="panel hz-recent">
+      <div class="hz-panel-head">
+        <div><h2>最近演示报备</h2><p>查看逐条审核状态和失败原因。</p></div>
+      </div>
+      <div id="hz-recent-list"></div>
+      <button class="btn hz-all-results" type="button" data-hz-view="query">查看演示结果 <span aria-hidden="true">→</span></button>
+    </aside>
+  </div>
+
+  <section class="hz-results" id="hz-query-view" aria-labelledby="hz-results-heading" hidden>
+    <div class="hz-metrics" aria-label="本页报备统计">
+      <div class="hz-metric"><span>全部子端口</span><strong id="hz-total">0</strong></div>
+      <div class="hz-metric"><span>待集团审核</span><strong id="hz-pending">0</strong></div>
+      <div class="hz-metric"><span>审核通过</span><strong id="hz-approved">0</strong></div>
+      <div class="hz-metric"><span>失败记录</span><strong id="hz-failed">0</strong></div>
+      <div class="hz-metric"><span>待核对</span><strong id="hz-unknown">0</strong></div>
+    </div>
+    <div class="panel hz-results-panel">
+      <div class="hz-panel-head"><div><h2 id="hz-results-heading">报备记录</h2><p id="hz-result-count" aria-live="polite"></p></div><button class="btn primary" type="button" data-hz-view="report">返回上报</button></div>
+      <div class="hz-query-feedback" id="hz-query-feedback" role="status" hidden></div>
+      <form class="hz-filters" id="hz-query-form">
+        <div class="field"><label for="hz-keyword">报备单号、客户或端口</label><input id="hz-keyword" type="search" placeholder="输入关键字"></div>
+        <div class="field"><label for="hz-status">审核状态</label><select id="hz-status"><option value="">全部状态</option></select></div>
+        <button class="btn primary" type="submit">查询</button>
+        <button class="btn" type="reset">重置</button>
+      </form>
+      <div class="table-wrap" id="hz-table-wrap" tabindex="0" aria-label="报备结果列表">
+        <table class="hz-table"><thead><tr><th scope="col">子端口 / 主端口</th><th scope="col">客户 / 签名</th><th scope="col">审核状态</th><th scope="col">提交时间 / 单号</th><th scope="col">操作</th></tr></thead><tbody id="hz-results-body"></tbody></table>
+      </div>
+      <p class="hz-empty" id="hz-no-results" hidden>未找到匹配的记录。可以调整关键字或审核状态。</p>
+    </div>
+  </section>
+  <section class="panel hz-results-panel" id="hz-live-view" aria-labelledby="hz-live-heading" hidden>
+    <div class="hz-panel-head">
+      <div><h2 id="hz-live-heading">查询条件</h2><p>主端口必填。填写子端口可缩小查询范围。</p></div>
+    </div>
+    <form class="hz-live-filters" id="hz-live-form">
+      <div class="field"><label for="hz-live-pport">所属主端口 <span>*</span></label><input id="hz-live-pport" name="pport" inputmode="numeric" pattern="[0-9]+" maxlength="64" required></div>
+      <div class="field"><label for="hz-live-cport">子端口</label><input id="hz-live-cport" name="cport" inputmode="numeric" pattern="[0-9]+" maxlength="64"></div>
+      <div class="field"><label for="hz-live-kind">查询类型</label><select id="hz-live-kind" name="kind"><option value="ports">子端口记录</option><option value="failures">审核失败记录</option></select></div>
+      <button class="btn primary" type="submit">查询</button>
+    </form>
+    <p class="hz-help">平台按端口返回记录。查到端口记录或没有失败记录，均无法单独确认本次申请的审核结果。</p>
+    <div class="hz-query-feedback" id="hz-live-message" role="status" hidden></div>
+    <div id="hz-live-results" hidden>
+      <p class="hz-help" id="hz-live-count" role="status"></p>
+      <div class="table-wrap" id="hz-live-table-wrap">
+        <table class="hz-live-table"><thead><tr><th scope="col">子端口 / 主端口</th><th scope="col">客户 / 签名</th><th scope="col">创建时间</th><th scope="col" id="hz-live-reason-head">失败原因</th></tr></thead><tbody id="hz-live-body"></tbody></table>
+      </div>
+      <div class="hz-actions" aria-label="查询分页">
+        <button class="btn" id="hz-live-prev" type="button">上一页</button>
+        <button class="btn" id="hz-live-next" type="button">下一页</button>
+      </div>
+    </div>
+  </section>
+  <dialog class="hz-dialog" id="hz-record-dialog" aria-labelledby="hz-record-title">
+    <div class="hz-panel-head"><h2 id="hz-record-title">报备详情</h2><form method="dialog"><button class="btn" type="submit" autofocus>关闭</button></form></div>
+    <dl id="hz-record-detail"></dl>
+    <div class="hz-actions" id="hz-correction" hidden><button class="btn primary" id="hz-correct" type="button">带回表单修改</button></div>
+  </dialog>
+</section>
 </div>
 </main>
 </div>
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels = {home:"工作台", upload:"一键上传", query:"结果查询", records:"报备明细", beijing:"北京移动 DOM 采集"};
+const labels = {home:"工作台", upload:"一键上传", query:"结果查询", records:"报备明细", beijing:"北京移动 DOM 采集", hangzhou:"杭州电信报备"};
 const operatorTabs = [...document.querySelectorAll(".operator-tabs [role='tab']")];
 let operatorAPage = "home";
 
 function go(name) {
-  if (name !== "beijing") operatorAPage = name;
+  if (name !== "beijing" && name !== "hangzhou") operatorAPage = name;
   document.querySelectorAll(".page").forEach(page => {
     page.classList.toggle("active", page.id === "page-" + name);
   });
-  document.querySelectorAll(".nav button").forEach(button => {
+  document.querySelectorAll(".nav [data-page]").forEach(button => {
     const current = button.dataset.page === name;
     button.classList.toggle("active", current);
     if (current) button.setAttribute("aria-current", "page");
@@ -226,22 +362,24 @@ function go(name) {
 }
 
 function syncOperator() {
-  const isBeijing = location.hash === "#beijing-mobile";
-  $("operator-a-panel").hidden = isBeijing;
-  $("operator-a-nav").hidden = isBeijing;
-  $("operator-a-status").hidden = isBeijing;
-  $("beijing-nav").hidden = !isBeijing;
+  const selectedTab = operatorTabs.find(tab => tab.dataset.operatorHash === location.hash) || operatorTabs[0];
+  const isOperatorA = selectedTab.id === "tab-operator-a";
+  $("operator-a-panel").hidden = !isOperatorA;
+  $("operator-a-nav").hidden = !isOperatorA;
+  $("operator-a-status").hidden = !isOperatorA;
+  $("beijing-nav").hidden = selectedTab.id !== "tab-beijing";
+  $("hangzhou-nav").hidden = selectedTab.id !== "tab-hangzhou";
   for (const tab of operatorTabs) {
-    const selected = (tab.id === "tab-beijing") === isBeijing;
+    const selected = tab === selectedTab;
     tab.setAttribute("aria-selected", String(selected));
     tab.tabIndex = selected ? 0 : -1;
   }
-  go(isBeijing ? "beijing" : operatorAPage);
+  go(isOperatorA ? operatorAPage : selectedTab.id.slice(4));
 }
 
 function switchOperator(tab) {
   if (tab.getAttribute("aria-selected") === "true") return;
-  const hash = tab.id === "tab-beijing" ? "#beijing-mobile" : "";
+  const hash = tab.dataset.operatorHash || "";
   history.pushState(null, "", location.pathname + location.search + hash);
   syncOperator();
 }
@@ -287,5 +425,7 @@ $("exportBtn").addEventListener("click",exportCsv);$("recordsExport").addEventLi
 $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new Date().toISOString().slice(0,10);
 </script>
 <script type="module" src="/beijing-mobile.js"></script>
+<script type="module" src="/hangzhou-telecom.js"></script>
+<script type="module" src="/hangzhou-telecom-query.js"></script>
 </body>
 </html>

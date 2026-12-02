@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
+from typing import Literal
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,6 +19,15 @@ class Settings(BaseSettings):
     browser_cdp_url: str = "http://127.0.0.1:9222"
     browser_user_data_dir: str = _default_profile
     beijing_mobile_browser_user_data_dir: Path = Path(_default_profile).with_name("ChromeAutomationBeijingMobile")
+    hangzhou_telecom_base_url: str = ""
+    hangzhou_telecom_app_id: SecretStr = SecretStr("")
+    hangzhou_telecom_app_key: SecretStr = SecretStr("")
+    hangzhou_telecom_secret: SecretStr = SecretStr("")
+    hangzhou_telecom_platform_public_key: str = ""
+    hangzhou_telecom_client_private_key: str = ""
+    hangzhou_telecom_openssl: str = "openssl"
+    hangzhou_telecom_sm2_order: Literal["c1c3c2", "c1c2c3"] = "c1c3c2"
+    hangzhou_telecom_sign_data: Literal["ciphertext", "plaintext"] = "ciphertext"
 
     model_config = SettingsConfigDict(
         env_file=".env",

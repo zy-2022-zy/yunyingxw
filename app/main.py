@@ -14,6 +14,7 @@ from app.api.upload import router as upload_router
 from app.api.debug import router as debug_router
 from app.api.query import router as query_router
 from app.api.beijing_mobile import router as beijing_mobile_router
+from app.api.hangzhou_telecom import router as hangzhou_telecom_router
 from app.services.beijing_mobile_service import beijing_mobile_task_service
 
 
@@ -39,6 +40,7 @@ app.include_router(upload_router)
 app.include_router(debug_router)
 app.include_router(query_router)
 app.include_router(beijing_mobile_router)
+app.include_router(hangzhou_telecom_router)
 
 @app.get("/beijing-mobile", include_in_schema=False)
 @app.get("/beijing_mobile.html", include_in_schema=False)

@@ -182,7 +182,7 @@ async function runAction(task, action, pageId) {
   }
 }
 
-function renderPortTable(container, columns, rows, emptyMessage) {
+function renderPortTable(container, columns, rows, emptyMessage, rowHints = []) {
   container.replaceChildren();
   if (!rows.length) {
     const empty = document.createElement("div");
@@ -201,29 +201,46 @@ function renderPortTable(container, columns, rows, emptyMessage) {
     header.append(cell);
   }
   const body = table.createTBody();
-  for (const record of rows) {
+  for (const [index, record] of rows.entries()) {
     const row = body.insertRow();
-    for (const column of columns) row.insertCell().textContent = record[column] ?? "";
+    for (const column of columns) {
+      const cell = row.insertCell();
+      cell.textContent = record[column] ?? "";
+      const hints = rowHints[index]?.[column];
+      if (Array.isArray(hints) && hints.length) {
+        const note = document.createElement("div");
+        note.className = "muted";
+        note.textContent = hints.join("\n");
+        cell.append(note);
+      }
+    }
   }
   container.append(table);
 }
 
 function renderPortWorkflow(result) {
-  const summaryColumns = ["子端口号", "导入结果", "失败原因", "管理页记录"];
+  const summaryColumns = ["主端口号", "子端口号", "导入结果", "失败原因", "管理页记录"];
   const rows = result.children.map(child => {
     const rawStatus = child.entry_statuses.filter(Boolean).join(" / ");
-    const entryLabel = {failed: "导入失败", passed: "导入成功"}[child.entry_status];
+    const entryLabel = {failed: "导入失败", passed: "导入成功", missing: "录入页未查到", error: "录入查询未完成"}[child.entry_status];
+    const managementLabels = {found: "已查到", missing: "未查到", error: "查询未完成"};
+    const managementLabel = managementLabels[child.management_status] || ({
+      failed: "导入失败，跳过", missing: "未查到导入记录，跳过", error: "录入查询未完成，跳过"
+    }[child.entry_status] || "待确认导入结果");
     return {
+      "主端口号": child.main_ports.join(" / "),
       "子端口号": child.child_port,
       "导入结果": entryLabel || rawStatus || (child.entry_statuses.length ? "录入校验状态为空" : "录入页未查到"),
-      "失败原因": child.failure_reasons.join(" / ") || (child.entry_status === "failed" ? "页面未返回原因" : ""),
-      "管理页记录": result.management_error ? "查询未完成" : child.management_found ? "已查到" : "未查到"
+      "失败原因": child.entry_error || child.failure_reasons.join(" / ") || (child.entry_status === "failed" ? "页面未返回原因" : ""),
+      "管理页记录": child.management_error ? managementLabel + "：" + child.management_error : managementLabel
     };
   });
   renderPortTable($("portSummary"), summaryColumns, rows, "暂无子端口记录。");
-  renderPortTable($("entryResult"), result.entry.columns, result.entry.rows, "录入页暂无记录。");
+  renderPortTable($("entryResult"), result.entry.columns, result.entry.rows,
+    result.entry_error ? "录入查询未完成，详情见子端口汇总。" : "录入页暂无记录。", result.entry.row_hints);
   renderPortTable($("managementResult"), result.management?.columns || [], result.management?.rows || [],
-    result.management_error ? "管理页查询未完成。" : "管理页暂无记录。");
+    result.management.target_count === 0 ? "本次没有导入通过的子端口，跳过管理查询。"
+      : result.management_error ? "管理页查询未完成。" : "管理页暂无记录。", result.management.row_hints);
   $("portQueryResults").hidden = false;
 }
 
@@ -231,31 +248,34 @@ $("portManagementForm").addEventListener("submit", async event => {
   event.preventDefault();
   if (busy || !managementTaskId) return;
   const mainPort = $("managementMainPort").value.trim();
+  const childPorts = [...new Set($("managementChildPorts").value.split(/[\s,，;；、]+/).filter(Boolean))];
   const notice = $("managementNotice");
-  if (!mainPort) {
-    notice.textContent = "请输入主端口号。";
+  if (!mainPort && !childPorts.length) {
+    notice.textContent = "请至少填写主端口号或一个子端口号。";
     notice.className = "notice show error";
     return;
   }
   setBusy(true);
   $("portQueryResults").hidden = true;
-  notice.textContent = "先查询端口信息录入，再查询端口信息管理。正在读取全部分页…";
+  notice.textContent = "正在查询端口信息录入，随后到管理页逐一核对导入通过的子端口…";
   notice.className = "notice show info";
   try {
-    const result = await request("/tasks/" + encodeURIComponent(managementTaskId) + "/port-status", {
+    const result = await request("/tasks/" + encodeURIComponent(managementTaskId) + "/port-status/search", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({main_port: mainPort})
+      body: JSON.stringify({main_port: mainPort || null, child_ports: childPorts})
     });
     renderPortWorkflow(result);
-    const entryCount = "主端口号 " + result.main_port + " · 录入 " + result.entry.total + " 条";
-    notice.textContent = result.management_error
-      ? entryCount + " · 管理查询未完成：" + result.management_error
-      : entryCount + " · 管理 " + result.management.total + " 条";
-    notice.className = result.management_error ? "notice show error" : "notice show success";
+    const scope = [result.main_port && "主端口号 " + result.main_port,
+      result.child_ports.length && "指定子端口 " + result.child_ports.length + " 个"].filter(Boolean);
+    const entryCount = "录入 " + result.entry.total + " 条";
+    const managementCount = "管理核对 " + result.management.queried_count + "/"
+      + result.management.target_count + " 个子端口 · 查到 " + result.management.total + " 条";
+    notice.textContent = [...scope, entryCount, managementCount, result.entry_error, result.management_error].filter(Boolean).join(" · ");
+    notice.className = result.entry_error || result.management_error ? "notice show error" : "notice show success";
   } catch (error) {
     notice.textContent = error.status === 405
-      ? "请重启本地服务，加载先录入后管理的查询功能。"
+      ? "请重启本地服务，加载支持批量子端口的新版查询。"
       : error.message;
     notice.className = "notice show error";
   } finally {
