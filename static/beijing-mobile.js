@@ -1,10 +1,11 @@
 const root = document.getElementById("page-beijing");
 const $ = id => root.querySelector("#" + id);
-const taskApi = "/api/beijing-mobile/tasks";
+const apiBase = "/api/beijing-mobile";
 const actions = {
   waiting_vpn: [["vpn-check", "检测内网"]],
   ready: [["open-page", "打开登录窗口"]],
   waiting_manual_login: [
+    ["port-management", "查询端口信息"],
     ["dom", "采集页面 DOM"],
     ["open-page", "打开或切回 Chrome"],
     ["end-session", "结束采集会话"]
@@ -12,20 +13,24 @@ const actions = {
 };
 let busy = false;
 let snapshotFilename = "";
+let managementTaskId = null;
+let portalLoginTaskId = null;
 
 function show(message, type = "info") {
   $("notice").textContent = message;
   $("notice").className = "notice show " + type;
 }
 
-async function request(path = "", options) {
-  const response = await fetch(taskApi + path, options);
+async function request(path, options) {
+  const response = await fetch(apiBase + path, options);
   const data = await response.json();
   if (!response.ok) {
     const detail = Array.isArray(data.detail)
       ? data.detail.map(error => error.msg).join("；")
       : data.detail;
-    throw new Error(detail || "请求失败");
+    const error = new Error(detail || "请求失败");
+    error.status = response.status;
+    throw error;
   }
   return data;
 }
@@ -65,7 +70,7 @@ function renderTask(task) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = label;
-    button.className = action === "dom" || action === "open-page" && task.status === "ready" ? "btn primary" : "btn";
+    button.className = action === "port-management" || (action === "open-page" && task.status === "ready") ? "btn primary" : "btn";
     button.disabled = busy;
     button.addEventListener("click", () => runAction(task, action));
     buttons.append(button);
@@ -76,16 +81,20 @@ function renderTask(task) {
 }
 
 async function loadTasks() {
-  const {items} = await request();
+  const {items} = await request("/tasks");
   $("taskCount").textContent = items.length + " 个任务";
   $("tasks").className = items.length ? "" : "empty";
   $("tasks").replaceChildren(...(items.length ? items.map(renderTask) : ["暂无任务"]));
+  return items;
 }
 
 function setBusy(value) {
   busy = value;
+  $("portalLogin").disabled = value;
+  $("portalQuery").disabled = value;
   $("refreshTasks").disabled = value;
   $("submitBtn").disabled = value;
+  $("managementSubmit").disabled = value;
   root.querySelectorAll("#tasks button, #pageOptions button").forEach(button => { button.disabled = value; });
 }
 
@@ -103,8 +112,25 @@ function choosePage(task, pages) {
   $("pagePicker").scrollIntoView({block: "nearest"});
 }
 
+function openManagement(taskId) {
+  if (managementTaskId !== taskId) {
+    managementTaskId = taskId;
+    $("portManagementForm").reset();
+    $("managementNotice").className = "notice";
+    $("portQueryResults").hidden = true;
+  }
+  $("portManagement").hidden = false;
+  $("portalQuery").setAttribute("aria-expanded", "true");
+  $("portManagement").scrollIntoView({block: "nearest"});
+  $("managementMainPort").focus({preventScroll: true});
+}
+
 async function runAction(task, action, pageId) {
   if (busy) return;
+  if (action === "port-management") {
+    openManagement(task.task_id);
+    return;
+  }
   setBusy(true);
   const messages = {
     "vpn-check": "正在检测北京移动内网…",
@@ -115,7 +141,7 @@ async function runAction(task, action, pageId) {
   show(messages[action]);
   try {
     const isCapture = action === "dom";
-    const taskPath = "/" + encodeURIComponent(task.task_id);
+    const taskPath = "/tasks/" + encodeURIComponent(task.task_id);
     if (isCapture && !pageId) {
       $("pagePicker").hidden = true;
       const {items} = await request(taskPath + "/pages");
@@ -156,7 +182,124 @@ async function runAction(task, action, pageId) {
   }
 }
 
+function renderPortTable(container, columns, rows, emptyMessage) {
+  container.replaceChildren();
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = emptyMessage;
+    container.append(empty);
+    return;
+  }
+
+  const table = document.createElement("table");
+  const header = table.createTHead().insertRow();
+  for (const column of columns) {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    cell.textContent = column;
+    header.append(cell);
+  }
+  const body = table.createTBody();
+  for (const record of rows) {
+    const row = body.insertRow();
+    for (const column of columns) row.insertCell().textContent = record[column] ?? "";
+  }
+  container.append(table);
+}
+
+function renderPortWorkflow(result) {
+  const summaryColumns = ["子端口号", "导入结果", "失败原因", "管理页记录"];
+  const rows = result.children.map(child => {
+    const rawStatus = child.entry_statuses.filter(Boolean).join(" / ");
+    const entryLabel = {failed: "导入失败", passed: "导入成功"}[child.entry_status];
+    return {
+      "子端口号": child.child_port,
+      "导入结果": entryLabel || rawStatus || (child.entry_statuses.length ? "录入校验状态为空" : "录入页未查到"),
+      "失败原因": child.failure_reasons.join(" / ") || (child.entry_status === "failed" ? "页面未返回原因" : ""),
+      "管理页记录": result.management_error ? "查询未完成" : child.management_found ? "已查到" : "未查到"
+    };
+  });
+  renderPortTable($("portSummary"), summaryColumns, rows, "暂无子端口记录。");
+  renderPortTable($("entryResult"), result.entry.columns, result.entry.rows, "录入页暂无记录。");
+  renderPortTable($("managementResult"), result.management?.columns || [], result.management?.rows || [],
+    result.management_error ? "管理页查询未完成。" : "管理页暂无记录。");
+  $("portQueryResults").hidden = false;
+}
+
+$("portManagementForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (busy || !managementTaskId) return;
+  const mainPort = $("managementMainPort").value.trim();
+  const notice = $("managementNotice");
+  if (!mainPort) {
+    notice.textContent = "请输入主端口号。";
+    notice.className = "notice show error";
+    return;
+  }
+  setBusy(true);
+  $("portQueryResults").hidden = true;
+  notice.textContent = "先查询端口信息录入，再查询端口信息管理。正在读取全部分页…";
+  notice.className = "notice show info";
+  try {
+    const result = await request("/tasks/" + encodeURIComponent(managementTaskId) + "/port-status", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({main_port: mainPort})
+    });
+    renderPortWorkflow(result);
+    const entryCount = "主端口号 " + result.main_port + " · 录入 " + result.entry.total + " 条";
+    notice.textContent = result.management_error
+      ? entryCount + " · 管理查询未完成：" + result.management_error
+      : entryCount + " · 管理 " + result.management.total + " 条";
+    notice.className = result.management_error ? "notice show error" : "notice show success";
+  } catch (error) {
+    notice.textContent = error.status === 405
+      ? "请重启本地服务，加载先录入后管理的查询功能。"
+      : error.message;
+    notice.className = "notice show error";
+  } finally {
+    setBusy(false);
+  }
+});
+
 $("refreshTasks").addEventListener("click", () => loadTasks().catch(error => show(error.message, "error")));
+$("portalLogin").addEventListener("click", async () => {
+  if (busy) return;
+  setBusy(true);
+  show("正在打开北京移动专用 Chrome…");
+  try {
+    const result = await request("/login", {method: "POST"});
+    portalLoginTaskId = result.task_id;
+    $("pagePicker").hidden = true;
+    show(result.message, "success");
+    await loadTasks();
+  } catch (error) {
+    show(error.message, "error");
+  } finally {
+    setBusy(false);
+  }
+});
+
+$("portalQuery").addEventListener("click", async () => {
+  if (busy) return;
+  setBusy(true);
+  try {
+    const tasks = (await loadTasks()).filter(task => task.status === "waiting_manual_login");
+    const portalTask = tasks.find(task => task.task_id === portalLoginTaskId)
+      || tasks.find(task => task.title === "北京移动门户登录");
+    if (portalTask) {
+      openManagement(portalTask.task_id);
+    } else {
+      show("请先点击「打开北京移动登录」，在专用 Chrome 中登录并进入行业短信实名制系统。", "info");
+    }
+  } catch (error) {
+    show(error.message, "error");
+  } finally {
+    setBusy(false);
+  }
+});
+
 $("taskForm").addEventListener("submit", async event => {
   event.preventDefault();
   if (busy) return;
@@ -171,7 +314,7 @@ $("taskForm").addEventListener("submit", async event => {
         throw new Error("业务数据必须是有效 JSON。");
       }
     }
-    await request("", {
+    await request("/tasks", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(task)

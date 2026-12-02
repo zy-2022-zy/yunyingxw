@@ -13,6 +13,7 @@
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
+| POST | `/api/beijing-mobile/login` | 一键打开北京移动登录门户，或切回已打开的专用 Chrome |
 | POST | `/api/beijing-mobile/tasks` | 接收并持久化任务 |
 | GET | `/api/beijing-mobile/tasks` | 获取任务列表 |
 | GET | `/api/beijing-mobile/tasks/{task_id}` | 获取任务详情 |
@@ -20,16 +21,20 @@
 | POST | `/api/beijing-mobile/tasks/{task_id}/open-page` | 打开或切回该任务的专用 Chrome |
 | GET | `/api/beijing-mobile/tasks/{task_id}/pages` | 列出专用 Chrome 中可采集的页面 |
 | GET | `/api/beijing-mobile/tasks/{task_id}/dom` | 按 `page_id` 采集指定页面及各 Frame 的可见菜单、控件和表头 |
+| POST | `/api/beijing-mobile/tasks/{task_id}/port-management` | 按主端口号查询端口信息管理并读取全部分页 |
+| POST | `/api/beijing-mobile/tasks/{task_id}/port-status` | 先查询录入校验，再查询管理结果，按子端口汇总 |
 | POST | `/api/beijing-mobile/tasks/{task_id}/end-session` | 关闭该任务的专用 Chrome |
 
 ## 本地采集步骤
 
-1. 打开 `http://127.0.0.1:8000/`，在顶部切换到「北京移动」Tab 并创建任务。连接 VPN 后点击「检测内网」。
-2. 点击「打开登录窗口」，在专用 Chrome 内手动完成登录，进入要采集的业务页面。
+1. 打开 `http://127.0.0.1:8000/`，切到「北京移动」Tab，点击「打开北京移动登录」。专用 Chrome 会直接尝试打开门户。如果页面无法加载，按需连接北京移动 VPN 后在同一窗口重试。
+2. 在专用 Chrome 内手动完成登录，进入要采集的业务页面。再次点击「打开北京移动登录」会切回当前会话。
 3. 保持目标页打开，切回本地工作台并点击「采集页面 DOM」。如果 Chrome 中打开了多个页面，按标题选择目标页。可复制或下载 JSON，进入下一业务页面后可重复采集。
 4. 发送前检查页面标题、控件标签和标识，按需脱敏。采集不会读取输入框值、表格数据文本、Cookie 或完整 HTML，页面地址只保留来源和路径。
 
-北京移动使用独立的 Chrome 配置目录。点击「结束采集会话」可释放当前任务的 Chrome，继续处理另一个北京移动任务。
+北京移动使用独立的 Chrome 配置目录和进程。重启本地服务时，已打开的 Chrome 窗口继续运行。服务重启后，采集和查询会接回原任务的浏览器会话。点击「结束采集会话」会关闭该窗口。VPN 或运营商系统要求再次认证时，需要在 Chrome 中手动登录。
+
+完成门户登录并打开「行业短信实名制系统」后，在页面上方的「门户登录」卡片中点击「查询端口信息」。输入主端口号后，依次读取端口信息录入和端口信息管理的全部分页。录入保留默认创建月份，校验状态不限，并按子端口展示导入结果及失败原因。管理页展示查到的原始字段。
 
 ## 初始状态
 

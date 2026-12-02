@@ -27,6 +27,7 @@
 #page-beijing .bj-task .actions{margin-top:9px}
 #page-beijing .bj-task .btn{padding:7px 10px}
 #page-beijing .bj-task .muted{margin-top:5px}
+#page-beijing .bj-portal-actions{margin-top:0}
 #page-beijing .bj-advanced{margin-top:16px;color:#526174;font-size:12px}
 #page-beijing .bj-advanced summary{cursor:pointer}
 #page-beijing textarea{display:block;width:100%;min-height:80px;margin-top:12px;border:1px solid #dfe6ef;border-radius:8px;padding:10px 12px;resize:vertical;font:12px Consolas,monospace;color:#243244}
@@ -34,7 +35,9 @@
 #page-beijing .snapshot p{margin:8px 0}
 #page-beijing .page-options{display:grid;gap:8px}
 #page-beijing .page-options button{text-align:left;overflow-wrap:anywhere}
-#page-beijing #pagePicker,#page-beijing #snapshot{scroll-margin-top:82px}
+#page-beijing #pagePicker,#page-beijing #snapshot,#page-beijing #portManagement{scroll-margin-top:82px}
+#portQueryResults{margin-top:14px}
+#portQueryResults h3{font-size:14px;margin:16px 0 9px}
 @media(max-width:650px){#page-beijing .bj-task{flex-direction:column}}
 </style>
 </head>
@@ -119,9 +122,37 @@
 </div>
 <section class="page" id="page-beijing" role="tabpanel" aria-labelledby="tab-beijing" tabindex="0">
     <div class="page-head">
-      <div><h1>北京移动 · 页面 DOM 采集</h1><p class="sub">连接 VPN → 打开登录窗口 → 手动登录 → 进入目标页面并采集</p></div>
-      <button class="btn" id="refreshTasks" type="button">刷新任务</button>
+      <div><h1>北京移动 · 页面 DOM 采集</h1><p class="sub">在专用 Chrome 中登录，进入业务页面后即可采集。</p></div>
     </div>
+
+    <section class="panel">
+      <div class="panel-head"><h2>门户登录</h2></div>
+      <div class="actions bj-portal-actions">
+        <button class="btn primary" id="portalLogin" type="button">打开北京移动登录</button>
+        <button class="btn" id="portalQuery" type="button" aria-controls="portManagement" aria-expanded="false">查询端口信息</button>
+      </div>
+      <div class="notice" id="notice" aria-live="polite"></div>
+    </section>
+
+    <section class="panel" id="portManagement" hidden aria-labelledby="managementHeading">
+      <div class="panel-head"><h2 id="managementHeading">端口信息查询</h2></div>
+      <form class="toolbar" id="portManagementForm">
+        <div class="field">
+          <label for="managementMainPort">主端口号</label>
+          <input id="managementMainPort" type="text" maxlength="64" required autocomplete="off">
+        </div>
+        <button class="btn primary" id="managementSubmit" type="submit">查询</button>
+      </form>
+      <div class="notice" id="managementNotice" aria-live="polite"></div>
+      <div id="portQueryResults" hidden>
+        <h3>子端口汇总</h3>
+        <div id="portSummary" class="table-wrap"></div>
+        <h3>端口信息录入</h3>
+        <div id="entryResult" class="table-wrap"></div>
+        <h3>端口信息管理</h3>
+        <div id="managementResult" class="table-wrap"></div>
+      </div>
+    </section>
 
     <section class="panel">
       <div class="panel-head"><h2>创建本地任务</h2></div>
@@ -142,11 +173,13 @@
         </details>
         <div class="actions"><button class="btn primary" id="submitBtn" type="submit">创建任务</button></div>
       </form>
-      <div class="notice" id="notice" aria-live="polite"></div>
     </section>
 
     <section class="panel">
-      <div class="panel-head"><h2>任务列表</h2><span class="muted" id="taskCount">0 个任务</span></div>
+      <div class="panel-head">
+        <h2>任务列表 <span class="muted" id="taskCount">0 个任务</span></h2>
+        <button class="btn" id="refreshTasks" type="button">刷新任务</button>
+      </div>
       <div id="tasks" class="empty">暂无任务</div>
     </section>
 

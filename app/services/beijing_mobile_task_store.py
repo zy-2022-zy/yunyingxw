@@ -66,6 +66,32 @@ class BeijingMobileTaskStore:
                 "CREATE INDEX IF NOT EXISTS idx_bj_mobile_tasks_created "
                 "ON beijing_mobile_tasks(created_at DESC)"
             )
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS beijing_mobile_browser_session (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    task_id TEXT NOT NULL REFERENCES beijing_mobile_tasks(task_id),
+                    endpoint TEXT NOT NULL
+                )"""
+            )
+
+    def get_browser_session(self) -> tuple[str, str] | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT task_id, endpoint FROM beijing_mobile_browser_session WHERE id = 1"
+            ).fetchone()
+        return (row["task_id"], row["endpoint"]) if row else None
+
+    def save_browser_session(self, task_id: str, endpoint: str) -> None:
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT INTO beijing_mobile_browser_session (id, task_id, endpoint) VALUES (1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET task_id=excluded.task_id, endpoint=excluded.endpoint",
+                (task_id, endpoint),
+            )
+
+    def clear_browser_session(self, endpoint: str) -> None:
+        with self._connection() as conn:
+            conn.execute("DELETE FROM beijing_mobile_browser_session WHERE id = 1 AND endpoint = ?", (endpoint,))
 
     @staticmethod
     def _to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -104,6 +130,16 @@ class BeijingMobileTaskStore:
                 (limit,),
             ).fetchall()
         return [self._to_dict(row) for row in rows]
+
+    def find_openable(self, *, title: str, system_url: str) -> dict[str, Any] | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM beijing_mobile_tasks WHERE title=? AND system_url=? "
+                "AND status IN ('waiting_vpn', 'ready', 'waiting_manual_login') "
+                "ORDER BY created_at DESC LIMIT 1",
+                (title, system_url),
+            ).fetchone()
+        return self._to_dict(row)
 
     def update(self, task_id: str, *, status: str | None = None,
                result: dict[str, Any] | None = None,

@@ -1,9 +1,9 @@
 """北京移动任务 API。路由只负责协议适配，业务逻辑位于 service 层。"""
 
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Response
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 
 from app.services.beijing_mobile_task_store import task_store
 from app.services.beijing_mobile_service import beijing_mobile_task_service
@@ -16,6 +16,16 @@ class CreateTaskRequest(BaseModel):
     system_url: HttpUrl
     payload: dict[str, Any] = Field(default_factory=dict)
     callback_url: HttpUrl | None = None
+
+
+class PortManagementRequest(BaseModel):
+    main_port: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+@router.post("/login")
+async def open_portal_login():
+    """一键打开北京移动门户，或切回本地已经打开的门户会话。"""
+    return await beijing_mobile_task_service.open_portal_login()
 
 
 @router.post("/tasks")
@@ -62,6 +72,20 @@ async def list_task_pages(task_id: str, response: Response):
 async def capture_task_dom(task_id: str, response: Response, page_id: str | None = None):
     response.headers["Cache-Control"] = "no-store"
     return await beijing_mobile_task_service.capture_dom(task_id, page_id)
+
+
+@router.post("/tasks/{task_id}/port-management")
+async def read_port_management(task_id: str, request: PortManagementRequest, response: Response):
+    """复用已登录的行业短信实名制页面，按主端口号读取端口管理表。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await beijing_mobile_task_service.read_port_management(task_id, request.main_port)
+
+
+@router.post("/tasks/{task_id}/port-status")
+async def read_port_status(task_id: str, request: PortManagementRequest, response: Response):
+    """先读取端口录入校验，再读取端口管理结果。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await beijing_mobile_task_service.read_port_status(task_id, request.main_port)
 
 
 @router.post("/tasks/{task_id}/end-session")
