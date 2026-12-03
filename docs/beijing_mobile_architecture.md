@@ -22,10 +22,10 @@
 | GET | `/api/beijing-mobile/tasks/{task_id}/pages` | 列出专用 Chrome 中可采集的页面 |
 | GET | `/api/beijing-mobile/tasks/{task_id}/dom` | 按 `page_id` 采集指定页面及各 Frame 的可见菜单、控件和表头 |
 | POST | `/api/beijing-mobile/tasks/{task_id}/port-management` | 按主端口号查询端口信息管理并读取全部分页 |
-| POST | `/api/beijing-mobile/tasks/{task_id}/port-status/search/bounded` | 按主端口号或子端口列表查询，支持主端口条数上限并返回待补查号码 |
+| POST | `/api/beijing-mobile/tasks/{task_id}/port-status/search/by-month` | 按主端口号或子端口列表查询，支持录入创建月份、主端口条数上限和待补查号码 |
 | POST | `/api/beijing-mobile/tasks/{task_id}/port-import` | 接收端口 Excel 和可选的两组材料 Excel/ZIP，补齐运营商文件名并提交端口文件 |
 | GET | `/api/beijing-mobile/port-imports` | 最近 10 次实际发起的端口文件提交，仅返回摘要 |
-| POST | `/api/beijing-mobile/tasks/{task_id}/port-import-status` | 按上传记录中的子端口执行录入与管理查询 |
+| POST | `/api/beijing-mobile/tasks/{task_id}/port-import-status/by-month` | 按上传记录中的子端口和所选创建月份执行录入与管理查询 |
 | POST | `/api/beijing-mobile/tasks/{task_id}/end-session` | 关闭该任务的专用 Chrome |
 
 ## 本地采集步骤
@@ -37,7 +37,7 @@
 
 北京移动使用独立的 Chrome 配置目录和进程。重启本地服务时，已打开的 Chrome 窗口继续运行。服务重启后，采集和查询会接回原任务的浏览器会话。点击「结束采集会话」会关闭该窗口。VPN 或运营商系统要求再次认证时，需要在 Chrome 中手动登录。
 
-通过「打开门户 Chrome」登录并进入「行业短信实名制系统」后，在「查询条件」中选择按主端口查询或按子端口批量查询。子端口批量查询只需粘贴子端口号。录入页保留默认创建月份和不限校验状态，按子端口展示导入结果和失败原因。管理页只对本次录入校验通过的子端口逐个查询，使用录入页返回的主端口号与子端口号核对并展示原始字段。结果中优先展示导入失败、待补查和需确认的记录，两页原始记录均可展开查看。
+通过「打开门户 Chrome」登录并进入「行业短信实名制系统」后，在「查询条件」中选择按主端口查询或按子端口批量查询。子端口批量查询只需粘贴子端口号。页面顶部的「创建年月」按北京时间默认本月，年份和月份可分别指定。「上月」支持跨年，例如 2027 年 1 月回到 2026 年 12 月。主端口、子端口和按上传文件查询共用所选年月。自动化只在录入页的年月与所选值不一致时切换，同一批的后续端口和补查复用已准备好的录入表单。录入页不限校验状态，管理页只核对本次录入校验通过的子端口。结果中优先展示导入失败、待补查和需确认的记录，两页原始记录均可展开查看。
 
 录入和管理结果按页面列顺序保留所有表格字段，重名或空表头会分配独立列名。单元格内的完整提示和图标文字也会采集，`row_hints` 保存各行的补充信息。
 

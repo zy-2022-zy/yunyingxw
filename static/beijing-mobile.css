@@ -9,7 +9,7 @@
 
 #page-beijing [hidden] { display: none !important; }
 #page-beijing :is(#portManagement, #portResultsHeading, #pagePicker, #snapshot) { scroll-margin-top: 82px; }
-#page-beijing :is(button, input, textarea, summary, [tabindex="0"]):focus-visible {
+#page-beijing :is(button, input, select, textarea, summary, [tabindex="0"]):focus-visible {
   outline: 2px solid #276cd0;
   outline-offset: 3px;
 }
@@ -32,6 +32,44 @@
 #page-beijing .bj-query .btn.primary { padding-inline: 27px; background: #235db2; border-color: #235db2; }
 #page-beijing .bj-query .btn.primary:hover:not(:disabled) { background: #184b96; }
 .bj-query .actions { margin-top: 14px; }
+.bj-month-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  min-inline-size: 0;
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--bj-border);
+  border-radius: 10px;
+  background: #fff;
+}
+.bj-month-heading strong { display: block; font-size: 14px; color: var(--bj-ink); }
+.bj-month-heading small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.45; color: var(--bj-muted); }
+.bj-month-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bj-month-date, .bj-month-year, .bj-month-actions { display: flex; align-items: center; }
+.bj-month-date {
+  border: 1px solid #cdd9e8;
+  border-radius: 8px;
+  color: var(--bj-ink);
+  background: #fbfcfe;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.bj-month-year { padding-right: 11px; }
+.bj-month-year span { color: var(--bj-muted); }
+.bj-month-date :is(input, select) { height: 34px; border: 0; color: inherit; background: transparent; font: inherit; }
+.bj-month-year input { width: 53px; padding: 0 3px 0 10px; appearance: textfield; }
+.bj-month-year input::-webkit-inner-spin-button, .bj-month-year input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.bj-month-select { position: relative; border-left: 1px solid var(--bj-border); }
+.bj-month-select select { width: 76px; padding: 0 23px 0 10px; appearance: none; cursor: pointer; }
+.bj-month-select::after { content: ""; position: absolute; top: 13px; right: 11px; width: 5px; height: 5px; border: solid var(--bj-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none; }
+#page-beijing .bj-month-date :is(input, select):focus-visible { outline-offset: -2px; border-radius: 6px; }
+.bj-month-actions { gap: 2px; padding: 3px; border: 1px solid var(--bj-border); border-radius: 8px; background: #f3f6fa; }
+.bj-month-actions .btn { min-width: 43px; padding: 5px 8px; border-color: transparent; border-radius: 5px; background: transparent; }
+.bj-month-actions .btn:hover { background: #eaf0f8; }
+.bj-month-actions .btn[aria-pressed="true"] { color: var(--bj-blue); border-color: #b9d0ef; background: #e8f1ff; }
 .bj-upload-history .table-wrap { max-height: 330px; }
 .bj-upload-history table { min-width: 590px; }
 .bj-upload-history th { position: sticky; top: 0; z-index: 1; }

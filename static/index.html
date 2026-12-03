@@ -23,7 +23,7 @@
 .operator-tabs button:focus-visible{outline:2px solid #6da1e9;outline-offset:3px}
 .nav[hidden],.top-actions[hidden]{display:none}
 </style>
-<link rel="stylesheet" href="/beijing-mobile.css?v=upload-history">
+<link rel="stylesheet" href="/beijing-mobile.css?v=entry-date-toolbar">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 </head>
 <body>
@@ -128,6 +128,35 @@
     </section>
 
     <div id="bjQueryView">
+    <fieldset class="bj-month-filter" aria-describedby="bjEntryMonthHint">
+      <legend class="bj-visually-hidden">录入创建年月</legend>
+      <div class="bj-month-heading">
+        <strong>创建年月</strong>
+        <small id="bjEntryMonthHint">按端口信息录入的创建时间查询。</small>
+      </div>
+      <div class="bj-month-controls">
+        <div class="bj-month-date">
+          <div class="bj-month-year">
+            <label for="bjEntryYear" class="bj-visually-hidden">年份</label>
+            <input id="bjEntryYear" type="number" inputmode="numeric" min="1000" max="9999" step="1">
+            <span aria-hidden="true">年</span>
+          </div>
+          <div class="bj-month-select">
+            <label for="bjEntryMonth" class="bj-visually-hidden">月份</label>
+            <select id="bjEntryMonth">
+              <option value="01">1 月</option><option value="02">2 月</option><option value="03">3 月</option>
+              <option value="04">4 月</option><option value="05">5 月</option><option value="06">6 月</option>
+              <option value="07">7 月</option><option value="08">8 月</option><option value="09">9 月</option>
+              <option value="10">10 月</option><option value="11">11 月</option><option value="12">12 月</option>
+            </select>
+          </div>
+        </div>
+        <div class="bj-month-actions">
+          <button class="btn" id="bjEntryCurrentMonth" type="button" aria-pressed="true">本月</button>
+          <button class="btn" id="bjEntryPreviousMonth" type="button" aria-pressed="false">上月</button>
+        </div>
+      </div>
+    </fieldset>
     <section class="panel bj-upload-history" aria-labelledby="bjRecentImportsHeading">
       <div class="panel-head"><h2 id="bjRecentImportsHeading">最近 10 次上传</h2></div>
       <p class="muted" id="bjRecentImportsStatus" role="status">正在读取上传记录…</p>
@@ -501,7 +530,7 @@ $("exportBtn").addEventListener("click",exportCsv);$("recordsExport").addEventLi
 
 $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new Date().toISOString().slice(0,10);
 </script>
-<script type="module" src="/beijing-mobile.js?v=upload-history"></script>
+<script type="module" src="/beijing-mobile.js?v=entry-date-toolbar"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 </body>

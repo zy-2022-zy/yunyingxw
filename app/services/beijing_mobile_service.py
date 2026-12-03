@@ -243,27 +243,29 @@ class BeijingMobileTaskService:
             return {"task_id": task_id, **result}
 
     async def read_port_status(
-        self, task_id: str, main_port: str | None, child_ports: list[str] | None = None, *, max_rows: int | None = None
+        self, task_id: str, main_port: str | None, child_ports: list[str] | None = None, *,
+        max_rows: int | None = None, entry_month: str | None = None,
     ) -> dict[str, Any]:
         log_event("等待北京移动浏览器执行权", specified_children=len(child_ports or []),
-                  has_main=bool(main_port), max_rows=max_rows)
+                  has_main=bool(main_port), max_rows=max_rows, entry_month=int(entry_month.replace("-", "")) if entry_month else None)
         async with self._session_lock:
             log_event("取得北京移动浏览器执行权")
             page = await self._port_query_page(task_id)
             try:
-                result = await query_port_workflow(page, main_port, child_ports=child_ports, max_rows=max_rows)
+                result = await query_port_workflow(page, main_port, child_ports=child_ports, max_rows=max_rows,
+                                                   entry_month=entry_month)
             except PortManagementError as exc:
                 raise HTTPException(502, str(exc)) from exc
             return {"task_id": task_id, **result}
 
-    async def read_port_import_status(self, task_id: str, upload_id: int) -> dict[str, Any]:
+    async def read_port_import_status(self, task_id: str, upload_id: int, *, entry_month: str | None = None) -> dict[str, Any]:
         child_ports = task_store.port_import_children(upload_id)
         if child_ports is None:
             raise HTTPException(404, "未找到这条上传记录，请刷新最近上传列表。")
         if not child_ports:
             raise HTTPException(409, "该上传文件没有可查询的子端口。")
         log_event("读取上传文件的子端口", upload_id=upload_id, child_ports=len(child_ports))
-        return await self.read_port_status(task_id, None, child_ports)
+        return await self.read_port_status(task_id, None, child_ports, entry_month=entry_month)
 
     async def import_ports(
         self, task_id: str, port_file: UploadFile, signature_excel: UploadFile | None,

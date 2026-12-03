@@ -19,6 +19,7 @@ class CreateTaskRequest(BaseModel):
 
 
 PortNumber = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+EntryMonth = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{3}-(?:0[1-9]|1[0-2])$")]
 
 
 class PortManagementRequest(BaseModel):
@@ -29,6 +30,7 @@ class PortStatusRequest(BaseModel):
     main_port: PortNumber | None = None
     child_ports: list[PortNumber] = Field(default_factory=list)
     max_rows: int | None = Field(default=None, ge=1)
+    entry_month: EntryMonth | None = None
 
     @model_validator(mode="after")
     def validate_filters(self):
@@ -108,11 +110,12 @@ async def read_port_management(task_id: str, request: PortManagementRequest, res
 @router.post("/tasks/{task_id}/port-status/by-child")
 @router.post("/tasks/{task_id}/port-status/search")
 @router.post("/tasks/{task_id}/port-status/search/bounded")
+@router.post("/tasks/{task_id}/port-status/search/by-month")
 async def read_port_status(task_id: str, request: PortStatusRequest, response: Response):
     """按主端口号或多个子端口号查询录入，再核对校验通过的子端口。"""
     response.headers["Cache-Control"] = "no-store"
     return await beijing_mobile_task_service.read_port_status(
-        task_id, request.main_port, request.child_ports, max_rows=request.max_rows
+        task_id, request.main_port, request.child_ports, max_rows=request.max_rows, entry_month=request.entry_month
     )
 
 
@@ -122,12 +125,14 @@ async def end_task_session(task_id: str):
 
 
 @router.post("/tasks/{task_id}/port-import-status")
+@router.post("/tasks/{task_id}/port-import-status/by-month")
 async def read_port_import_status(
-    task_id: str, response: Response, upload_id: Annotated[int, Body(embed=True, ge=1, le=2**63 - 1)]
+    task_id: str, response: Response, upload_id: Annotated[int, Body(embed=True, ge=1, le=2**63 - 1)],
+    entry_month: Annotated[EntryMonth | None, Body()] = None,
 ):
     """用上传时保存的子端口号执行原有录入与管理查询。"""
     response.headers["Cache-Control"] = "no-store"
-    return await beijing_mobile_task_service.read_port_import_status(task_id, upload_id)
+    return await beijing_mobile_task_service.read_port_import_status(task_id, upload_id, entry_month=entry_month)
 
 
 @router.post("/tasks/{task_id}/port-import")

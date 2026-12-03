@@ -1,11 +1,12 @@
 """在已登录的北京移动业务页面查询端口录入和管理表。"""
 
 import asyncio
+import re
 from dataclasses import dataclass
 from time import monotonic
 from urllib.parse import unquote_plus, urlsplit
 
-from playwright.async_api import Error as PlaywrightError, Locator, Page, Response, TimeoutError as PlaywrightTimeout
+from playwright.async_api import Error as PlaywrightError, Locator, Page, Response, TimeoutError as PlaywrightTimeout, expect
 
 
 from app.core.operation_log import log_event, log_step, mark_operation_partial
@@ -22,6 +23,12 @@ class PortQueryPage:
     identifying_column: str
 
 
+@dataclass
+class EntryQueryFilters:
+    month: str
+    prepared: bool = False
+
+
 ENTRY_PAGE = PortQueryPage("/portInfoEntry", ".to-boxContent", "导入校验状态")
 MANAGEMENT_PAGE = PortQueryPage("/portInfoAdd", ".to-scrollContent", "上报网关状态")
 ENTRY_FAILED = {"校验未通过", "校验失败", "导入失败"}
@@ -32,6 +39,10 @@ CHILD_QUERY_TIMEOUT = 40
 
 class PortManagementError(RuntimeError):
     """北京移动端口页面无法完成本次查询。"""
+
+
+class EntryMonthError(PortManagementError):
+    """运营商录入页未能应用本次查询的创建月份。"""
 
 
 def is_business_page(page: Page) -> bool:
@@ -155,9 +166,67 @@ async def _clear_entry_status_filter(page: Page, form: Locator) -> None:
             raise PortManagementError("未能清空录入页的校验状态筛选，无法确认已查齐成功和失败记录。") from exc
 
 
+def _visible_text(scope: Page | Locator, pattern: re.Pattern) -> Locator:
+    return scope.get_by_text(pattern).and_(scope.locator(":visible"))
+
+
+async def _choose_calendar_year(calendar: Locator, current_year: int, selected_year: int) -> None:
+    current = _visible_text(calendar, re.compile(rf"^{current_year}\s*年?$"))
+    chosen = _visible_text(calendar, re.compile(rf"^{selected_year}\s*年?$"))
+    year_cells = _visible_text(calendar, re.compile(r"^[1-9][0-9]{3}\s*年?$"))
+    if not await chosen.count() and await year_cells.count() < 2:
+        await current.first.click(timeout=3000)
+    if not await chosen.count():
+        labels = (r"^(?:上一个十年|上十年|前十年|上一组年份|上一年代|Previous decade|Prev decade)$"
+                  if selected_year < current_year else
+                  r"^(?:下一个十年|下十年|后十年|下一组年份|下一年代|Next decade)$")
+        arrow = calendar.get_by_role("button", name=re.compile(labels, re.I))
+        for _ in range(abs(selected_year // 10 - current_year // 10)):
+            if await chosen.count():
+                break
+            await arrow.click(timeout=3000)
+    await chosen.click(timeout=3000)
+
+
+async def _set_entry_month(page: Page, form: Locator, entry_month: str) -> None:
+    year, month = map(int, entry_month.split("-"))
+    expected = re.compile(rf"^\s*{year}[-/年]0?{month}月?\s*$")
+    field = form.locator("li").filter(has=page.get_by_text("创建月份", exact=True)).locator(".to-date-picker input")
+    if not await field.count():
+        field = form.locator(".to-date-picker input:visible")
+    try:
+        current_value = await field.input_value(timeout=3000)
+        if expected.fullmatch(current_value):
+            return
+        if await field.get_attribute("type") == "month":
+            await field.fill(entry_month, timeout=3000)
+        else:
+            year_in_field = re.match(r"\s*([1-9][0-9]{3})", current_value)
+            current_year = int(year_in_field[1]) if year_in_field else await page.evaluate("new Date().getFullYear()")
+            first_month = _visible_text(page, re.compile(r"^0?1\s*月$"))
+            last_month = _visible_text(page, re.compile(r"^12\s*月$"))
+            calendars = page.locator("body *:visible").filter(has=first_month).filter(has=last_month)
+            await field.click(timeout=3000)
+            try:
+                await calendars.last.wait_for(state="visible", timeout=2000)
+            except PlaywrightTimeout:
+                icon = field.locator("xpath=..").locator(".to-inputSuffix:visible")
+                await icon.click(timeout=3000)
+                await calendars.last.wait_for(state="visible", timeout=3000)
+            if year != current_year:
+                year_text = _visible_text(page, re.compile(r"^[1-9][0-9]{3}\s*年?$"))
+                calendar = calendars.filter(has=year_text).last
+                await _choose_calendar_year(calendar, current_year, year)
+            choice = _visible_text(calendars.last, re.compile(rf"^0?{month}\s*月$"))
+            await choice.click(timeout=3000)
+        await expect(field).to_have_value(expected, timeout=3000)
+    except (AssertionError, PlaywrightError) as exc:
+        raise EntryMonthError(f"录入页未能选中创建月份 {entry_month}，请确认页面已加载后重试。") from exc
+
+
 async def _query_port_table(
     page: Page, main_port: str | None, target_page: PortQueryPage, *, child_port: str | None = None,
-    reset_filters: bool = True, max_rows: int | None = None,
+    reset_filters: bool = True, max_rows: int | None = None, entry_filters: EntryQueryFilters | None = None,
 ) -> dict:
     if not main_port and not child_port:
         raise PortManagementError("请至少指定一个端口号。")
@@ -176,10 +245,16 @@ async def _query_port_table(
         await table.wait_for(state="visible", timeout=10000)
         container = page.locator(target_page.section + ":visible").filter(has=table)
         form = container.locator(".to-form.to-form-col-3:visible")
-        if reset_filters or navigated:
+        if navigated or (not entry_filters.prepared if entry_filters else reset_filters):
+            if entry_filters:
+                entry_filters.prepared = False
             await form.get_by_role("button", name="重置", exact=True).click(timeout=5000)
-        if target_page == ENTRY_PAGE and (reset_filters or navigated):
-            await _clear_entry_status_filter(page, form)
+            if target_page == ENTRY_PAGE:
+                await _clear_entry_status_filter(page, form)
+        if entry_filters:
+            with log_step("核对录入创建月份", entry_month=int(entry_filters.month.replace("-", ""))):
+                await _set_entry_month(page, form, entry_filters.month)
+            entry_filters.prepared = True
 
     with log_step("填写并核对端口筛选", has_main=bool(main_port), has_child=bool(child_port)):
         filters = {"主端口号": main_port or "", "子端口号": child_port or ""}
@@ -291,7 +366,7 @@ def _summarize_children(entry_rows: list[dict[str, str]], entry_hints: list[dict
 
 async def _query_items(
     page: Page, target_page: PortQueryPage, lookups: list[tuple[str | None, str | None]], *,
-    max_rows: int | None = None,
+    max_rows: int | None = None, entry_month: str | None = None,
 ) -> tuple[list[dict | None], dict[int, str]]:
     """完整执行首轮，再按原顺序补查技术失败的子端口。"""
     stage = "端口信息录入" if target_page == ENTRY_PAGE else "端口信息管理"
@@ -299,6 +374,8 @@ async def _query_items(
     errors: dict[int, str] = {}
     pending = list(range(len(lookups)))
     columns: list[str] = []
+    # 已准备好的录入表单在本轮及补查中复用，避免重置后把所选月份恢复为本月。
+    entry_filters = EntryQueryFilters(entry_month) if target_page == ENTRY_PAGE and entry_month else None
     for attempt in range(1, CHILD_QUERY_ATTEMPTS + 1):
         if not pending:
             break
@@ -313,11 +390,13 @@ async def _query_items(
                     async with asyncio.timeout(CHILD_QUERY_TIMEOUT if child_port else None):
                         result = await _query_port_table(
                             page, main_port, target_page, child_port=child_port,
-                            reset_filters=reset_filters, max_rows=max_rows,
+                            reset_filters=reset_filters, max_rows=max_rows, entry_filters=entry_filters,
                         )
                     if columns and result["columns"] != columns:
                         raise PortManagementError(f"{stage}表头发生变化，请重新查询。")
                     logged["rows"] = result["total"]
+            except EntryMonthError:
+                raise
             except (PortManagementError, PlaywrightError, TimeoutError) as exc:
                 if isinstance(exc, PortManagementError):
                     message = str(exc)
@@ -340,12 +419,14 @@ async def _query_items(
 
 
 async def query_port_workflow(
-    page: Page, main_port: str | None, *, child_ports: list[str] | None = None, max_rows: int | None = None
+    page: Page, main_port: str | None, *, child_ports: list[str] | None = None,
+    max_rows: int | None = None, entry_month: str | None = None,
 ) -> dict:
     """按录入结果确定范围，只对校验通过的子端口查询管理页。"""
     requested_children = list(dict.fromkeys(child_ports or []))
     entry_results, entry_errors_by_index = await _query_items(
-        page, ENTRY_PAGE, [(main_port, port) for port in requested_children or [None]], max_rows=max_rows
+        page, ENTRY_PAGE, [(main_port, port) for port in requested_children or [None]],
+        max_rows=max_rows, entry_month=entry_month,
     )
     entry_errors = {requested_children[index]: message for index, message in entry_errors_by_index.items()}
     completed_entries = [result for result in entry_results if result is not None]
@@ -408,6 +489,7 @@ async def query_port_workflow(
         "main_port": main_port,
         "child_ports": requested_children,
         "max_rows": max_rows,
+        "entry_month": entry_month,
         "retry_ports": retry_ports,
         "entry": {
             "main_port": main_port, "total": len(entry_rows), "columns": entry_columns,

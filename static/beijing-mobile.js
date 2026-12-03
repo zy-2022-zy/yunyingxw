@@ -3,6 +3,7 @@ const $ = id => root.querySelector("#" + id);
 const reportNavButtons = document.querySelectorAll("#beijing-nav [data-bj-view]");
 const apiBase = "/api/beijing-mobile";
 const defaultMainQueryLimit = 100;
+const chinaMonthFormatter = new Intl.DateTimeFormat("zh-CN", {timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit"});
 const actions = {
   waiting_vpn: [["vpn-check", "检测内网"]],
   ready: [["open-page", "打开登录窗口"]],
@@ -19,6 +20,44 @@ let managementTaskId = null;
 let portalLoginTaskId = null;
 let portViews = [];
 let historyLoad = 0;
+let followCurrentMonth = true;
+
+function chinaMonth(offset = 0) {
+  const parts = chinaMonthFormatter.formatToParts(new Date());
+  const year = Number(parts.find(part => part.type === "year").value);
+  const month = Number(parts.find(part => part.type === "month").value);
+  return new Date(Date.UTC(year, month - 1 + offset, 1)).toISOString().slice(0, 7);
+}
+
+function updateMonthShortcuts() {
+  const value = $("bjEntryYear").value + "-" + $("bjEntryMonth").value;
+  $("bjEntryCurrentMonth").setAttribute("aria-pressed", String(value === chinaMonth()));
+  $("bjEntryPreviousMonth").setAttribute("aria-pressed", String(value === chinaMonth(-1)));
+}
+
+function setEntryMonth(offset = 0) {
+  const [year, month] = chinaMonth(offset).split("-");
+  $("bjEntryYear").value = year;
+  $("bjEntryMonth").value = month;
+  updateMonthShortcuts();
+}
+
+function entryMonthEdited() {
+  followCurrentMonth = false;
+  updateMonthShortcuts();
+}
+
+setEntryMonth();
+$("bjEntryYear").addEventListener("input", entryMonthEdited);
+$("bjEntryMonth").addEventListener("change", entryMonthEdited);
+$("bjEntryCurrentMonth").addEventListener("click", () => {
+  followCurrentMonth = true;
+  setEntryMonth();
+});
+$("bjEntryPreviousMonth").addEventListener("click", () => {
+  followCurrentMonth = false;
+  setEntryMonth(-1);
+});
 
 function show(message, type = "info", id = "notice") {
   $(id).textContent = message;
@@ -99,7 +138,7 @@ function setBusy(value) {
   $("refreshTasks").disabled = value;
   $("submitBtn").disabled = value;
   $("fillPortRetryList").disabled = value;
-  root.querySelectorAll("#portManagement :is(input, textarea, button), #bjImportForm :is(input, button), #bjRecentImports button, #tasks button, #pageOptions button")
+  root.querySelectorAll(".bj-month-filter :is(input, select, button), #portManagement :is(input, textarea, button), #bjImportForm :is(input, button), #bjRecentImports button, #tasks button, #pageOptions button")
     .forEach(control => { control.disabled = value; });
 }
 
@@ -274,7 +313,7 @@ async function refreshRecentImports() {
       button.textContent = "查询";
       button.setAttribute("aria-label", "查询 " + item.filename);
       button.disabled = busy;
-      button.addEventListener("click", () => runPortQuery(button, "/port-import-status", {upload_id: item.upload_id}, item.filename));
+      button.addEventListener("click", () => runPortQuery(button, "/port-import-status/by-month", {upload_id: item.upload_id}, item.filename));
       file.append(name, button);
       row.insertCell().append(file);
       row.insertCell().textContent = new Date(item.uploaded_at).toLocaleString("zh-CN", {hour12: false});
@@ -467,12 +506,21 @@ function submitPortQuery(event) {
     return;
   }
   const submit = form.querySelector("button[type=submit]");
-  return runPortQuery(submit, "/port-status/search/bounded", {main_port: mainPort, child_ports: childPorts, max_rows: maxRows});
+  return runPortQuery(submit, "/port-status/search/by-month", {main_port: mainPort, child_ports: childPorts, max_rows: maxRows});
 }
 
 async function runPortQuery(submit, endpoint, filters, filename = "") {
   if (busy) return;
   const noticeId = filename ? "bjRecentQueryNotice" : "managementNotice";
+  const yearInput = $("bjEntryYear");
+  const monthInput = $("bjEntryMonth");
+  if (followCurrentMonth) setEntryMonth();
+  if (!/^[1-9]\d{3}$/.test(yearInput.value) || !monthInput.value) {
+    show("请填写有效的年份并选择月份。", "error", noticeId);
+    (monthInput.value ? yearInput : monthInput).focus();
+    return;
+  }
+  const entryMonth = yearInput.value + "-" + monthInput.value;
   const otherNotice = $(filename ? "managementNotice" : "bjRecentQueryNotice");
   otherNotice.className = "notice";
   otherNotice.textContent = "";
@@ -480,7 +528,8 @@ async function runPortQuery(submit, endpoint, filters, filename = "") {
   setBusy(true);
   submit.textContent = "查询中…";
   $("portQueryResults").hidden = true;
-  const progress = filename ? "正在查询文件「" + filename + "」中的子端口。" : "正在查询录入和管理信息。";
+  const progress = filename ? "正在按 " + entryMonth + " 查询文件「" + filename + "」中的子端口。"
+    : "正在查询 " + entryMonth + " 创建的录入记录，并核对管理页。";
   show(progress + "遇到单条超时会先查其他号码，最后再补查。", "info", noticeId);
   try {
     const taskId = await activePortalTask();
@@ -492,10 +541,10 @@ async function runPortQuery(submit, endpoint, filters, filename = "") {
     const result = await request("/tasks/" + encodeURIComponent(taskId) + endpoint, {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(filters)
+      body: JSON.stringify({...filters, entry_month: entryMonth})
     });
     const counts = renderPortWorkflow(result);
-    const scope = [filename && "上传文件「" + filename + "」", result.main_port && "主端口号 " + result.main_port,
+    const scope = [filename && "上传文件「" + filename + "」", "创建月份 " + result.entry_month, result.main_port && "主端口号 " + result.main_port,
       result.child_ports.length && "指定子端口 " + result.child_ports.length + " 个"];
     const entryCount = result.entry.limited
       ? "已达到上限，查询录入记录前 " + result.entry.total + " 条（共 " + result.entry.source_total + " 条）"
@@ -672,6 +721,7 @@ $("downloadDom").addEventListener("click", () => {
 
 function refreshTab() {
   showReportView($("bjImportView").hidden ? "query" : "import");
+  if (followCurrentMonth && !busy) setEntryMonth();
   refreshRecentImports();
   if (!busy) loadTasks().catch(error => show(error.message, "error", "toolNotice"));
 }
