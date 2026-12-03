@@ -23,6 +23,9 @@
 | GET | `/api/beijing-mobile/tasks/{task_id}/dom` | 按 `page_id` 采集指定页面及各 Frame 的可见菜单、控件和表头 |
 | POST | `/api/beijing-mobile/tasks/{task_id}/port-management` | 按主端口号查询端口信息管理并读取全部分页 |
 | POST | `/api/beijing-mobile/tasks/{task_id}/port-status/search/bounded` | 按主端口号或子端口列表查询，支持主端口条数上限并返回待补查号码 |
+| POST | `/api/beijing-mobile/tasks/{task_id}/port-import` | 接收端口 Excel 和可选的两组材料 Excel/ZIP，补齐运营商文件名并提交端口文件 |
+| GET | `/api/beijing-mobile/port-imports` | 最近 10 次实际发起的端口文件提交，仅返回摘要 |
+| POST | `/api/beijing-mobile/tasks/{task_id}/port-import-status` | 按上传记录中的子端口执行录入与管理查询 |
 | POST | `/api/beijing-mobile/tasks/{task_id}/end-session` | 关闭该任务的专用 Chrome |
 
 ## 本地采集步骤
@@ -39,6 +42,10 @@
 录入和管理结果按页面列顺序保留所有表格字段，重名或空表头会分配独立列名。单元格内的完整提示和图标文字也会采集，`row_hints` 保存各行的补充信息。
 
 按主端口查询时，可以设置「最多查询条数」，工作台留空默认查询 100 条。服务按录入页面顺序读取前 `max_rows` 条并停止翻页，随后只核对这部分记录中导入通过的子端口。逐个查询子端口时，单条失败会延后，整轮结束后最多补查两次。仍未完成的号码会单独列出，可复制或填入子端口批量查询。
+
+从北京移动左侧菜单切换「端口查询」和「端口报备」。报备只使用状态为「正常生效」的签名核验材料和承诺书。查到其他状态时会在结果中显示原状态。没有符合条件的材料时暂缓提交端口文件。若同时存在唯一可用文件，则回填该文件名，并保留其他状态的提示。
+
+端口文件提交时把业务人员选取的文件名、去重后的子端口号和提交状态保存到本地 SQLite。工作台展示最近 10 次上传，可用当前专用 Chrome 会话直接查询该文件的子端口，先查端口信息录入，再核对校验通过的端口信息管理记录。上传记录不保存 Excel 或附件，重启服务后仍可查询。
 
 ## 初始状态
 

@@ -23,7 +23,7 @@
 .operator-tabs button:focus-visible{outline:2px solid #6da1e9;outline-offset:3px}
 .nav[hidden],.top-actions[hidden]{display:none}
 </style>
-<link rel="stylesheet" href="/beijing-mobile.css?v=port-query-modes">
+<link rel="stylesheet" href="/beijing-mobile.css?v=upload-history">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 </head>
 <body>
@@ -37,7 +37,8 @@
     <button data-page="records"><span class="ico" aria-hidden="true">▤</span>报备明细</button>
   </nav>
   <nav class="nav" id="beijing-nav" aria-label="北京移动功能" hidden>
-    <button data-page="beijing"><span class="ico" aria-hidden="true">⌕</span>端口报备查询</button>
+    <button type="button" class="active" data-bj-view="query" aria-controls="bjQueryView" aria-current="page"><span class="ico" aria-hidden="true">⌕</span>端口查询</button>
+    <button type="button" data-bj-view="import" aria-controls="bjImportView"><span class="ico" aria-hidden="true">↑</span>端口报备</button>
   </nav>
   <nav class="nav" id="hangzhou-nav" aria-label="杭州电信功能" hidden>
     <button type="button" data-hz-view="report"><span class="ico" aria-hidden="true">↑</span>快速上报</button>
@@ -112,8 +113,7 @@
 </div>
 <section class="page" id="page-beijing" role="tabpanel" aria-labelledby="tab-beijing" tabindex="0">
     <header class="bj-page-head">
-      <h1>北京移动端口报备查询</h1>
-      <p>先查录入校验，通过后再查端口信息管理。</p>
+      <h1 id="bjPageHeading" tabindex="-1">北京移动端口查询</h1>
     </header>
 
     <section class="bj-connection" aria-labelledby="bjLoginHeading">
@@ -127,6 +127,13 @@
       <div class="notice" id="notice" aria-live="polite"></div>
     </section>
 
+    <div id="bjQueryView">
+    <section class="panel bj-upload-history" aria-labelledby="bjRecentImportsHeading">
+      <div class="panel-head"><h2 id="bjRecentImportsHeading">最近 10 次上传</h2></div>
+      <p class="muted" id="bjRecentImportsStatus" role="status">正在读取上传记录…</p>
+      <div class="table-wrap" id="bjRecentImports" role="region" aria-labelledby="bjRecentImportsHeading" tabindex="0" hidden></div>
+      <div class="notice" id="bjRecentQueryNotice" role="status"></div>
+    </section>
     <section class="panel bj-query" id="portManagement" aria-labelledby="managementHeading">
       <div class="panel-head"><h2 id="managementHeading">查询条件</h2></div>
       <fieldset class="bj-modes" id="portQueryModes">
@@ -188,6 +195,47 @@
         <summary>端口信息管理原始记录 <span id="managementResultCount" class="bj-result-count"></span></summary>
         <div class="table-wrap" id="managementResult" role="region" aria-label="端口信息管理原始记录" tabindex="0"></div>
       </details>
+    </section>
+    </div>
+
+    <section class="panel bj-import" id="bjImportView" hidden aria-labelledby="bjImportHeading">
+      <div class="panel-head"><h2 id="bjImportHeading">上传端口报备文件</h2></div>
+      <form id="bjImportForm">
+        <div class="field">
+          <label for="bjPortFile">端口导入 Excel</label>
+          <input id="bjPortFile" name="port_file" type="file" accept=".xlsx" required>
+          <small>系统会按企业签名查签名材料，并为意愿类型为 1 的记录查承诺书。</small>
+        </div>
+        <fieldset class="bj-import-files">
+          <legend>补传签名核验材料（可选）</legend>
+          <div class="form-grid">
+            <div class="field"><label for="bjSignatureExcel">签名材料 Excel</label><input id="bjSignatureExcel" name="signature_excel" type="file" accept=".xlsx"></div>
+            <div class="field"><label for="bjSignatureZip">签名材料 ZIP</label><input id="bjSignatureZip" name="signature_zip" type="file" accept=".zip"></div>
+          </div>
+        </fieldset>
+        <fieldset class="bj-import-files">
+          <legend>补传承诺书（可选）</legend>
+          <div class="form-grid">
+            <div class="field"><label for="bjConsentExcel">承诺书 Excel</label><input id="bjConsentExcel" name="consent_excel" type="file" accept=".xlsx"></div>
+            <div class="field"><label for="bjConsentZip">承诺书 ZIP</label><input id="bjConsentZip" name="consent_zip" type="file" accept=".zip"></div>
+          </div>
+        </fieldset>
+        <p class="bj-import-hint">补传材料时请成对选择 Excel 和 ZIP。系统只使用状态为「正常生效」的材料回填文件名。</p>
+        <div class="actions"><button id="bjImportSubmit" class="btn primary" type="submit">开始上传</button></div>
+      </form>
+      <div class="notice" id="bjImportNotice" role="status"></div>
+      <section id="bjImportResults" hidden aria-labelledby="bjImportResultHeading">
+        <h3 id="bjImportResultHeading" tabindex="-1">上传结果</h3>
+        <ul id="bjMaterialResults"></ul>
+        <section id="bjImportIssueSection" class="bj-material-notes" hidden aria-labelledby="bjImportIssueHeading">
+          <h4 id="bjImportIssueHeading">需处理的记录</h4>
+          <div class="table-wrap" id="bjImportIssues" role="region" aria-labelledby="bjImportIssueHeading" tabindex="0"></div>
+        </section>
+        <section id="bjImportWarningSection" class="bj-material-notes" hidden aria-labelledby="bjImportWarningHeading">
+          <h4 id="bjImportWarningHeading">材料状态提示</h4>
+          <div class="table-wrap" id="bjImportWarnings" role="region" aria-labelledby="bjImportWarningHeading" tabindex="0"></div>
+        </section>
+      </section>
     </section>
 
     <details id="beijingTools" class="bj-tools">
@@ -370,7 +418,7 @@
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels = {home:"工作台", upload:"一键上传", query:"结果查询", records:"报备明细", beijing:"北京移动端口报备查询", hangzhou:"杭州电信报备"};
+const labels = {home:"工作台", upload:"一键上传", query:"结果查询", records:"报备明细", beijing:"北京移动端口报备", hangzhou:"杭州电信报备"};
 const operatorTabs = [...document.querySelectorAll(".operator-tabs [role='tab']")];
 let operatorAPage = "home";
 
@@ -453,7 +501,7 @@ $("exportBtn").addEventListener("click",exportCsv);$("recordsExport").addEventLi
 
 $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new Date().toISOString().slice(0,10);
 </script>
-<script type="module" src="/beijing-mobile.js?v=port-query-modes"></script>
+<script type="module" src="/beijing-mobile.js?v=upload-history"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 </body>

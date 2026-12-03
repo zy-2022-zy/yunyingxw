@@ -1,5 +1,6 @@
 const root = document.getElementById("page-beijing");
 const $ = id => root.querySelector("#" + id);
+const reportNavButtons = document.querySelectorAll("#beijing-nav [data-bj-view]");
 const apiBase = "/api/beijing-mobile";
 const defaultMainQueryLimit = 100;
 const actions = {
@@ -17,6 +18,7 @@ let snapshotFilename = "";
 let managementTaskId = null;
 let portalLoginTaskId = null;
 let portViews = [];
+let historyLoad = 0;
 
 function show(message, type = "info", id = "notice") {
   $(id).textContent = message;
@@ -97,8 +99,39 @@ function setBusy(value) {
   $("refreshTasks").disabled = value;
   $("submitBtn").disabled = value;
   $("fillPortRetryList").disabled = value;
-  root.querySelectorAll("#portManagement :is(input, textarea, button), #tasks button, #pageOptions button")
+  root.querySelectorAll("#portManagement :is(input, textarea, button), #bjImportForm :is(input, button), #bjRecentImports button, #tasks button, #pageOptions button")
     .forEach(control => { control.disabled = value; });
+}
+
+function showReportView(view, focus = false) {
+  $("bjImportView").hidden = view !== "import";
+  $("bjQueryView").hidden = view !== "query";
+  for (const button of reportNavButtons) {
+    const active = button.dataset.bjView === view;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  const heading = $("bjPageHeading");
+  heading.textContent = view === "import" ? "北京移动端口报备" : "北京移动端口查询";
+  document.getElementById("crumb").textContent = heading.textContent;
+  if (focus) {
+    window.scrollTo(0, 0);
+    heading.focus({preventScroll: true});
+  }
+}
+
+for (const button of reportNavButtons) {
+  button.addEventListener("click", () => {
+    showReportView(button.dataset.bjView, true);
+    if (button.dataset.bjView === "query") refreshRecentImports();
+  });
+}
+
+async function activePortalTask() {
+  if (managementTaskId || portalLoginTaskId) return managementTaskId || portalLoginTaskId;
+  const {items} = await request("/tasks");
+  return items.find(task => task.status === "waiting_manual_login" && task.title === "北京移动门户登录")?.task_id;
 }
 
 function readChildPorts() {
@@ -120,6 +153,7 @@ function choosePage(task, pages) {
 }
 
 function openManagement(taskId) {
+  showReportView("query");
   if (managementTaskId !== taskId) {
     managementTaskId = taskId;
     $("managementNotice").textContent = "";
@@ -209,6 +243,51 @@ function tableWithHeaders(columns) {
     header.append(cell);
   }
   return table;
+}
+
+async function refreshRecentImports() {
+  const load = ++historyLoad;
+  const feedback = $("bjRecentImportsStatus");
+  const container = $("bjRecentImports");
+  try {
+    const {items} = await request("/port-imports");
+    if (load !== historyLoad) return;
+    container.hidden = !items.length;
+    feedback.hidden = items.length > 0;
+    if (!items.length) {
+      feedback.textContent = "暂无上传记录。";
+      return;
+    }
+
+    const table = tableWithHeaders(["文件名", "上传时间", "子端口", "提交状态"]);
+    const body = table.createTBody();
+    const labels = {submitted: ["已提交", "good"], unconfirmed: ["待确认", "retry"], failed: ["提交失败", "failed"]};
+    for (const item of items) {
+      const row = body.insertRow();
+      const file = document.createElement("div");
+      file.className = "bj-history-file";
+      const name = document.createElement("span");
+      name.textContent = item.filename;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn";
+      button.textContent = "查询";
+      button.setAttribute("aria-label", "查询 " + item.filename);
+      button.disabled = busy;
+      button.addEventListener("click", () => runPortQuery(button, "/port-import-status", {upload_id: item.upload_id}, item.filename));
+      file.append(name, button);
+      row.insertCell().append(file);
+      row.insertCell().textContent = new Date(item.uploaded_at).toLocaleString("zh-CN", {hour12: false});
+      row.insertCell().textContent = item.child_port_count + " 个";
+      appendBadge(row, labels[item.status]);
+    }
+    container.replaceChildren(table);
+  } catch (error) {
+    if (load !== historyLoad) return;
+    feedback.hidden = false;
+    feedback.textContent = error.status === 404 || error.status === 405
+      ? "请重启本地服务，加载上传记录。" : "上传记录读取失败。";
+  }
 }
 
 function renderPortTable(container, columns, rows, emptyMessage, rowHints = []) {
@@ -371,7 +450,7 @@ $("fillPortRetryList").addEventListener("click", () => {
   $("managementChildPorts").focus({preventScroll: true});
 });
 
-async function submitPortQuery(event) {
+function submitPortQuery(event) {
   event.preventDefault();
   if (busy) return;
   const form = event.currentTarget;
@@ -387,57 +466,141 @@ async function submitPortQuery(event) {
     show("最多查询条数请输入正整数。", "error", "managementNotice");
     return;
   }
-  setBusy(true);
   const submit = form.querySelector("button[type=submit]");
+  return runPortQuery(submit, "/port-status/search/bounded", {main_port: mainPort, child_ports: childPorts, max_rows: maxRows});
+}
+
+async function runPortQuery(submit, endpoint, filters, filename = "") {
+  if (busy) return;
+  const noticeId = filename ? "bjRecentQueryNotice" : "managementNotice";
+  const otherNotice = $(filename ? "managementNotice" : "bjRecentQueryNotice");
+  otherNotice.className = "notice";
+  otherNotice.textContent = "";
+  const originalLabel = submit.textContent;
+  setBusy(true);
   submit.textContent = "查询中…";
   $("portQueryResults").hidden = true;
-  show("正在查询录入和管理信息。遇到单条超时会先查其他号码，最后再补查。", "info", "managementNotice");
+  const progress = filename ? "正在查询文件「" + filename + "」中的子端口。" : "正在查询录入和管理信息。";
+  show(progress + "遇到单条超时会先查其他号码，最后再补查。", "info", noticeId);
   try {
-    let taskId = managementTaskId || portalLoginTaskId;
+    const taskId = await activePortalTask();
     if (!taskId) {
-      const {items} = await request("/tasks");
-      taskId = items.find(task => task.status === "waiting_manual_login" && task.title === "北京移动门户登录")?.task_id;
-    }
-    if (!taskId) {
-      show("请先打开门户 Chrome，登录并进入行业短信实名制系统，再开始查询。", "warning", "managementNotice");
+      show("请先打开门户 Chrome，登录并进入行业短信实名制系统，再开始查询。", "warning", noticeId);
       $("portalLogin").scrollIntoView({block: "nearest"});
       return;
     }
-    const result = await request("/tasks/" + encodeURIComponent(taskId) + "/port-status/search/bounded", {
+    const result = await request("/tasks/" + encodeURIComponent(taskId) + endpoint, {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({main_port: mainPort, child_ports: childPorts, max_rows: maxRows})
+      body: JSON.stringify(filters)
     });
     const counts = renderPortWorkflow(result);
-    const scope = [result.main_port && "主端口号 " + result.main_port,
-      result.child_ports.length && "指定子端口 " + result.child_ports.length + " 个"].filter(Boolean).join(" · ");
+    const scope = [filename && "上传文件「" + filename + "」", result.main_port && "主端口号 " + result.main_port,
+      result.child_ports.length && "指定子端口 " + result.child_ports.length + " 个"];
     const entryCount = result.entry.limited
       ? "已达到上限，查询录入记录前 " + result.entry.total + " 条（共 " + result.entry.source_total + " 条）"
       : "录入 " + result.entry.total + " 条";
     const managementCount = "管理页查到 " + counts.found + " 个子端口";
-    $("portResultScope").textContent = [scope, entryCount, managementCount].join(" · ");
+    $("portResultScope").textContent = [...scope, entryCount, managementCount].filter(Boolean).join(" · ");
     const status = counts.retry ? "查询结束，部分子端口待补查。"
       : counts.failed || counts.review ? "查询结束，请查看结果中标出的子端口。"
       : counts.all ? "查询完成。" : "查询完成，未查到记录。";
     const warning = counts.failed || counts.retry || counts.review;
-    show(withLogNumber(status, result.logId), warning ? "warning" : "info", "managementNotice");
-    if (root.classList.contains("active")) {
+    show(withLogNumber(status, result.logId), warning ? "warning" : "info", noticeId);
+    if (root.classList.contains("active") && !$("bjQueryView").hidden) {
       $("portResultsHeading").focus({preventScroll: true});
       $("portResultsHeading").scrollIntoView({block: "start"});
     }
   } catch (error) {
     const message = error.status === 405
-      ? "请重启本地服务，加载支持条数上限和补查的新版查询。"
+      ? "请重启本地服务，加载新版查询。"
       : error.message;
-    show(message, "error", "managementNotice");
+    show(message, "error", noticeId);
   } finally {
     setBusy(false);
-    submit.textContent = "开始查询";
+    submit.textContent = originalLabel;
   }
 }
 
 $("portManagementForm").addEventListener("submit", submitPortQuery);
 $("portChildForm").addEventListener("submit", submitPortQuery);
+
+function renderImportResults(result) {
+  const labels = {submitted: "已提交", failed: "失败", unconfirmed: "需核对", skipped: "查找已有材料"};
+  const inputs = {"签名核验材料": ["bjSignatureExcel", "bjSignatureZip"], "承诺书": ["bjConsentExcel", "bjConsentZip"]};
+  const items = result.materials.map(material => {
+    if (material.status === "submitted") {
+      for (const id of inputs[material.material] || []) $(id).value = "";
+    }
+    const item = document.createElement("li");
+    const title = document.createElement("strong");
+    title.textContent = material.material + " · " + labels[material.status];
+    item.append(title, "  " + material.message);
+    return item;
+  });
+  $("bjMaterialResults").replaceChildren(...items);
+  for (const [section, table, notes] of [
+    ["bjImportIssueSection", "bjImportIssues", result.issues],
+    ["bjImportWarningSection", "bjImportWarnings", result.warnings || []]
+  ]) {
+    const rows = notes.map(note => ({
+      "Excel 行号": note.row, "真实发送端口号": note.port, "企业签名": note.signature,
+      "单位名称": note.company, "原因 / 说明": note.reasons.join("\n")
+    }));
+    const columns = ["Excel 行号", "真实发送端口号", "企业签名", "单位名称", "原因 / 说明"];
+    renderPortTable($(table), columns, rows, "");
+    $(section).hidden = rows.length === 0;
+  }
+  $("bjImportResults").hidden = false;
+}
+
+$("bjImportForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (busy) return;
+  const files = new FormData(event.currentTarget);
+  const feedback = "bjImportNotice";
+  for (const [key, file] of [...files]) {
+    if (file.size > 50 * 1024 * 1024) {
+      show("单个导入文件不能超过 50 MB。", "error", feedback);
+      return;
+    }
+    if (!file.name) files.delete(key);
+  }
+  for (const [kind, label] of [["signature", "签名核验材料"], ["consent", "承诺书"]]) {
+    if (files.has(kind + "_excel") !== files.has(kind + "_zip")) {
+      show("补传「" + label + "」时，请同时选择 Excel 和 ZIP。", "error", feedback);
+      return;
+    }
+  }
+  setBusy(true);
+  $("bjImportSubmit").textContent = "处理中…";
+  $("bjImportResults").hidden = true;
+  show("正在处理材料、核对文件名。材料齐全后会提交端口 Excel，请保持页面打开。", "info", feedback);
+  try {
+    const taskId = await activePortalTask();
+    if (!taskId) {
+      show("请先打开门户 Chrome，登录并进入行业短信实名制系统。", "warning", feedback);
+      return;
+    }
+    const result = await request("/tasks/" + encodeURIComponent(taskId) + "/port-import", {method: "POST", body: files});
+    renderImportResults(result);
+    const next = result.upload_id ? "可在「端口查询」的最近上传记录中核对这个文件。" : "";
+    if (result.upload_id) refreshRecentImports();
+    const warnings = result.warnings?.length || 0;
+    const detail = [result.message, next, "端口记录 " + result.row_count + " 条",
+      result.issues.length && "需处理 " + result.issues.length + " 条",
+      warnings && "另有 " + warnings + " 条材料状态提示", result.filename].filter(Boolean).join("\n");
+    show(withLogNumber(detail, result.logId), result.status === "submitted" ? "success" : "warning", feedback);
+    if (root.classList.contains("active") && !$("bjImportView").hidden) $("bjImportResultHeading").focus();
+  } catch (error) {
+    const message = error.status === 405 || error.status === 404
+      ? "上传入口不可用，请确认已重启本地服务并打开当前登录会话。" : error.message;
+    show(message, "error", feedback);
+  } finally {
+    setBusy(false);
+    $("bjImportSubmit").textContent = "开始上传";
+  }
+});
 
 $("refreshTasks").addEventListener("click", () => loadTasks().catch(error => show(error.message, "error", "toolNotice")));
 $("portalLogin").addEventListener("click", async () => {
@@ -508,6 +671,8 @@ $("downloadDom").addEventListener("click", () => {
 });
 
 function refreshTab() {
+  showReportView($("bjImportView").hidden ? "query" : "import");
+  refreshRecentImports();
   if (!busy) loadTasks().catch(error => show(error.message, "error", "toolNotice"));
 }
 

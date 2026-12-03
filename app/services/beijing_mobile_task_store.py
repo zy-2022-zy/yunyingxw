@@ -73,6 +73,45 @@ class BeijingMobileTaskStore:
                     endpoint TEXT NOT NULL
                 )"""
             )
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS beijing_mobile_port_imports (
+                    upload_id INTEGER PRIMARY KEY,
+                    filename TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN ('unconfirmed', 'submitted', 'failed')),
+                    child_ports_json TEXT NOT NULL,
+                    child_port_count INTEGER NOT NULL,
+                    uploaded_at TEXT NOT NULL
+                )"""
+            )
+
+    def record_port_import(self, filename: str, child_ports: list[str]) -> int:
+        with self._connection() as conn:
+            cursor = conn.execute(
+                """INSERT INTO beijing_mobile_port_imports
+                (filename,status,child_ports_json,child_port_count,uploaded_at)
+                VALUES (?,'unconfirmed',?,?,?)""",
+                (filename, json.dumps(child_ports, ensure_ascii=False), len(child_ports), _now()),
+            )
+            return cursor.lastrowid
+
+    def update_port_import(self, upload_id: int, status: str) -> None:
+        with self._connection() as conn:
+            conn.execute("UPDATE beijing_mobile_port_imports SET status=? WHERE upload_id=?", (status, upload_id))
+
+    def recent_port_imports(self) -> list[dict[str, Any]]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT upload_id, filename, status, child_port_count, uploaded_at
+                FROM beijing_mobile_port_imports ORDER BY upload_id DESC LIMIT 10"""
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def port_import_children(self, upload_id: int) -> list[str] | None:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT child_ports_json FROM beijing_mobile_port_imports WHERE upload_id=?", (upload_id,)
+            ).fetchone()
+        return json.loads(row["child_ports_json"]) if row is not None else None
 
     def get_browser_session(self) -> tuple[str, str] | None:
         with self._connection() as conn:

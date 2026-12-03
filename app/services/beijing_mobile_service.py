@@ -1,12 +1,14 @@
 """北京移动本地任务、人工登录会话和 DOM 采集。"""
 
 import asyncio
+import tempfile
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from playwright.async_api import Browser, BrowserContext, Error as PlaywrightError, Page
 
 from app.core.page_dom import inspect_page_dom, safe_page_url
@@ -14,12 +16,17 @@ from app.core.operation_log import bind_log_task, log_event, log_step, trace_asy
 from app.core.vpn import ensure_customer_site_reachable
 from app.operators.beijing_mobile.automation import PORTAL_LOGIN_URL, open_system_page
 from app.operators.beijing_mobile.browser_session import close_browser, launch_browser, reconnect_browser
+from app.operators.beijing_mobile.import_portal import CONSENT_PAGE, SIGNATURE_PAGE
+from app.operators.beijing_mobile.import_workbook import ImportWorkbookError, validate_material_files
 from app.operators.beijing_mobile.port_management import (
     PortManagementError,
     is_business_page,
     is_management_page,
     query_port_management,
     query_port_workflow,
+)
+from app.services.beijing_mobile_import import (
+    WORKBOOK_ERRORS, read_port_workbook, run_port_import, stage_import_file, stage_material_files,
 )
 from app.services.beijing_mobile_task_store import task_store
 
@@ -211,14 +218,14 @@ class BeijingMobileTaskService:
             return {"task_id": task_id, "captured_at": datetime.now(timezone.utc).isoformat(), **snapshot}
 
     @trace_async_step("定位已登录的实名制业务页")
-    async def _port_query_page(self, task_id: str) -> Page:
+    async def _port_query_page(self, task_id: str, *, operation: str = "查询") -> Page:
         business_pages = [page for page in await self._task_pages(task_id) if is_business_page(page)]
         if not business_pages:
-            raise HTTPException(409, "请在专用 Chrome 中打开行业短信实名制系统后再查询。")
+            raise HTTPException(409, f"请在专用 Chrome 中打开行业短信实名制系统后再{operation}。")
         management_pages = [page for page in business_pages if is_management_page(page)]
         candidates = management_pages or business_pages
         if len(candidates) != 1:
-            raise HTTPException(409, "专用 Chrome 中有多个同类业务标签页，请保留一个再查询。")
+            raise HTTPException(409, f"专用 Chrome 中有多个同类业务标签页，请保留一个再{operation}。")
         return candidates[0]
 
     async def read_port_management(self, task_id: str, main_port: str) -> dict[str, Any]:
@@ -248,6 +255,53 @@ class BeijingMobileTaskService:
             except PortManagementError as exc:
                 raise HTTPException(502, str(exc)) from exc
             return {"task_id": task_id, **result}
+
+    async def read_port_import_status(self, task_id: str, upload_id: int) -> dict[str, Any]:
+        child_ports = task_store.port_import_children(upload_id)
+        if child_ports is None:
+            raise HTTPException(404, "未找到这条上传记录，请刷新最近上传列表。")
+        if not child_ports:
+            raise HTTPException(409, "该上传文件没有可查询的子端口。")
+        log_event("读取上传文件的子端口", upload_id=upload_id, child_ports=len(child_ports))
+        return await self.read_port_status(task_id, None, child_ports)
+
+    async def import_ports(
+        self, task_id: str, port_file: UploadFile, signature_excel: UploadFile | None,
+        signature_zip: UploadFile | None, consent_excel: UploadFile | None, consent_zip: UploadFile | None,
+    ) -> dict[str, Any]:
+        self.get_task(task_id)
+        with tempfile.TemporaryDirectory(prefix="beijing_mobile_import_") as workdir:
+            folder = Path(workdir)
+            port_path = await stage_import_file(port_file, folder / "端口导入文件.xlsx")
+            signature = await stage_material_files(folder, SIGNATURE_PAGE, signature_excel, signature_zip)
+            consent = await stage_material_files(folder, CONSENT_PAGE, consent_excel, consent_zip)
+            book = None
+            try:
+                try:
+                    with log_step("检查端口导入工作簿") as step:
+                        book = await asyncio.to_thread(read_port_workbook, port_path)
+                        rows = await asyncio.to_thread(book.rows)
+                        step["rows"] = len(rows)
+                    for files, kind, stage in ((signature, SIGNATURE_PAGE, "核对签名材料 Excel 和 ZIP"),
+                                               (consent, CONSENT_PAGE, "核对承诺书 Excel 和 ZIP")):
+                        if files:
+                            with log_step(stage) as step:
+                                step["rows"] = await asyncio.to_thread(validate_material_files, *files, kind.column)
+                except ImportWorkbookError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                except WORKBOOK_ERRORS as exc:
+                    raise HTTPException(422, "上传的 Excel 或 ZIP 无法读取，请检查文件格式或损坏情况。") from exc
+                log_event("等待北京移动浏览器执行权", rows=len(rows))
+                async with self._session_lock:
+                    log_event("取得北京移动浏览器执行权")
+                    page = await self._port_query_page(task_id, operation="导入")
+                    original_name = PureWindowsPath(port_file.filename or "端口导入文件.xlsx").name
+                    result = await run_port_import(page, book, rows, signature, consent, folder,
+                                                   original_filename=original_name, store=task_store)
+                return {"task_id": task_id, **result}
+            finally:
+                if book is not None:
+                    book.workbook.close()
 
     async def end_session(self, task_id: str) -> dict[str, Any]:
         async with self._session_lock:

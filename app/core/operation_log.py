@@ -35,7 +35,10 @@ _BEIJING_OPERATIONS = {
     "port-status": "录入与管理查询",
     "port-status/by-child": "录入与管理查询",
     "port-status/search": "录入与管理查询",
+    "port-status/search/bounded": "录入与管理查询",
     "port-management": "端口管理查询",
+    "port-import": "材料补齐与端口批量导入",
+    "port-import-status": "按上传文件查询端口",
     "vpn-check": "内网连通性检测",
     "open-page": "打开登录窗口",
 }

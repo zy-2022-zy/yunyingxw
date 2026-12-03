@@ -32,6 +32,14 @@
 #page-beijing .bj-query .btn.primary { padding-inline: 27px; background: #235db2; border-color: #235db2; }
 #page-beijing .bj-query .btn.primary:hover:not(:disabled) { background: #184b96; }
 .bj-query .actions { margin-top: 14px; }
+.bj-upload-history .table-wrap { max-height: 330px; }
+.bj-upload-history table { min-width: 590px; }
+.bj-upload-history th { position: sticky; top: 0; z-index: 1; }
+.bj-upload-history td { vertical-align: middle; }
+.bj-upload-history td:nth-child(2) { white-space: nowrap; }
+.bj-history-file { display: flex; align-items: center; gap: 12px; min-width: 210px; overflow-wrap: anywhere; }
+.bj-history-file span { min-width: 0; }
+.bj-upload-history td button { padding: 6px 12px; white-space: nowrap; color: var(--bj-blue); }
 .bj-modes {
   display: flex;
   flex-wrap: wrap;
@@ -82,6 +90,15 @@
 #page-beijing .bj-query .field input { border-color: #cdd9e8; }
 #page-beijing .bj-query .field label { font-size: 13px; color: var(--bj-ink); }
 .bj-query .field :is(small, label span) { color: var(--bj-muted); font-size: 12px; font-weight: 400; }
+.bj-import-files { border: 1px solid var(--bj-border); border-radius: 8px; min-inline-size: 0; margin: 16px 0 0; padding: 12px; }
+.bj-import-files legend { font-size: 13px; font-weight: 650; color: var(--bj-ink); padding: 0 6px; }
+.bj-import :is(small, .bj-import-hint) { color: var(--bj-muted); font-size: 12px; line-height: 1.55; }
+.bj-import h3 { font-size: 15px; margin: 18px 0 10px; }
+.bj-import li { font-size: 13px; color: var(--bj-ink); margin-block: 6px; }
+.bj-material-notes h4 { margin: 16px 0 8px; font-size: 14px; }
+.bj-material-notes td:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
+#bjImportIssueSection :is(h4, td:last-child) { color: var(--bj-red); }
+#bjImportWarningSection :is(h4, td:last-child) { color: var(--bj-amber); }
 #page-beijing .notice.warning { background: #fff8ea; border: 1px solid #f0d8ae; color: var(--bj-amber); }
 
 .bj-results .panel-head { margin-bottom: 8px; }
@@ -166,4 +183,8 @@
 @media (max-width: 650px) {
   .bj-connection-body, .bj-task { flex-direction: column; align-items: flex-start; }
   .bj-query-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 640px) {
+  #beijing-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Body, File, Query, Response, UploadFile
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints, model_validator
 
 from app.services.beijing_mobile_task_store import task_store
@@ -62,6 +62,12 @@ async def list_tasks(limit: int = Query(default=50, ge=1, le=200)):
     return {"items": items, "count": len(items)}
 
 
+@router.get("/port-imports")
+async def list_recent_port_imports(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": task_store.recent_port_imports()}
+
+
 @router.get("/tasks/{task_id}")
 async def get_task(task_id: str):
     return beijing_mobile_task_service.get_task(task_id)
@@ -113,3 +119,27 @@ async def read_port_status(task_id: str, request: PortStatusRequest, response: R
 @router.post("/tasks/{task_id}/end-session")
 async def end_task_session(task_id: str):
     return await beijing_mobile_task_service.end_session(task_id)
+
+
+@router.post("/tasks/{task_id}/port-import-status")
+async def read_port_import_status(
+    task_id: str, response: Response, upload_id: Annotated[int, Body(embed=True, ge=1, le=2**63 - 1)]
+):
+    """用上传时保存的子端口号执行原有录入与管理查询。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await beijing_mobile_task_service.read_port_import_status(task_id, upload_id)
+
+
+@router.post("/tasks/{task_id}/port-import")
+async def import_ports(
+    task_id: str, response: Response, port_file: Annotated[UploadFile, File()],
+    signature_excel: Annotated[UploadFile | None, File()] = None,
+    signature_zip: Annotated[UploadFile | None, File()] = None,
+    consent_excel: Annotated[UploadFile | None, File()] = None,
+    consent_zip: Annotated[UploadFile | None, File()] = None,
+):
+    """导入选传材料，回填运营商文件名后提交局数据端口文件。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await beijing_mobile_task_service.import_ports(
+        task_id, port_file, signature_excel, signature_zip, consent_excel, consent_zip,
+    )
