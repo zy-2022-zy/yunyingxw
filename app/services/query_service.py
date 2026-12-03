@@ -5,6 +5,7 @@
 
 from app.operators.operator_a.automation import *  # noqa: F401,F403
 from app.core.vpn import ensure_customer_site_reachable
+from app.core.operation_log import log_event, log_step, mark_operation_partial, trace_async_step
 from app.operators.operator_a.automation import (
     _excel_value_to_text,
     _parse_batch_result_excel,
@@ -13,6 +14,7 @@ from app.operators.operator_a.automation import (
 )
 
 
+@trace_async_step("查询产品订购申请")
 async def query_product_order_applications_by_date(
     start_date: str = Query(..., description="申请开始日期，格式 YYYY-MM-DD。"),
     end_date: str = Query(..., description="申请结束日期，格式 YYYY-MM-DD。"),
@@ -348,6 +350,7 @@ async def query_product_order_applications_by_date(
         )
     }
 
+@trace_async_step("查询订购关系")
 async def query_order_relations_by_date(
     start_date: str = Query(..., description="订购开始日期，格式 YYYY-MM-DD。"),
     end_date: str = Query(..., description="订购结束日期，格式 YYYY-MM-DD。"),
@@ -528,14 +531,18 @@ async def _pipeline_report_status_impl(start_date: str, end_date: str):
 
     # 第一步：批量处理结果查询 + 逐父项下载解析 Excel（成功/失败子项）。
     try:
-        step1 = await query_page_table_failures_by_date(start_date=start_date, end_date=end_date)
+        with log_step("核验一：下载并解析批量结果") as logged:
+            step1 = await query_page_table_failures_by_date(start_date=start_date, end_date=end_date)
+            logged["files"] = len(step1.get("results") or [])
     except HTTPException as exc:
         raise HTTPException(status_code=exc.status_code, detail=f"第一步（批量处理结果下载解析）失败：{exc.detail}") from exc
     files = step1.get("results") or []
 
     # 第二步：订购关系管理按订购时间核验报备标志。
     try:
-        step2 = await query_order_relations_by_date(start_date=start_date, end_date=end_date)
+        with log_step("核验二：读取订购关系") as logged:
+            step2 = await query_order_relations_by_date(start_date=start_date, end_date=end_date)
+            logged["rows"] = step2.get("row_count", 0)
     except HTTPException as exc:
         raise HTTPException(status_code=exc.status_code, detail=f"第二步（订购关系管理核验）失败：{exc.detail}") from exc
     relation_by_port = {}
@@ -558,15 +565,18 @@ async def _pipeline_report_status_impl(start_date: str, end_date: str):
 
     if unresolved_ports:
         try:
-            step3 = await query_product_order_applications_by_date(
-                start_date=start_date,
-                end_date=end_date,
-                target_ports=unresolved_ports,
-            )
+            with log_step("核验三：补查产品订购申请", targets=len(unresolved_ports)) as logged:
+                step3 = await query_product_order_applications_by_date(
+                    start_date=start_date,
+                    end_date=end_date,
+                    target_ports=unresolved_ports,
+                )
+                logged["rows"] = step3.get("row_count", 0)
         except HTTPException as exc:
             raise HTTPException(status_code=exc.status_code, detail=f"第三步（产品订购申请补查）失败：{exc.detail}") from exc
     else:
         # 第二步已全部匹配成功时，完全跳过第三步，不进入产品订购申请页面。
+        log_event("核验三：补查产品订购申请", outcome="skipped", reason="all_relations_verified")
         step3 = {
             "application_results": [],
             "row_count": 0,
@@ -604,6 +614,10 @@ async def _pipeline_report_status_impl(start_date: str, end_date: str):
             status_counts[item["核验状态"]] += 1
         total_success_children += len(parent.get("成功明细") or [])
 
+    log_event("汇总广东移动核验结果", files=len(files), import_success=total_success_children,
+              import_failed=total_failure_children, verified=status_counts["最终成功"],
+              application_failed=status_counts["申请失败"],
+              pending=status_counts["运营商同步中"] + status_counts["运营商审核中"])
     return {
         "filters": {
             "start_date": start_value.isoformat(),
@@ -636,13 +650,18 @@ async def pipeline_report_status(
     end_date: str = Form(..., description="结束日期，格式 YYYY-MM-DD。"),
 ):
     """每次查询使用独立登录会话；整条三阶段核验完成或失败后都关闭 Chrome。"""
+    log_event("等待浏览器执行权")
     async with browser_manager.task_lock:
+        log_event("取得浏览器执行权")
         # 预检失败时尚未启动浏览器，因此直接返回提示，不触发任务结束清理逻辑。
-        await ensure_customer_site_reachable(url)
+        with log_step("检测内网连通性"):
+            await ensure_customer_site_reachable(url)
         try:
             async with browser_manager.operation_lock:
-                page = await browser_manager.get_page(settings.browser_timeout_ms)
-                await login_to_operator_system(page, url, username, password)
+                with log_step("打开专用 Chrome"):
+                    page = await browser_manager.get_page(settings.browser_timeout_ms)
+                with log_step("登录运营商系统"):
+                    await login_to_operator_system(page, url, username, password)
 
             return await _pipeline_report_status_impl(
                 start_date=start_date,
@@ -658,8 +677,10 @@ async def pipeline_report_status(
         finally:
             # 无论登录、任一查询阶段或最终汇总是否成功，都关闭本次任务的浏览器。
             async with browser_manager.operation_lock:
-                await browser_manager.close_browser()
+                with log_step("释放浏览器"):
+                    await browser_manager.close_browser()
 
+@trace_async_step("查询批量结果并读取分页")
 async def query_page_table_by_date(
     start_date: str = Query(..., description="开始日期，格式 YYYY-MM-DD。"),
     end_date: str = Query(..., description="结束日期，格式 YYYY-MM-DD。"),
@@ -891,7 +912,9 @@ async def query_page_table_by_date(
             raise HTTPException(status_code=504, detail="设置时间范围或执行查询失败：" + str(exc)[:300]) from exc
 
     # 由查询后的真实分页元数据决定读取页数，不写死页数或记录条数。
-    first_result = await read_batch_result_page(page=1)
+    with log_step("读取批量结果页", page=1) as logged:
+        first_result = await read_batch_result_page(page=1)
+        logged["rows"] = first_result.get("row_count", 0)
     first_pagination = first_result.get("pagination") or {}
     total_pages = first_pagination.get("total_pages")
     if not isinstance(total_pages, int) or total_pages < 1:
@@ -908,7 +931,9 @@ async def query_page_table_by_date(
     expected_columns = first_result.get("columns", [])
 
     for page_number in range(2, total_pages + 1):
-        result = await read_batch_result_page(page=page_number)
+        with log_step("读取批量结果页", page=page_number) as logged:
+            result = await read_batch_result_page(page=page_number)
+            logged["rows"] = result.get("row_count", 0)
         pagination = result.get("pagination") or {}
         if pagination.get("current_page") != page_number:
             raise HTTPException(
@@ -939,6 +964,7 @@ async def query_page_table_by_date(
         "message": "已按指定状态时间范围执行查询，并根据实际分页总数顺序读取全部数据。",
     }
 
+@trace_async_step("解析批量结果文件")
 async def query_page_table_failures_by_date(
     start_date: str = Query(..., description="开始日期，格式 YYYY-MM-DD。"),
     end_date: str = Query(..., description="结束日期，格式 YYYY-MM-DD。"),
@@ -1008,6 +1034,9 @@ async def query_page_table_failures_by_date(
                 }
 
                 if not result_id:
+                    log_event("定位结果文件", outcome="failed", reason="result_id_missing", page=page_number,
+                              file_index=len(processed_parents) + 1)
+                    mark_operation_partial()
                     parent["下载解析状态"] = "下载失败"
                     parent["处理错误"] = "该记录缺少结果文件标识，无法定位下载文件。"
                     processed_parents.append(parent)
@@ -1062,6 +1091,9 @@ async def query_page_table_failures_by_date(
                             unique_download_buttons.append(button)
 
                 if len(unique_download_buttons) != 1:
+                    log_event("定位结果文件", outcome="failed", reason="download_target_not_unique",
+                              page=page_number, file_index=len(processed_parents) + 1, matches=len(unique_download_buttons))
+                    mark_operation_partial()
                     parent["下载解析状态"] = "下载失败"
                     parent["处理错误"] = (
                         f"按文件名和结果文件标识匹配到 {len(matching_rows)} 行，"
@@ -1076,13 +1108,16 @@ async def query_page_table_failures_by_date(
 
                 saved_path = download_root / f"{uuid.uuid4().hex}.xlsx"
                 try:
-                    await wait_between_actions()
-                    async with page_obj.expect_download(timeout=30_000) as download_event:
-                        await download_button.click(timeout=settings.browser_timeout_ms)
-                    download = await download_event.value
-                    await download.save_as(str(saved_path))
+                    with log_step("下载批量结果文件", page=page_number, file_index=len(processed_parents) + 1):
+                        await wait_between_actions()
+                        async with page_obj.expect_download(timeout=30_000) as download_event:
+                            await download_button.click(timeout=settings.browser_timeout_ms)
+                        download = await download_event.value
+                        await download.save_as(str(saved_path))
 
-                    parsed_details = _parse_batch_result_excel(saved_path)
+                    with log_step("解析结果 Excel", file_index=len(processed_parents) + 1) as logged:
+                        parsed_details = _parse_batch_result_excel(saved_path)
+                        logged.update(success_rows=parsed_details.get("成功数量"), failed_rows=parsed_details.get("失败数量"))
                     parent.update(parsed_details)
                     parent["下载解析状态"] = "成功"
                     parent["下载文件名"] = download.suggested_filename or filename
@@ -1094,6 +1129,7 @@ async def query_page_table_failures_by_date(
                             f"{parsed_details['失败数量']}，请人工复核该文件。"
                         )
                 except Exception as exc:
+                    mark_operation_partial()
                     parent["下载解析状态"] = "解析失败" if saved_path.exists() else "下载失败"
                     parent["处理错误"] = str(exc)[:500]
                 finally:

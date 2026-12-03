@@ -54,24 +54,27 @@ async function query(filter) {
   submitButton.disabled = true;
   byId("results").hidden = true;
   feedback("正在查询杭州电信平台…");
+  let logId;
   try {
     const response = await fetch("/api/hangzhou-telecom/query", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(filter),
     });
+    logId = response.headers.get("X-Request-ID");
     if (response.status === 404 || response.status === 405) {
       throw new Error("本机服务尚未加载杭州电信查询接口，请重启服务。");
     }
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(typeof result.detail === "string" ? result.detail : "查询参数有误，请检查主端口和子端口。");
     }
     feedback("");
     renderResult(result, filter);
+    if (logId) feedback(withLogNumber(result.records.length ? "查询完成。" : "平台本页没有返回符合条件的记录。", logId));
     lastFilter = filter;
   } catch (error) {
-    feedback(error instanceof TypeError ? "无法连接本机服务，请检查服务状态。" : error.message, true);
+    feedback(withLogNumber(error instanceof TypeError ? "无法连接本机服务，请检查服务状态。" : error.message, logId), true);
   } finally {
     submitButton.disabled = false;
     busy = false;

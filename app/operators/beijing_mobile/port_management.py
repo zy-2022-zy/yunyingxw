@@ -8,6 +8,9 @@ from urllib.parse import unquote_plus, urlsplit
 from playwright.async_api import Error as PlaywrightError, Locator, Page, Response, TimeoutError as PlaywrightTimeout
 
 
+from app.core.operation_log import log_event, log_step, mark_operation_partial
+
+
 BUSINESS_SYSTEM_URL = "http://dde.crm.bmcc.com.cn:30125/dde/portal/gmrn"
 TABLE_SELECTOR = "div.to-table > div.body > table:visible"
 
@@ -159,28 +162,30 @@ async def _query_port_table(
     if not is_business_page(page):
         raise PortManagementError("请先在专用 Chrome 中登录并进入行业短信实名制系统。")
 
-    current = urlsplit(page.url)
-    navigated = current.fragment != target_page.fragment
-    if navigated:
-        await page.goto(current._replace(fragment=target_page.fragment).geturl(), wait_until="domcontentloaded")
+    with log_step("进入查询页面并准备筛选"):
+        current = urlsplit(page.url)
+        navigated = current.fragment != target_page.fragment
+        if navigated:
+            await page.goto(current._replace(fragment=target_page.fragment).geturl(), wait_until="domcontentloaded")
 
-    table = page.locator(TABLE_SELECTOR).filter(
-        has=page.get_by_role("columnheader", name=target_page.identifying_column, exact=True)
-    )
-    await table.wait_for(state="visible", timeout=10000)
-    container = page.locator(target_page.section + ":visible").filter(has=table)
-    form = container.locator(".to-form.to-form-col-3:visible")
-    if reset_filters or navigated:
-        await form.get_by_role("button", name="重置", exact=True).click(timeout=5000)
-    if target_page == ENTRY_PAGE and (reset_filters or navigated):
-        await _clear_entry_status_filter(page, form)
+        table = page.locator(TABLE_SELECTOR).filter(
+            has=page.get_by_role("columnheader", name=target_page.identifying_column, exact=True)
+        )
+        await table.wait_for(state="visible", timeout=10000)
+        container = page.locator(target_page.section + ":visible").filter(has=table)
+        form = container.locator(".to-form.to-form-col-3:visible")
+        if reset_filters or navigated:
+            await form.get_by_role("button", name="重置", exact=True).click(timeout=5000)
+        if target_page == ENTRY_PAGE and (reset_filters or navigated):
+            await _clear_entry_status_filter(page, form)
 
-    filters = {"主端口号": main_port or "", "子端口号": child_port or ""}
-    for label, value in filters.items():
-        field = form.locator("li").filter(has=page.get_by_text(label, exact=True)).locator("input")
-        await field.fill(value, timeout=5000)
-        if await field.input_value(timeout=2000) != value:
-            raise PortManagementError(f"页面未接受该{label}，请检查输入格式。")
+    with log_step("填写并核对端口筛选", has_main=bool(main_port), has_child=bool(child_port)):
+        filters = {"主端口号": main_port or "", "子端口号": child_port or ""}
+        for label, value in filters.items():
+            field = form.locator("li").filter(has=page.get_by_text(label, exact=True)).locator("input")
+            await field.fill(value, timeout=5000)
+            if await field.input_value(timeout=2000) != value:
+                raise PortManagementError(f"页面未接受该{label}，请检查输入格式。")
 
     def matches_search(response: Response) -> bool:
         request = response.request
@@ -190,34 +195,40 @@ async def _query_port_table(
         terms = unquote_plus(target.query) + "\n" + unquote_plus(request.post_data or "")
         return all(value in terms for value in filters.values() if value)
 
-    try:
-        async with page.expect_response(matches_search, timeout=15000) as pending:
-            await form.get_by_role("button", name="查询", exact=True).click(timeout=5000)
-        response = await pending.value
-    except PlaywrightTimeout as exc:
-        raise PortManagementError("未收到与输入端口号匹配的查询响应。请检查 VPN 或页面提示。") from exc
-    if not response.ok:
-        raise PortManagementError(f"北京移动返回 HTTP {response.status}，查询未完成。")
-    if await response.finished():
-        raise PortManagementError("北京移动查询响应未完整返回，请重试。")
+    with log_step("提交查询并等待运营商响应") as logged:
+        try:
+            async with page.expect_response(matches_search, timeout=15000) as pending:
+                await form.get_by_role("button", name="查询", exact=True).click(timeout=5000)
+            response = await pending.value
+        except PlaywrightTimeout as exc:
+            raise PortManagementError("未收到与输入端口号匹配的查询响应。请检查 VPN 或页面提示。") from exc
+        logged["status"] = response.status
+        if not response.ok:
+            raise PortManagementError(f"北京移动返回 HTTP {response.status}，查询未完成。")
+        if await response.finished():
+            raise PortManagementError("北京移动查询响应未完整返回，请重试。")
 
-    snapshot = await _wait_for_rows(table, main_port, child_port=child_port)
+    with log_step("读取查询结果首屏") as logged:
+        snapshot = await _wait_for_rows(table, main_port, child_port=child_port)
+        logged.update(rows=len(snapshot["rows"]), total=snapshot["total"])
     headers = snapshot["headers"]
     total = snapshot["total"]
     rows = list(snapshot["rows"])
     hints = list(snapshot["hints"])
     seen_pages = {_page_signature(snapshot)}
     while len(rows) < total:
-        await container.get_by_role("button", name="下一页", exact=True).click(timeout=5000)
-        snapshot = await _wait_for_rows(table, main_port, child_port=child_port, previous_page=snapshot)
-        if snapshot["total"] != total or snapshot["headers"] != headers:
-            raise PortManagementError("翻页时结果总数或表头发生变化，请重新查询。")
-        signature = _page_signature(snapshot)
-        if signature in seen_pages:
-            raise PortManagementError("翻页时重复读取到同一页，请重新查询。")
-        seen_pages.add(signature)
-        rows.extend(snapshot["rows"])
-        hints.extend(snapshot["hints"])
+        with log_step("翻页并读取结果", page=len(seen_pages)+1) as logged:
+            await container.get_by_role("button", name="下一页", exact=True).click(timeout=5000)
+            snapshot = await _wait_for_rows(table, main_port, child_port=child_port, previous_page=snapshot)
+            if snapshot["total"] != total or snapshot["headers"] != headers:
+                raise PortManagementError("翻页时结果总数或表头发生变化，请重新查询。")
+            signature = _page_signature(snapshot)
+            if signature in seen_pages:
+                raise PortManagementError("翻页时重复读取到同一页，请重新查询。")
+            seen_pages.add(signature)
+            rows.extend(snapshot["rows"])
+            hints.extend(snapshot["hints"])
+            logged["rows"] = len(snapshot["rows"])
 
     if len(rows) != total:
         raise PortManagementError("已读取记录数与页面总数不一致，请重新查询。")
@@ -276,19 +287,22 @@ async def query_port_workflow(page: Page, main_port: str | None, *, child_ports:
     entry_hints: list[dict[str, list[str]]] = []
     entry_columns: list[str] = []
     entry_errors: dict[str, str] = {}
-    for requested_child in requested_children or [None]:
+    for index, requested_child in enumerate(requested_children or [None], start=1):
         try:
-            result = await _query_port_table(
-                page, main_port, ENTRY_PAGE, child_port=requested_child, reset_filters=not entry_columns
-            )
-            if entry_columns and result["columns"] != entry_columns:
-                raise PortManagementError("录入页表头发生变化，请重新查询。")
+            with log_step("查询端口信息录入", item=index) as logged:
+                result = await _query_port_table(
+                    page, main_port, ENTRY_PAGE, child_port=requested_child, reset_filters=not entry_columns
+                )
+                if entry_columns and result["columns"] != entry_columns:
+                    raise PortManagementError("录入页表头发生变化，请重新查询。")
+                logged["rows"] = result["total"]
         except (PortManagementError, PlaywrightError) as exc:
             message = (f"端口信息录入查询失败：{exc}" if isinstance(exc, PortManagementError)
                        else "端口信息录入页面未就绪。请确认保持登录且 VPN 可用，再重试。")
             if requested_child is None:
                 raise PortManagementError(message) from exc
             entry_errors[requested_child] = message
+            mark_operation_partial()
         else:
             entry_columns = result["columns"]
             entry_rows.extend(result["rows"])
@@ -318,15 +332,21 @@ async def query_port_workflow(page: Page, main_port: str | None, *, child_ports:
     management_rows: list[dict[str, str]] = []
     management_hints: list[dict[str, list[str]]] = []
     failed_count = 0
-    for child in eligible:
+    log_event("完成录入校验汇总", entry_rows=len(entry_rows), child_count=len(children), eligible=len(eligible),
+              import_failed=sum(child["entry_status"] == "failed" for child in children), entry_errors=len(entry_errors))
+    if not eligible:
+        log_event("查询端口信息管理", outcome="skipped", reason="no_passed_children")
+    for index, child in enumerate(eligible, start=1):
         owners = child["main_ports"]
         management_main = main_port or (owners[0] if len(owners) == 1 else None)
         try:
-            result = await _query_port_table(
-                page, management_main, MANAGEMENT_PAGE, child_port=child["child_port"], reset_filters=not columns
-            )
-            if columns and result["columns"] != columns:
-                raise PortManagementError("管理页表头发生变化，请重新查询。")
+            with log_step("查询端口信息管理", item=index) as logged:
+                result = await _query_port_table(
+                    page, management_main, MANAGEMENT_PAGE, child_port=child["child_port"], reset_filters=not columns
+                )
+                if columns and result["columns"] != columns:
+                    raise PortManagementError("管理页表头发生变化，请重新查询。")
+                logged["rows"] = result["total"]
         except (PortManagementError, PlaywrightError) as exc:
             child["management_status"] = "error"
             child["management_error"] = (
@@ -334,6 +354,7 @@ async def query_port_workflow(page: Page, main_port: str | None, *, child_ports:
                 else "管理页未就绪，请确认保持登录且 VPN 可用。"
             )
             failed_count += 1
+            mark_operation_partial()
         else:
             columns = result["columns"]
             management_rows.extend(result["rows"])
@@ -341,6 +362,7 @@ async def query_port_workflow(page: Page, main_port: str | None, *, child_ports:
             child["management_found"] = bool(result["rows"])
             child["management_status"] = "found" if child["management_found"] else "missing"
 
+    log_event("汇总北京移动查询结果", management_rows=len(management_rows), management_errors=failed_count)
     return {
         "main_port": main_port,
         "child_ports": requested_children,

@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from playwright.async_api import Browser, BrowserContext, Error as PlaywrightError, Page
 
 from app.core.page_dom import inspect_page_dom, safe_page_url
+from app.core.operation_log import bind_log_task, log_event, log_step, trace_async_step
 from app.core.vpn import ensure_customer_site_reachable
 from app.operators.beijing_mobile.automation import PORTAL_LOGIN_URL, open_system_page
 from app.operators.beijing_mobile.browser_session import close_browser, launch_browser, reconnect_browser
@@ -51,6 +52,7 @@ class BeijingMobileTaskService:
             raise HTTPException(status_code=404, detail="任务不存在。")
         return task
 
+    @trace_async_step("检测北京移动内网连通性")
     async def check_vpn(self, task_id: str) -> dict[str, Any]:
         task = self.get_task(task_id)
         await ensure_customer_site_reachable(task["system_url"])
@@ -72,6 +74,7 @@ class BeijingMobileTaskService:
         self._session_task_id = task_id
         self._browser_endpoint = endpoint
 
+    @trace_async_step("检查并恢复专用浏览器会话")
     async def _restore_session(self) -> None:
         if self._browser and self._browser.is_connected():
             return
@@ -99,6 +102,7 @@ class BeijingMobileTaskService:
             await self._restore_session()
             return await self._open_task_page(task)
 
+    @trace_async_step("准备门户登录任务")
     async def open_portal_login(self) -> dict[str, Any]:
         async with self._session_lock:
             await self._restore_session()
@@ -111,8 +115,10 @@ class BeijingMobileTaskService:
                 task = task_store.find_openable(title=title, system_url=PORTAL_LOGIN_URL)
                 if task is None:
                     task = self.create_task(title=title, system_url=PORTAL_LOGIN_URL, payload={})
+            bind_log_task(task["task_id"])
             return await self._open_task_page(task, portal_login=True)
 
+    @trace_async_step("打开或切回专用 Chrome")
     async def _open_task_page(self, task: dict[str, Any], *, portal_login: bool = False) -> dict[str, Any]:
         task_id = task["task_id"]
         pages = self._open_pages()
@@ -133,7 +139,8 @@ class BeijingMobileTaskService:
                 await ensure_customer_site_reachable(task["system_url"])
             await self._close_context()
             try:
-                browser, endpoint = await launch_browser()
+                with log_step("启动专用 Chrome 进程"):
+                    browser, endpoint = await launch_browser()
                 if not browser.contexts:
                     await close_browser(browser)
                     raise RuntimeError("北京移动专用 Chrome 没有可用的页面会话。")
@@ -141,9 +148,13 @@ class BeijingMobileTaskService:
                 self._attach_browser(browser, task_id, endpoint)
                 try:
                     task_store.save_browser_session(task_id, endpoint)
-                    page, http_status = await open_system_page(
-                        context, task["system_url"], keep_window_on_error=portal_login
-                    )
+                    with log_step("加载登录页面") as logged:
+                        page, http_status = await open_system_page(
+                            context, task["system_url"], keep_window_on_error=portal_login
+                        )
+                        logged["status"] = http_status
+                        if http_status is None or http_status >= 400:
+                            logged["failure_code"] = "portal_response_unavailable" if http_status is None else "portal_http_error"
                 except BaseException:
                     await self._close_context()
                     raise
@@ -199,6 +210,7 @@ class BeijingMobileTaskService:
                 raise HTTPException(502, "页面正在切换或已经关闭，请确认目标页面打开后重试。")
             return {"task_id": task_id, "captured_at": datetime.now(timezone.utc).isoformat(), **snapshot}
 
+    @trace_async_step("定位已登录的实名制业务页")
     async def _port_query_page(self, task_id: str) -> Page:
         business_pages = [page for page in await self._task_pages(task_id) if is_business_page(page)]
         if not business_pages:
@@ -210,10 +222,13 @@ class BeijingMobileTaskService:
         return candidates[0]
 
     async def read_port_management(self, task_id: str, main_port: str) -> dict[str, Any]:
+        log_event("等待北京移动浏览器执行权")
         async with self._session_lock:
+            log_event("取得北京移动浏览器执行权")
             page = await self._port_query_page(task_id)
             try:
-                result = await query_port_management(page, main_port)
+                with log_step("查询端口信息管理"):
+                    result = await query_port_management(page, main_port)
             except PortManagementError as exc:
                 raise HTTPException(502, str(exc)) from exc
             except PlaywrightError as exc:
@@ -223,7 +238,9 @@ class BeijingMobileTaskService:
     async def read_port_status(
         self, task_id: str, main_port: str | None, child_ports: list[str] | None = None
     ) -> dict[str, Any]:
+        log_event("等待北京移动浏览器执行权", specified_children=len(child_ports or []), has_main=bool(main_port))
         async with self._session_lock:
+            log_event("取得北京移动浏览器执行权")
             page = await self._port_query_page(task_id)
             try:
                 result = await query_port_workflow(page, main_port, child_ports=child_ports)

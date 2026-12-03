@@ -23,16 +23,17 @@ function show(message, type = "info") {
 
 async function request(path, options) {
   const response = await fetch(apiBase + path, options);
-  const data = await response.json();
+  const logId = response.headers.get("X-Request-ID");
+  const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = Array.isArray(data.detail)
       ? data.detail.map(error => error.msg).join("；")
       : data.detail;
-    const error = new Error(detail || "请求失败");
+    const error = new Error(withLogNumber(detail || "请求失败", logId));
     error.status = response.status;
     throw error;
   }
-  return data;
+  return {...data, logId};
 }
 
 function statusText(status) {
@@ -172,7 +173,7 @@ async function runAction(task, action, pageId) {
       show(errors ? "已采集，" + errors + " 个 Frame 读取失败，可在页面加载完成后重试。" : "采集完成，可预览、复制或下载 JSON。", errors ? "info" : "success");
       $("snapshot").scrollIntoView({block: "nearest"});
     } else {
-      show(result.message, "success");
+      show(withLogNumber(result.message, result.logId), "success");
       await loadTasks();
     }
   } catch (error) {
@@ -271,7 +272,7 @@ $("portManagementForm").addEventListener("submit", async event => {
     const entryCount = "录入 " + result.entry.total + " 条";
     const managementCount = "管理核对 " + result.management.queried_count + "/"
       + result.management.target_count + " 个子端口 · 查到 " + result.management.total + " 条";
-    notice.textContent = [...scope, entryCount, managementCount, result.entry_error, result.management_error].filter(Boolean).join(" · ");
+    notice.textContent = withLogNumber([...scope, entryCount, managementCount, result.entry_error, result.management_error].filter(Boolean).join(" · "), result.logId);
     notice.className = result.entry_error || result.management_error ? "notice show error" : "notice show success";
   } catch (error) {
     notice.textContent = error.status === 405
@@ -292,7 +293,7 @@ $("portalLogin").addEventListener("click", async () => {
     const result = await request("/login", {method: "POST"});
     portalLoginTaskId = result.task_id;
     $("pagePicker").hidden = true;
-    show(result.message, "success");
+    show(withLogNumber(result.message, result.logId), "success");
     await loadTasks();
   } catch (error) {
     show(error.message, "error");

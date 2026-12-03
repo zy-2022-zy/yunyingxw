@@ -10,6 +10,7 @@ from time import monotonic
 import httpx
 
 from app.config import Settings
+from app.core.operation_log import log_event, log_step
 from app.operators.hangzhou_telecom_crypto import CryptoError, PlatformCrypto
 
 
@@ -63,7 +64,8 @@ class HangzhouTelecomClient:
         return base, PlatformCrypto(executable, public_key, private_key, settings.hangzhou_telecom_sm2_order)
 
     def query(self, *, failures: bool, params: dict) -> list[dict]:
-        base, crypto = self._connection()
+        with log_step("校验杭州电信接口配置", failures_only=failures):
+            base, crypto = self._connection()
         action = FAILURE_LIST if failures else PORT_LIST
         try:
             with httpx.Client(timeout=15.0, follow_redirects=False, trust_env=False) as http:
@@ -71,6 +73,7 @@ class HangzhouTelecomClient:
                 try:
                     result = self._request(http, base, crypto, action, params, token)
                 except _TokenExpired:
+                    log_event("刷新平台凭证并重试", reason="token_expired")
                     token = self._access_token(http, base, crypto, rejected_token=token)
                     result = self._request(http, base, crypto, action, params, token)
         except _TokenExpired as exc:
@@ -88,15 +91,17 @@ class HangzhouTelecomClient:
     def _access_token(self, http, base, crypto, rejected_token=None) -> str:
         with self._lock:
             if self._token and monotonic() < self._refresh_at and self._token != rejected_token:
+                log_event("复用缓存凭证")
                 return self._token
             self._token = ""
-            data = self._request(http, base, crypto, TOKEN, {
-                "appId": self.settings.hangzhou_telecom_app_id.get_secret_value(),
-                "appKey": self.settings.hangzhou_telecom_app_key.get_secret_value(),
-            })
-            token = data.get("accessToken") if isinstance(data, dict) else None
-            if not isinstance(token, str) or not token.strip():
-                raise PlatformError("杭州电信平台没有返回有效的 accessToken。")
+            with log_step("获取平台凭证"):
+                data = self._request(http, base, crypto, TOKEN, {
+                    "appId": self.settings.hangzhou_telecom_app_id.get_secret_value(),
+                    "appKey": self.settings.hangzhou_telecom_app_key.get_secret_value(),
+                })
+                token = data.get("accessToken") if isinstance(data, dict) else None
+                if not isinstance(token, str) or not token.strip():
+                    raise PlatformError("杭州电信平台没有返回有效的 accessToken。")
             try:
                 expires = int(data.get("expires", data.get(" expires", 0)))
             except (TypeError, ValueError, OverflowError):
@@ -106,40 +111,45 @@ class HangzhouTelecomClient:
             return token
 
     def _request(self, http, base, crypto, action, params, token=None):
-        plaintext = json.dumps(params, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        ciphertext = crypto.encrypt(plaintext)
-        timestamp = datetime.now(CHINA_TIME).strftime("%Y%m%d%H%M%S")
-        secret = self.settings.hangzhou_telecom_secret.get_secret_value().encode("utf-8")
-        signed_data = plaintext if self.settings.hangzhou_telecom_sign_data == "plaintext" else ciphertext.encode("ascii")
-        body = {
-            "sign": crypto.sign(secret + signed_data + timestamp.encode("ascii") + secret),
-            "timestamp": timestamp,
-            "data": ciphertext,
-        }
-        if token is not None:
-            body["accessToken"] = token
+        with log_step("加密并签名请求"):
+            plaintext = json.dumps(params, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            ciphertext = crypto.encrypt(plaintext)
+            timestamp = datetime.now(CHINA_TIME).strftime("%Y%m%d%H%M%S")
+            secret = self.settings.hangzhou_telecom_secret.get_secret_value().encode("utf-8")
+            signed_data = plaintext if self.settings.hangzhou_telecom_sign_data == "plaintext" else ciphertext.encode("ascii")
+            body = {
+                "sign": crypto.sign(secret + signed_data + timestamp.encode("ascii") + secret),
+                "timestamp": timestamp,
+                "data": ciphertext,
+            }
+            if token is not None:
+                body["accessToken"] = token
 
-        response = http.post(base + "/" + action, json=body)
-        if response.status_code == 401:
-            raise _TokenExpired()
-        if not response.is_success:
-            raise PlatformError(f"杭州电信平台返回 HTTP {response.status_code}。")
-        try:
-            envelope = response.json()
-        except ValueError as exc:
-            raise PlatformError("杭州电信平台返回的内容不是 JSON。") from exc
-        if not isinstance(envelope, dict):
-            raise PlatformError("杭州电信平台响应格式异常。")
-        success = envelope.get("success")
-        if success is not True and not (isinstance(success, str) and success.lower() == "true"):
-            code = envelope.get("errorCode")
-            suffix = f"（错误码 {code}）" if type(code) is int else ""
-            operation = "取凭证" if action == TOKEN else "查询"
-            raise PlatformError(f"杭州电信平台{operation}失败{suffix}。")
-        ciphertext = envelope.get("data")
-        if not isinstance(ciphertext, str):
-            raise PlatformError("杭州电信平台响应缺少加密的 data 字段。")
-        try:
-            return json.loads(crypto.decrypt(ciphertext).decode("utf-8"))
-        except (UnicodeError, ValueError) as exc:
-            raise PlatformError("杭州电信平台 data 解密后不是 UTF-8 JSON。") from exc
+        with log_step("发送请求并检查平台响应") as step:
+            response = http.post(base + "/" + action, json=body)
+            step["status"] = response.status_code
+            if response.status_code == 401:
+                raise _TokenExpired()
+            if not response.is_success:
+                raise PlatformError(f"杭州电信平台返回 HTTP {response.status_code}。")
+        with log_step("解析并解密响应") as step:
+            try:
+                envelope = response.json()
+            except ValueError as exc:
+                raise PlatformError("杭州电信平台返回的内容不是 JSON。") from exc
+            if not isinstance(envelope, dict):
+                raise PlatformError("杭州电信平台响应格式异常。")
+            success = envelope.get("success")
+            if success is not True and not (isinstance(success, str) and success.lower() == "true"):
+                code = envelope.get("errorCode")
+                step["operator_error_code"] = code
+                suffix = f"（错误码 {code}）" if type(code) is int else ""
+                operation = "取凭证" if action == TOKEN else "查询"
+                raise PlatformError(f"杭州电信平台{operation}失败{suffix}。")
+            ciphertext = envelope.get("data")
+            if not isinstance(ciphertext, str):
+                raise PlatformError("杭州电信平台响应缺少加密的 data 字段。")
+            try:
+                return json.loads(crypto.decrypt(ciphertext).decode("utf-8"))
+            except (UnicodeError, ValueError) as exc:
+                raise PlatformError("杭州电信平台 data 解密后不是 UTF-8 JSON。") from exc

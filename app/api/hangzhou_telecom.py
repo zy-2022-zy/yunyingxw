@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.config import settings
+from app.core.operation_log import log_step
 from app.operators.hangzhou_telecom import HangzhouTelecomClient, PlatformError
 
 
@@ -57,18 +58,20 @@ def query(request: QueryRequest, response: Response) -> QueryResult:
     params = request.model_dump(exclude={"kind"}, exclude_none=True)
     failures = request.kind == "failures"
     try:
-        rows = client.query(failures=failures, params=params)
-        records = [
-            PortRecord(
-                pport=_port(row, "pport"),
-                cport=_port(row, "cport"),
-                company_name=_text(row, "sjsykhmc" if failures else "companyName"),
-                signature=_text(row, "cportqm" if failures else "cportsignature"),
-                created_at=_text(row, "createdate"),
-                failure_reason=_text(row, "failureReasonname") if failures else None,
-            )
-            for row in rows
-        ]
+        with log_step("查询平台端口记录", page=request.page, page_size=request.rows, has_child=request.cport is not None):
+            rows = client.query(failures=failures, params=params)
+        with log_step("整理杭州电信结果", rows=len(rows)):
+            records = [
+                PortRecord(
+                    pport=_port(row, "pport"),
+                    cport=_port(row, "cport"),
+                    company_name=_text(row, "sjsykhmc" if failures else "companyName"),
+                    signature=_text(row, "cportqm" if failures else "cportsignature"),
+                    created_at=_text(row, "createdate"),
+                    failure_reason=_text(row, "failureReasonname") if failures else None,
+                )
+                for row in rows
+            ]
     except PlatformError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
     response.headers["Cache-Control"] = "no-store"
