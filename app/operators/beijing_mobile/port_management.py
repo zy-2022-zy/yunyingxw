@@ -26,6 +26,8 @@ ENTRY_PAGE = PortQueryPage("/portInfoEntry", ".to-boxContent", "导入校验状�
 MANAGEMENT_PAGE = PortQueryPage("/portInfoAdd", ".to-scrollContent", "上报网关状态")
 ENTRY_FAILED = {"校验未通过", "校验失败", "导入失败"}
 ENTRY_PASSED = {"校验通过", "导入成功"}
+CHILD_QUERY_ATTEMPTS = 3
+CHILD_QUERY_TIMEOUT = 40
 
 
 class PortManagementError(RuntimeError):
@@ -155,7 +157,7 @@ async def _clear_entry_status_filter(page: Page, form: Locator) -> None:
 
 async def _query_port_table(
     page: Page, main_port: str | None, target_page: PortQueryPage, *, child_port: str | None = None,
-    reset_filters: bool = True,
+    reset_filters: bool = True, max_rows: int | None = None,
 ) -> dict:
     if not main_port and not child_port:
         raise PortManagementError("请至少指定一个端口号。")
@@ -205,29 +207,35 @@ async def _query_port_table(
         logged["status"] = response.status
         if not response.ok:
             raise PortManagementError(f"北京移动返回 HTTP {response.status}，查询未完成。")
-        if await response.finished():
+        try:
+            response_error = await asyncio.wait_for(response.finished(), timeout=15)
+        except TimeoutError as exc:
+            raise PortManagementError("北京移动查询响应未完整返回，请重试。") from exc
+        if response_error:
             raise PortManagementError("北京移动查询响应未完整返回，请重试。")
 
     with log_step("读取查询结果首屏") as logged:
         snapshot = await _wait_for_rows(table, main_port, child_port=child_port)
         logged.update(rows=len(snapshot["rows"]), total=snapshot["total"])
     headers = snapshot["headers"]
-    total = snapshot["total"]
-    rows = list(snapshot["rows"])
-    hints = list(snapshot["hints"])
+    source_total = snapshot["total"]
+    total = source_total if max_rows is None else min(source_total, max_rows)
+    rows = snapshot["rows"][:total]
+    hints = snapshot["hints"][:total]
     seen_pages = {_page_signature(snapshot)}
     while len(rows) < total:
         with log_step("翻页并读取结果", page=len(seen_pages)+1) as logged:
             await container.get_by_role("button", name="下一页", exact=True).click(timeout=5000)
             snapshot = await _wait_for_rows(table, main_port, child_port=child_port, previous_page=snapshot)
-            if snapshot["total"] != total or snapshot["headers"] != headers:
+            if snapshot["total"] != source_total or snapshot["headers"] != headers:
                 raise PortManagementError("翻页时结果总数或表头发生变化，请重新查询。")
             signature = _page_signature(snapshot)
             if signature in seen_pages:
                 raise PortManagementError("翻页时重复读取到同一页，请重新查询。")
             seen_pages.add(signature)
-            rows.extend(snapshot["rows"])
-            hints.extend(snapshot["hints"])
+            remaining = total - len(rows)
+            rows.extend(snapshot["rows"][:remaining])
+            hints.extend(snapshot["hints"][:remaining])
             logged["rows"] = len(snapshot["rows"])
 
     if len(rows) != total:
@@ -236,6 +244,7 @@ async def _query_port_table(
     return {
         "main_port": main_port,
         "total": total,
+        "source_total": source_total,
         "columns": columns,
         "rows": [dict(zip(columns, row, strict=True)) for row in rows],
         "row_hints": [{key: value for key, value in zip(columns, row, strict=True) if value} for row in hints],
@@ -280,33 +289,70 @@ def _summarize_children(entry_rows: list[dict[str, str]], entry_hints: list[dict
     return result
 
 
-async def query_port_workflow(page: Page, main_port: str | None, *, child_ports: list[str] | None = None) -> dict:
-    """以录入页为范围，只到管理页逐一查询本次校验通过的子端口。"""
+async def _query_items(
+    page: Page, target_page: PortQueryPage, lookups: list[tuple[str | None, str | None]], *,
+    max_rows: int | None = None,
+) -> tuple[list[dict | None], dict[int, str]]:
+    """完整执行首轮，再按原顺序补查技术失败的子端口。"""
+    stage = "端口信息录入" if target_page == ENTRY_PAGE else "端口信息管理"
+    results: list[dict | None] = [None] * len(lookups)
+    errors: dict[int, str] = {}
+    pending = list(range(len(lookups)))
+    columns: list[str] = []
+    for attempt in range(1, CHILD_QUERY_ATTEMPTS + 1):
+        if not pending:
+            break
+        if attempt > 1:
+            log_event(f"延后重试{stage}", attempt=attempt, targets=len(pending))
+        retry = []
+        reset_filters = True
+        for index in pending:
+            main_port, child_port = lookups[index]
+            try:
+                with log_step(f"查询{stage}", item=index + 1, attempt=attempt) as logged:
+                    async with asyncio.timeout(CHILD_QUERY_TIMEOUT if child_port else None):
+                        result = await _query_port_table(
+                            page, main_port, target_page, child_port=child_port,
+                            reset_filters=reset_filters, max_rows=max_rows,
+                        )
+                    if columns and result["columns"] != columns:
+                        raise PortManagementError(f"{stage}表头发生变化，请重新查询。")
+                    logged["rows"] = result["total"]
+            except (PortManagementError, PlaywrightError, TimeoutError) as exc:
+                if isinstance(exc, PortManagementError):
+                    message = str(exc)
+                elif isinstance(exc, TimeoutError):
+                    message = "单条查询超时，请确认 VPN 和登录状态。"
+                else:
+                    message = "页面未就绪，请确认保持登录且 VPN 可用。"
+                if child_port is None:
+                    raise PortManagementError(f"{stage}查询失败：{message}") from exc
+                errors[index] = f"{stage}查询未完成：{message}"
+                retry.append(index)
+                reset_filters = True
+            else:
+                columns = result["columns"]
+                results[index] = result
+                errors.pop(index, None)
+                reset_filters = False
+        pending = retry
+    return results, errors
+
+
+async def query_port_workflow(
+    page: Page, main_port: str | None, *, child_ports: list[str] | None = None, max_rows: int | None = None
+) -> dict:
+    """按录入结果确定范围，只对校验通过的子端口查询管理页。"""
     requested_children = list(dict.fromkeys(child_ports or []))
-    entry_rows: list[dict[str, str]] = []
-    entry_hints: list[dict[str, list[str]]] = []
-    entry_columns: list[str] = []
-    entry_errors: dict[str, str] = {}
-    for index, requested_child in enumerate(requested_children or [None], start=1):
-        try:
-            with log_step("查询端口信息录入", item=index) as logged:
-                result = await _query_port_table(
-                    page, main_port, ENTRY_PAGE, child_port=requested_child, reset_filters=not entry_columns
-                )
-                if entry_columns and result["columns"] != entry_columns:
-                    raise PortManagementError("录入页表头发生变化，请重新查询。")
-                logged["rows"] = result["total"]
-        except (PortManagementError, PlaywrightError) as exc:
-            message = (f"端口信息录入查询失败：{exc}" if isinstance(exc, PortManagementError)
-                       else "端口信息录入页面未就绪。请确认保持登录且 VPN 可用，再重试。")
-            if requested_child is None:
-                raise PortManagementError(message) from exc
-            entry_errors[requested_child] = message
-            mark_operation_partial()
-        else:
-            entry_columns = result["columns"]
-            entry_rows.extend(result["rows"])
-            entry_hints.extend(result["row_hints"])
+    entry_results, entry_errors_by_index = await _query_items(
+        page, ENTRY_PAGE, [(main_port, port) for port in requested_children or [None]], max_rows=max_rows
+    )
+    entry_errors = {requested_children[index]: message for index, message in entry_errors_by_index.items()}
+    completed_entries = [result for result in entry_results if result is not None]
+    entry_columns = completed_entries[0]["columns"] if completed_entries else []
+    entry_rows = [row for result in completed_entries for row in result["rows"]]
+    entry_hints = [hint for result in completed_entries for hint in result["row_hints"]]
+    source_total = sum(result.get("source_total", result["total"]) for result in completed_entries)
 
     children = _summarize_children(entry_rows, entry_hints)
     if requested_children:
@@ -328,49 +374,47 @@ async def query_port_workflow(page: Page, main_port: str | None, *, child_ports:
             children.append(child)
 
     eligible = [child for child in children if child["entry_status"] == "passed"]
-    columns: list[str] = []
-    management_rows: list[dict[str, str]] = []
-    management_hints: list[dict[str, list[str]]] = []
-    failed_count = 0
     log_event("完成录入校验汇总", entry_rows=len(entry_rows), child_count=len(children), eligible=len(eligible),
+              source_total=source_total, limited=source_total > len(entry_rows),
               import_failed=sum(child["entry_status"] == "failed" for child in children), entry_errors=len(entry_errors))
     if not eligible:
         log_event("查询端口信息管理", outcome="skipped", reason="no_passed_children")
-    for index, child in enumerate(eligible, start=1):
-        owners = child["main_ports"]
-        management_main = main_port or (owners[0] if len(owners) == 1 else None)
-        try:
-            with log_step("查询端口信息管理", item=index) as logged:
-                result = await _query_port_table(
-                    page, management_main, MANAGEMENT_PAGE, child_port=child["child_port"], reset_filters=not columns
-                )
-                if columns and result["columns"] != columns:
-                    raise PortManagementError("管理页表头发生变化，请重新查询。")
-                logged["rows"] = result["total"]
-        except (PortManagementError, PlaywrightError) as exc:
+    lookups = [
+        (main_port or (child["main_ports"][0] if len(child["main_ports"]) == 1 else None), child["child_port"])
+        for child in eligible
+    ]
+    management_results, management_errors = await _query_items(page, MANAGEMENT_PAGE, lookups)
+    completed_management = [result for result in management_results if result is not None]
+    columns = completed_management[0]["columns"] if completed_management else []
+    management_rows = [row for result in completed_management for row in result["rows"]]
+    management_hints = [hint for result in completed_management for hint in result["row_hints"]]
+    for index, (child, result) in enumerate(zip(eligible, management_results, strict=True)):
+        if result is None:
             child["management_status"] = "error"
-            child["management_error"] = (
-                str(exc) if isinstance(exc, PortManagementError)
-                else "管理页未就绪，请确认保持登录且 VPN 可用。"
-            )
-            failed_count += 1
-            mark_operation_partial()
+            child["management_error"] = management_errors[index]
         else:
-            columns = result["columns"]
-            management_rows.extend(result["rows"])
-            management_hints.extend(result["row_hints"])
             child["management_found"] = bool(result["rows"])
             child["management_status"] = "found" if child["management_found"] else "missing"
 
-    log_event("汇总北京移动查询结果", management_rows=len(management_rows), management_errors=failed_count)
+    retry_ports = [
+        child["child_port"] for child in children
+        if child["entry_status"] == "error" or child["management_status"] == "error"
+    ]
+    if retry_ports:
+        mark_operation_partial()
+    log_event("汇总北京移动查询结果", management_rows=len(management_rows), management_errors=len(management_errors),
+              needs_retry=len(retry_ports))
     return {
         "main_port": main_port,
         "child_ports": requested_children,
+        "max_rows": max_rows,
+        "retry_ports": retry_ports,
         "entry": {
             "main_port": main_port, "total": len(entry_rows), "columns": entry_columns,
-            "rows": entry_rows, "row_hints": entry_hints,
+            "rows": entry_rows, "row_hints": entry_hints, "source_total": source_total,
+            "limited": source_total > len(entry_rows),
         },
-        "entry_error": f"{len(entry_errors)} 个子端口录入查询未完成。" if entry_errors else None,
+        "entry_error": f"{len(entry_errors)} 个子端口录入重试后仍未完成。" if entry_errors else None,
         "management": {
             "main_port": main_port,
             "total": len(management_rows),
@@ -378,8 +422,8 @@ async def query_port_workflow(page: Page, main_port: str | None, *, child_ports:
             "rows": management_rows,
             "row_hints": management_hints,
             "target_count": len(eligible),
-            "queried_count": len(eligible) - failed_count,
+            "queried_count": len(eligible) - len(management_errors),
         },
-        "management_error": f"{failed_count} 个子端口管理查询未完成。" if failed_count else None,
+        "management_error": f"{len(management_errors)} 个子端口管理重试后仍未完成。" if management_errors else None,
         "children": children,
     }

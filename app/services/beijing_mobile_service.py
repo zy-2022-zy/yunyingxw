@@ -236,14 +236,15 @@ class BeijingMobileTaskService:
             return {"task_id": task_id, **result}
 
     async def read_port_status(
-        self, task_id: str, main_port: str | None, child_ports: list[str] | None = None
+        self, task_id: str, main_port: str | None, child_ports: list[str] | None = None, *, max_rows: int | None = None
     ) -> dict[str, Any]:
-        log_event("等待北京移动浏览器执行权", specified_children=len(child_ports or []), has_main=bool(main_port))
+        log_event("等待北京移动浏览器执行权", specified_children=len(child_ports or []),
+                  has_main=bool(main_port), max_rows=max_rows)
         async with self._session_lock:
             log_event("取得北京移动浏览器执行权")
             page = await self._port_query_page(task_id)
             try:
-                result = await query_port_workflow(page, main_port, child_ports=child_ports)
+                result = await query_port_workflow(page, main_port, child_ports=child_ports, max_rows=max_rows)
             except PortManagementError as exc:
                 raise HTTPException(502, str(exc)) from exc
             return {"task_id": task_id, **result}

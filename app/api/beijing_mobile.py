@@ -28,11 +28,14 @@ class PortManagementRequest(BaseModel):
 class PortStatusRequest(BaseModel):
     main_port: PortNumber | None = None
     child_ports: list[PortNumber] = Field(default_factory=list)
+    max_rows: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def validate_filters(self):
         if self.main_port is None and not self.child_ports:
             raise ValueError("请至少填写主端口号或一个子端口号。")
+        if self.max_rows is not None and (self.main_port is None or self.child_ports):
+            raise ValueError("最多查询条数仅适用于按主端口号查询。")
         return self
 
 
@@ -98,10 +101,13 @@ async def read_port_management(task_id: str, request: PortManagementRequest, res
 @router.post("/tasks/{task_id}/port-status")
 @router.post("/tasks/{task_id}/port-status/by-child")
 @router.post("/tasks/{task_id}/port-status/search")
+@router.post("/tasks/{task_id}/port-status/search/bounded")
 async def read_port_status(task_id: str, request: PortStatusRequest, response: Response):
     """按主端口号或多个子端口号查询录入，再核对校验通过的子端口。"""
     response.headers["Cache-Control"] = "no-store"
-    return await beijing_mobile_task_service.read_port_status(task_id, request.main_port, request.child_ports)
+    return await beijing_mobile_task_service.read_port_status(
+        task_id, request.main_port, request.child_ports, max_rows=request.max_rows
+    )
 
 
 @router.post("/tasks/{task_id}/end-session")

@@ -22,25 +22,8 @@
 .operator-tabs button[aria-selected=true]{border-bottom-color:#347bd8;color:#2365ba}
 .operator-tabs button:focus-visible{outline:2px solid #6da1e9;outline-offset:3px}
 .nav[hidden],.top-actions[hidden]{display:none}
-#page-beijing .bj-task{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;border:1px solid #e9eef5;border-radius:9px;padding:14px;margin-top:10px}
-#page-beijing .bj-task > div{min-width:0;overflow-wrap:anywhere}
-#page-beijing .bj-task .actions{margin-top:9px}
-#page-beijing .bj-task .btn{padding:7px 10px}
-#page-beijing .bj-task .muted{margin-top:5px}
-#page-beijing .bj-portal-actions{margin-top:0}
-#page-beijing .bj-advanced{margin-top:16px;color:#526174;font-size:12px}
-#page-beijing .bj-advanced summary{cursor:pointer}
-#page-beijing textarea{display:block;width:100%;min-height:80px;margin-top:12px;border:1px solid #dfe6ef;border-radius:8px;padding:10px 12px;resize:vertical;font:12px Consolas,monospace;color:#243244}
-#page-beijing .snapshot textarea{min-height:250px}
-#page-beijing .snapshot p{margin:8px 0}
-#page-beijing .page-options{display:grid;gap:8px}
-#page-beijing .page-options button{text-align:left;overflow-wrap:anywhere}
-#page-beijing #pagePicker,#page-beijing #snapshot,#page-beijing #portManagement{scroll-margin-top:82px}
-#portQueryResults{margin-top:14px}
-#portQueryResults h3{font-size:14px;margin:16px 0 9px}
-#entryResult td,#managementResult td{white-space:pre-wrap;overflow-wrap:anywhere}
-@media(max-width:650px){#page-beijing .bj-task{flex-direction:column}}
 </style>
+<link rel="stylesheet" href="/beijing-mobile.css?v=port-query-modes">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 </head>
 <body>
@@ -54,7 +37,7 @@
     <button data-page="records"><span class="ico" aria-hidden="true">▤</span>报备明细</button>
   </nav>
   <nav class="nav" id="beijing-nav" aria-label="北京移动功能" hidden>
-    <button data-page="beijing"><span class="ico" aria-hidden="true">⌕</span>DOM 采集</button>
+    <button data-page="beijing"><span class="ico" aria-hidden="true">⌕</span>端口报备查询</button>
   </nav>
   <nav class="nav" id="hangzhou-nav" aria-label="杭州电信功能" hidden>
     <button type="button" data-hz-view="report"><span class="ico" aria-hidden="true">↑</span>快速上报</button>
@@ -128,89 +111,134 @@
 </section>
 </div>
 <section class="page" id="page-beijing" role="tabpanel" aria-labelledby="tab-beijing" tabindex="0">
-    <div class="page-head">
-      <div><h1>北京移动 · 页面 DOM 采集</h1><p class="sub">在专用 Chrome 中登录，进入业务页面后即可采集。</p></div>
-    </div>
+    <header class="bj-page-head">
+      <h1>北京移动端口报备查询</h1>
+      <p>先查录入校验，通过后再查端口信息管理。</p>
+    </header>
 
-    <section class="panel">
-      <div class="panel-head"><h2>门户登录</h2></div>
-      <div class="actions bj-portal-actions">
-        <button class="btn primary" id="portalLogin" type="button">打开北京移动登录</button>
-        <button class="btn" id="portalQuery" type="button" aria-controls="portManagement" aria-expanded="false">查询端口信息</button>
+    <section class="bj-connection" aria-labelledby="bjLoginHeading">
+      <div class="bj-connection-body">
+        <div>
+          <h2 id="bjLoginHeading">北京移动门户</h2>
+          <p>连接北京移动 VPN 后，在专用 Chrome 登录并进入行业短信实名制系统。</p>
+        </div>
+        <button class="btn" id="portalLogin" type="button">打开门户 Chrome</button>
       </div>
       <div class="notice" id="notice" aria-live="polite"></div>
     </section>
 
-    <section class="panel" id="portManagement" hidden aria-labelledby="managementHeading">
-      <div class="panel-head"><h2 id="managementHeading">端口信息查询</h2></div>
-      <form class="toolbar" id="portManagementForm">
-        <div class="field">
-          <label for="managementMainPort">主端口号</label>
-          <input id="managementMainPort" type="text" maxlength="64" autocomplete="off">
+    <section class="panel bj-query" id="portManagement" aria-labelledby="managementHeading">
+      <div class="panel-head"><h2 id="managementHeading">查询条件</h2></div>
+      <fieldset class="bj-modes" id="portQueryModes">
+        <legend class="bj-visually-hidden">查询方式</legend>
+        <label><input type="radio" name="portQueryMode" value="main" checked>按主端口查询</label>
+        <label><input type="radio" name="portQueryMode" id="portModeChild" value="child">按子端口批量查询</label>
+      </fieldset>
+      <form id="portManagementForm">
+        <div class="bj-query-fields">
+          <div class="field">
+            <label for="managementMainPort">主端口号</label>
+            <input id="managementMainPort" type="text" maxlength="64" inputmode="numeric" autocomplete="off" placeholder="输入主端口号" required>
+          </div>
+          <div class="field">
+            <label for="managementMaxRows">最多查询条数 <span>（选填）</span></label>
+            <input id="managementMaxRows" type="number" min="1" step="1" placeholder="默认 100 条" aria-describedby="portLimitHint">
+            <small id="portLimitHint">留空默认查询 100 条。查询条数越多，耗时越长。</small>
+          </div>
         </div>
+        <div class="actions"><button class="btn primary" id="managementSubmit" type="submit">开始查询</button></div>
+      </form>
+      <form id="portChildForm">
         <div class="field">
           <label for="managementChildPorts">子端口号</label>
-          <textarea id="managementChildPorts" rows="2" aria-describedby="portQueryHint" placeholder="可粘贴多个，用换行、逗号或空格分隔"></textarea>
+          <textarea id="managementChildPorts" rows="3" spellcheck="false" aria-describedby="portChildHint" placeholder="粘贴一个或多个子端口号" required></textarea>
+          <small id="portChildHint">支持换行、逗号或空格分隔，重复号码会自动去重。</small>
         </div>
-        <button class="btn primary" id="managementSubmit" type="submit">查询</button>
+        <div class="actions"><button class="btn primary" id="childQuerySubmit" type="submit">开始查询</button></div>
       </form>
-      <p class="muted" id="portQueryHint">主端口号和子端口号至少填写一项。两项都填时，只查询指定主端口下的子端口。</p>
-      <div class="notice" id="managementNotice" aria-live="polite"></div>
-      <div id="portQueryResults" hidden>
-        <h3>子端口汇总</h3>
-        <div id="portSummary" class="table-wrap"></div>
-        <h3>端口信息录入</h3>
-        <div id="entryResult" class="table-wrap"></div>
-        <h3>端口信息管理</h3>
-        <div id="managementResult" class="table-wrap"></div>
-      </div>
+      <div class="notice" id="managementNotice" role="status"></div>
     </section>
 
-    <section class="panel">
-      <div class="panel-head"><h2>创建本地任务</h2></div>
-      <form id="taskForm">
-        <div class="form-grid">
-          <div class="field">
-            <label for="title">任务名称</label>
-            <input id="title" value="北京移动页面采集" maxlength="120">
-          </div>
-          <div class="field">
-            <label for="systemUrl">北京移动登录地址</label>
-            <input id="systemUrl" type="url" required value="https://4aportal.bmcc.com.cn/login/v1/#/login">
+    <section class="panel bj-results" id="portQueryResults" hidden aria-labelledby="portResultsHeading">
+      <div class="panel-head"><h2 id="portResultsHeading" tabindex="-1">查询结果</h2></div>
+      <p class="bj-result-scope" id="portResultScope"></p>
+      <div class="bj-result-filters" id="portResultFilters" role="group" aria-label="筛选子端口结果">
+        <button type="button" data-filter="all" aria-pressed="true"><span>全部子端口</span><strong>0</strong></button>
+        <button type="button" data-filter="failed" aria-pressed="false"><span>导入失败</span><strong>0</strong></button>
+        <button type="button" data-filter="retry" aria-pressed="false"><span>待补查</span><strong>0</strong></button>
+        <button type="button" data-filter="review" aria-pressed="false"><span>需确认</span><strong>0</strong></button>
+      </div>
+      <div id="portSummary" class="table-wrap" role="region" aria-label="子端口查询结果" tabindex="0"></div>
+      <details id="portRetrySection" class="bj-retry" hidden>
+        <summary id="portRetryHeading">待补查子端口</summary>
+        <div class="bj-detail-body">
+          <p id="portRetryStatus" aria-live="polite"></p>
+          <textarea id="portRetryList" rows="3" aria-labelledby="portRetryHeading" readonly></textarea>
+          <div class="actions">
+            <button class="btn" id="copyPortRetryList" type="button">复制号码</button>
+            <button class="btn" id="fillPortRetryList" type="button">填入子端口批量查询</button>
           </div>
         </div>
-        <details class="bj-advanced">
-          <summary>业务数据 JSON（可选）</summary>
-          <textarea id="bjPayload" aria-label="业务数据 JSON" spellcheck="false"></textarea>
-        </details>
-        <div class="actions"><button class="btn primary" id="submitBtn" type="submit">创建任务</button></div>
-      </form>
+      </details>
+      <details class="bj-result-detail">
+        <summary>端口信息录入原始记录 <span id="entryResultCount" class="bj-result-count"></span></summary>
+        <div class="table-wrap" id="entryResult" role="region" aria-label="端口信息录入原始记录" tabindex="0"></div>
+      </details>
+      <details class="bj-result-detail">
+        <summary>端口信息管理原始记录 <span id="managementResultCount" class="bj-result-count"></span></summary>
+        <div class="table-wrap" id="managementResult" role="region" aria-label="端口信息管理原始记录" tabindex="0"></div>
+      </details>
     </section>
 
-    <section class="panel">
-      <div class="panel-head">
-        <h2>任务列表 <span class="muted" id="taskCount">0 个任务</span></h2>
-        <button class="btn" id="refreshTasks" type="button">刷新任务</button>
-      </div>
-      <div id="tasks" class="empty">暂无任务</div>
-    </section>
+    <details id="beijingTools" class="bj-tools">
+      <summary>维护工具 <span>本地任务与 DOM 采集</span></summary>
+      <div class="notice" id="toolNotice" role="status"></div>
+      <section class="panel">
+        <div class="panel-head"><h2>创建本地任务</h2></div>
+        <form id="taskForm">
+          <div class="form-grid">
+            <div class="field">
+              <label for="title">任务名称</label>
+              <input id="title" value="北京移动页面采集" maxlength="120">
+            </div>
+            <div class="field">
+              <label for="systemUrl">北京移动登录地址</label>
+              <input id="systemUrl" type="url" required value="https://4aportal.bmcc.com.cn/login/v1/#/login">
+            </div>
+          </div>
+          <details class="bj-advanced">
+            <summary>业务数据 JSON（可选）</summary>
+            <textarea id="bjPayload" aria-label="业务数据 JSON" spellcheck="false"></textarea>
+          </details>
+          <div class="actions"><button class="btn primary" id="submitBtn" type="submit">创建任务</button></div>
+        </form>
+      </section>
 
-    <section class="panel" id="pagePicker" hidden aria-labelledby="pagePickerHeading">
-      <div class="panel-head"><h2 id="pagePickerHeading">选择要采集的页面</h2></div>
-      <div class="page-options" id="pageOptions"></div>
-    </section>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>任务列表 <span class="muted" id="taskCount">0 个任务</span></h2>
+          <button class="btn" id="refreshTasks" type="button">刷新任务</button>
+        </div>
+        <div id="tasks" class="empty">暂无任务</div>
+      </section>
 
-    <section class="panel snapshot" id="snapshot" hidden aria-labelledby="snapshotHeading">
-      <div class="panel-head"><h2 id="snapshotHeading">DOM 采集结果</h2></div>
-      <p id="snapshotMeta" role="status"></p>
-      <p class="muted">发送前请检查预览中的页面标题、控件标签和标识，按需脱敏。</p>
-      <textarea id="snapshotJson" readonly aria-label="DOM 采集结果 JSON" spellcheck="false"></textarea>
-      <div class="actions">
-        <button type="button" class="btn primary" id="copyDom">复制 JSON</button>
-        <button type="button" class="btn" id="downloadDom">下载 JSON</button>
-      </div>
-      <p class="muted" id="exportStatus" aria-live="polite"></p>
-    </section>
+      <section class="panel" id="pagePicker" hidden aria-labelledby="pagePickerHeading">
+        <div class="panel-head"><h2 id="pagePickerHeading">选择要采集的页面</h2></div>
+        <div class="page-options" id="pageOptions"></div>
+      </section>
+
+      <section class="panel snapshot" id="snapshot" hidden aria-labelledby="snapshotHeading">
+        <div class="panel-head"><h2 id="snapshotHeading">DOM 采集结果</h2></div>
+        <p id="snapshotMeta" role="status"></p>
+        <p class="muted">发送前请检查预览中的页面标题、控件标签和标识，按需脱敏。</p>
+        <textarea id="snapshotJson" readonly aria-label="DOM 采集结果 JSON" spellcheck="false"></textarea>
+        <div class="actions">
+          <button type="button" class="btn primary" id="copyDom">复制 JSON</button>
+          <button type="button" class="btn" id="downloadDom">下载 JSON</button>
+        </div>
+        <p class="muted" id="exportStatus" aria-live="polite"></p>
+      </section>
+    </details>
 </section>
 <section class="page" id="page-hangzhou" role="tabpanel" aria-labelledby="tab-hangzhou" tabindex="0">
   <header class="hz-hero">
@@ -342,7 +370,7 @@
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels = {home:"工作台", upload:"一键上传", query:"结果查询", records:"报备明细", beijing:"北京移动 DOM 采集", hangzhou:"杭州电信报备"};
+const labels = {home:"工作台", upload:"一键上传", query:"结果查询", records:"报备明细", beijing:"北京移动端口报备查询", hangzhou:"杭州电信报备"};
 const operatorTabs = [...document.querySelectorAll(".operator-tabs [role='tab']")];
 let operatorAPage = "home";
 
@@ -425,7 +453,7 @@ $("exportBtn").addEventListener("click",exportCsv);$("recordsExport").addEventLi
 
 $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new Date().toISOString().slice(0,10);
 </script>
-<script type="module" src="/beijing-mobile.js"></script>
+<script type="module" src="/beijing-mobile.js?v=port-query-modes"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 </body>
