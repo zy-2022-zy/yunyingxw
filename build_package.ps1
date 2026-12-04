@@ -99,25 +99,33 @@ foreach ($cache in $caches) {
 $batPath = Join-Path $pkgDir "启动.bat"
 $batContent = @"
 @echo off
+setlocal
 chcp 65001 >nul
-title 运营商报备自动化助手
-cd /d "%~dp0"
-
-if not exist "%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe" if not exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" if not exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" (
-    echo [警告] 未检测到 Google Chrome，请先安装 Chrome 再使用本工具。
+title Carrier Registration Workbench
+pushd "%~dp0" || (
+    echo Could not open the deployment folder. Extract the ZIP to a local drive first.
+    pause
+    exit /b 1
 )
 
-echo 请保持本窗口开启，按对应运营商的要求连接 VPN。
-echo 启动后请打开工作台：http://127.0.0.1:8000/
-echo 关闭本窗口即停止服务。
+if not exist "%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe" if not exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" if not exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" (
+    echo [Warning] Google Chrome was not detected. Install Chrome before using this tool.
+)
+
+echo Connect the carrier VPN if required. Keep this window open.
+echo Default workbench URL: http://127.0.0.1:8000/
 echo.
-runtime\python.exe -B run.py
+"runtime\python.exe" -B run.py
+set "SERVICE_EXIT_CODE=%errorlevel%"
+popd
 
 echo.
-echo 服务已退出。如上方有报错信息，请截图反馈。
+echo The service has stopped. If there is an error above, capture a screenshot for support.
 pause
+exit /b %SERVICE_EXIT_CODE%
 "@
-# cmd.exe 不识别带 BOM 的 bat，且需要 CRLF 换行。
+# 批处理保持 ASCII，避免 cmd.exe 在部分 Windows 环境下误解析 UTF-8 命令行。
+# 仍使用无 BOM 的 CRLF 文件，项目目录和程序日志可使用中文。
 $lineEnding = [Environment]::NewLine
 [IO.File]::WriteAllText($batPath, (($batContent -replace '\r?\n', $lineEnding) + $lineEnding), $utf8NoBom)
 
