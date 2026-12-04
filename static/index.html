@@ -195,7 +195,7 @@
         <div class="field bj-query-filename">
           <label for="managementPortalFilename">门户导入文件名 <span>（选填）</span></label>
           <input id="managementPortalFilename" type="text" maxlength="255" autocomplete="off" placeholder="文件历史中显示的完整文件名">
-          <small>填入文件名会先查导入状态。导入完成且无失败时，按所填子端口核对报备结果。</small>
+          <small>填入文件名会先查导入状态。导入完成后，按所填子端口核对失败原因和报备结果。</small>
         </div>
         <div class="actions"><button class="btn primary" id="childQuerySubmit" type="submit">开始查询</button></div>
       </form>
@@ -203,7 +203,7 @@
         <div class="field bj-query-filename">
           <label for="managementPortExcel">端口导入 Excel</label>
           <input id="managementPortExcel" name="port_file" type="file" accept=".xlsx" aria-describedby="portExcelHint" required>
-          <small id="portExcelHint">读取子端口号并去重，先查门户的文件导入状态。</small>
+          <small id="portExcelHint">先查文件导入状态，导入完成后按 Excel 内的子端口查询。校验通过的子端口会继续查报备结果。</small>
         </div>
         <div class="field bj-query-filename">
           <label for="managementExcelPortalFilename">门户导入文件名 <span>（选填）</span></label>
@@ -621,7 +621,7 @@ $("exportBtn").addEventListener("click", exportCsv);
 
 $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new Date().toISOString().slice(0,10);
 </script>
-<script type="module" src="/beijing-mobile.js?v=material-import-spacing"></script>
+<script type="module" src="/beijing-mobile.js?v=file-child-status"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js"></script>

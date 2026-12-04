@@ -310,11 +310,11 @@ async def _read_paginated_table(
 
 async def _query_port_table(
     page: Page, main_port: str | None, target_page: PortQueryPage, *, child_port: str | None = None,
-    batch_id: str | None = None, reset_filters: bool = True, max_rows: int | None = None,
+    reset_filters: bool = True, max_rows: int | None = None,
     entry_filters: EntryQueryFilters | None = None,
 ) -> dict:
-    if not (main_port or child_port or batch_id):
-        raise PortManagementError("请至少指定一个端口号或录入批次号。")
+    if not (main_port or child_port):
+        raise PortManagementError("请至少指定一个端口号。")
     if not is_business_page(page):
         raise PortManagementError("请先在专用 Chrome 中登录并进入行业短信实名制系统。")
 
@@ -336,15 +336,16 @@ async def _query_port_table(
             await form.get_by_role("button", name="重置", exact=True).click(timeout=5000)
             if target_page == ENTRY_PAGE:
                 await _clear_entry_status_filter(page, form)
+                batch_field = form.locator("li").filter(has=page.get_by_text("批次号", exact=True)).locator("input:visible")
+                if await batch_field.count() and await batch_field.input_value(timeout=3000):
+                    await batch_field.fill("", timeout=3000)
         if entry_filters:
             with log_step("核对录入创建月份", entry_month=int(entry_filters.month.replace("-", ""))):
                 await _set_entry_month(page, form, entry_filters.month)
             entry_filters.prepared = True
 
     filters = {"主端口号": main_port or "", "子端口号": child_port or ""}
-    if batch_id:
-        filters["批次号"] = batch_id
-    with log_step("填写并核对端口筛选", has_main=bool(main_port), has_child=bool(child_port), has_batch=bool(batch_id)):
+    with log_step("填写并核对端口筛选", has_main=bool(main_port), has_child=bool(child_port)):
         await _submit_table_search(page, form, filters)
     result = await _read_paginated_table(table, container.get_by_role("button", name="下一页", exact=True),
                                          set(filters), filters=filters, max_rows=max_rows)
@@ -406,8 +407,6 @@ async def _query_file_history(page: Page, filename: str, *, uploaded_at: str | N
             return {**history, "state": "processing", "message": "文件正在导入中，请稍后再查。"}
         if history["failed_count"] is None:
             return {**history, "state": "unknown", "message": "文件已处理完成，但门户未返回有效的失败条数。"}
-        if history["failed_count"] and not history["batch_id"]:
-            return {**history, "state": "unknown", "message": "文件有导入失败的记录，但门户未返回批次 ID，无法核对失败原因。"}
         return {**history, "state": "completed"}
 
 
@@ -532,28 +531,27 @@ async def query_port_workflow(
     """按文件历史或录入结果决定是否继续查询端口报备。"""
     requested_children = list(dict.fromkeys(child_ports or []))
     file_history = await _query_file_history(page, filename, uploaded_at=uploaded_at) if filename else None
-    entry_results = []
-    entry_errors_by_index = {}
     check_entry = file_history is None
     check_management = file_history is None
-    if file_history and file_history["state"] == "completed":
-        check_entry = file_history["failed_count"] > 0
-        check_management = not check_entry and bool(requested_children)
-        if not check_entry and not requested_children:
-            file_history["message"] = "文件已导入完成，失败 0 条。请提供文件中的子端口号以查询最终报备状态。"
+    query_main_port = main_port if file_history is None else None
+    if file_history is not None:
+        log_event("核对文件导入状态", reason=file_history["state"], success_count=file_history.get("success_count"),
+                  failed_count=file_history.get("failed_count"), child_count=len(requested_children))
+        if file_history["state"] == "completed":
+            check_management = bool(requested_children)
+            check_entry = check_management and file_history["failed_count"] > 0
+            if not requested_children:
+                file_history["message"] = "文件已导入完成。请提供文件中的子端口号以核对录入和报备结果。"
+            if check_entry:
+                history_month = re.match(r"[1-9]\d{3}-(?:0[1-9]|1[0-2])", file_history["created_at"])
+                if history_month:
+                    entry_month = history_month[0]
 
-    if check_entry and file_history:
-        history_month = re.match(r"[1-9]\d{3}-(?:0[1-9]|1[0-2])", file_history["created_at"])
-        if history_month:
-            entry_month = history_month[0]
-        batch = await _query_port_table(page, main_port, ENTRY_PAGE, batch_id=file_history["batch_id"],
-                                       entry_filters=EntryQueryFilters(entry_month) if entry_month else None)
-        entry_results = [batch]
-        if not batch["rows"]:
-            file_history["message"] = "文件历史显示有导入失败，但按批次号未查到录入记录，请核对创建年月。"
-    elif check_entry:
+    entry_results = []
+    entry_errors_by_index = {}
+    if check_entry:
         entry_results, entry_errors_by_index = await _query_items(
-            page, ENTRY_PAGE, [(main_port, port) for port in requested_children or [None]],
+            page, ENTRY_PAGE, [(query_main_port, port) for port in requested_children or [None]],
             max_rows=max_rows, entry_month=entry_month,
         )
     entry_errors = {requested_children[index]: message for index, message in entry_errors_by_index.items()}
@@ -562,6 +560,16 @@ async def query_port_workflow(
     entry_rows = [row for result in completed_entries for row in result["rows"]]
     entry_hints = [hint for result in completed_entries for hint in result["row_hints"]]
     source_total = sum(result.get("source_total", result["total"]) for result in completed_entries)
+    if check_entry and file_history and file_history["batch_id"]:
+        # 子端口可能有重复导入记录，用门户返回的批次标识核对归属，不将它作为查询条件。
+        file_batch = file_history["batch_id"]
+        matches = [(row, hints) for row, hints in zip(entry_rows, entry_hints, strict=True)
+                   if not row.get("批次号") or row["批次号"] == file_batch]
+        other_batch_rows = len(entry_rows) - len(matches)
+        entry_rows = [row for row, _ in matches]
+        entry_hints = [hints for _, hints in matches]
+        source_total -= other_batch_rows
+        log_event("核对录入记录的文件归属", matched_rows=len(matches), other_batch_rows=other_batch_rows)
     children = _summarize_children(entry_rows, entry_hints)
     if requested_children and (check_entry or check_management):
         by_port = {child["child_port"]: child for child in children}
@@ -571,7 +579,7 @@ async def query_port_workflow(
             if child is None:
                 child = {
                     "child_port": port,
-                    "main_ports": [main_port] if main_port else [],
+                    "main_ports": [query_main_port] if query_main_port else [],
                     "entry_status": "history_passed" if not check_entry else "error" if port in entry_errors else "missing",
                     "entry_statuses": [],
                     "entry_error": entry_errors.get(port),
@@ -585,10 +593,12 @@ async def query_port_workflow(
     log_event("完成录入校验汇总", entry_rows=len(entry_rows), child_count=len(children), eligible=len(eligible),
               source_total=source_total, limited=source_total > len(entry_rows),
               import_failed=sum(child["entry_status"] == "failed" for child in children), entry_errors=len(entry_errors))
-    lookups = [
-        (main_port or (child["main_ports"][0] if len(child["main_ports"]) == 1 else None), child["child_port"])
-        for child in eligible
-    ]
+    lookups = []
+    for child in eligible:
+        child_main = query_main_port
+        if file_history is None and not child_main and len(child["main_ports"]) == 1:
+            child_main = child["main_ports"][0]
+        lookups.append((child_main, child["child_port"]))
     management_results, management_errors = (await _query_items(page, MANAGEMENT_PAGE, lookups)) if lookups else ([], {})
     completed_management = [result for result in management_results if result is not None]
     columns = completed_management[0]["columns"] if completed_management else []

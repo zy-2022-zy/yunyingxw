@@ -235,7 +235,7 @@ function portView(child) {
   const management = child.management_status;
   const entryLabels = {
     failed: ["导入失败", "failed"],
-    history_passed: ["批次导入成功", "good"],
+    history_passed: ["文件导入成功", "good"],
     passed: ["校验通过", "good"],
     missing: ["未查到录入", "review"],
     error: ["录入待补查", "retry"]
@@ -249,12 +249,10 @@ function portView(child) {
   const outcome = entry === "failed" ? "failed"
     : entry === "error" || management === "error" ? "retry"
     : child.report_status === "failed" ? "report-failed"
-    : child.report_status === "success" ? "success"
-    : entry === "passed" && management === "skipped" ? "import-only" : "review";
+    : child.report_status === "success" ? "success" : "review";
   const notes = {
     failed: child.failure_reasons.join("\n") || "录入页未返回失败原因。",
     "report-failed": (child.report_failure_reasons || []).join("\n") || "门户未返回报备失败原因。",
-    "import-only": "按文件历史核对了本批次的录入结果。",
     retry: child.entry_error || child.management_error || "重试后仍未取得结果，可按子端口补查。",
     review: child.report_status === "review" ? "等待审核或上报结果。"
       : entry === "missing" ? "按本次条件未查到录入记录。"
@@ -324,8 +322,8 @@ $("portResultFilters").addEventListener("click", event => {
 
 function renderPortWorkflow(result) {
   const retryPorts = result.retry_ports || [];
-  const counts = {all: result.children.length, failed: 0, "report-failed": 0, success: 0, retry: 0, review: 0, "import-only": 0};
-  const priority = {failed: 0, "report-failed": 1, retry: 2, review: 3, "import-only": 4, success: 5};
+  const counts = {all: result.children.length, failed: 0, "report-failed": 0, success: 0, retry: 0, review: 0};
+  const priority = {failed: 0, "report-failed": 1, retry: 2, review: 3, success: 4};
   portViews = result.children.map(portView).sort((left, right) => priority[left.outcome] - priority[right.outcome]);
   for (const view of portViews) counts[view.outcome]++;
   for (const button of $("portResultFilters").querySelectorAll("button")) {
@@ -439,7 +437,7 @@ async function runPortQuery(submit, endpoint, filters, filename = "") {
   submit.textContent = "查询中…";
   $("portQueryResults").hidden = true;
   const excelMode = filters instanceof FormData;
-  const progress = excelMode ? "正在读取 Excel 并查询文件导入状态。" : filters.portal_filename ? "正在查询文件历史及导入状态。"
+  const progress = excelMode ? "正在读取 Excel 子端口并核对文件导入状态。" : filename || filters.portal_filename ? "正在查询文件导入状态及子端口结果。"
     : "正在查询 " + entryMonth + " 创建的录入记录，并核对管理页。";
   show(progress + "遇到单条超时会先查其他号码，最后再补查。", "info", noticeId);
   try {
