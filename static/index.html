@@ -17,7 +17,7 @@
 @media(max-width:900px){.shell{grid-template-columns:205px 1fr}.content{padding:24px 20px}.topbar{padding:0 20px}.stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){.shell{display:block}.sidebar{padding:12px;gap:12px}.brand{padding:4px}.nav-label,.side-foot{display:none}.nav{grid-template-columns:repeat(4,1fr);gap:4px}#beijing-nav{grid-template-columns:1fr}.nav button{justify-content:center;padding:9px 4px;flex-direction:column;gap:4px;font-size:10px}.nav .ico{font-size:15px}.topbar{height:52px;padding:0 14px}.content{padding:20px 13px}.page-head h1{font-size:20px}.stats{gap:9px}.stat{padding:13px}.stat strong{font-size:22px}.stat small{font-size:10px}.quick-grid,.form-grid{grid-template-columns:1fr}.field.full{grid-column:auto}.panel{padding:15px}.status-pill{font-size:10px;padding:6px 9px}}
 
-.operator-tabs{display:flex;gap:20px;border-bottom:1px solid #dfe6ef;margin-bottom:22px}
+.operator-tabs{display:flex;flex-wrap:wrap;gap:0 clamp(8px,2vw,20px);border-bottom:1px solid #dfe6ef;margin-bottom:22px}
 .operator-tabs button{border:0;border-bottom:2px solid transparent;background:none;color:#526174;padding:10px 4px;font-weight:650;font-size:14px}
 .operator-tabs button[aria-selected=true]{border-bottom-color:#347bd8;color:#2365ba}
 .operator-tabs button:focus-visible{outline:2px solid #6da1e9;outline-offset:3px}
@@ -25,6 +25,7 @@
 </style>
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
+<link rel="stylesheet" href="/shanghai-mobile.css">
 </head>
 <body>
 <div class="shell">
@@ -41,6 +42,12 @@
   <nav class="nav" id="hangzhou-nav" aria-label="杭州电信功能" hidden>
     <button type="button" data-hz-view="report"><span class="ico" aria-hidden="true">↑</span>快速上报</button>
     <button type="button" data-hz-view="live"><span class="ico" aria-hidden="true">⌕</span>运营商查询</button>
+  </nav>
+  <nav class="nav" id="shanghai-nav" aria-label="上海移动功能" hidden>
+    <button type="button" data-sh-view="overview" aria-controls="sh-overview" class="active" aria-current="page"><span class="ico" aria-hidden="true">▦</span>工作台</button>
+    <button type="button" data-sh-view="upload" aria-controls="sh-upload"><span class="ico" aria-hidden="true">↑</span>上报</button>
+    <button type="button" data-sh-view="query" aria-controls="sh-query"><span class="ico" aria-hidden="true">⌕</span>状态查询</button>
+    <button type="button" data-sh-view="ledger" aria-controls="sh-ledger"><span class="ico" aria-hidden="true">▤</span>报备台账</button>
   </nav></div>
   <div class="side-foot">运营商报备自动化助手<br>本机服务 · 数据来自当前浏览器会话</div>
 </aside>
@@ -51,6 +58,7 @@
   <button type="button" id="tab-operator-a" role="tab" aria-selected="true" aria-controls="operator-a-panel">广东移动</button>
   <button type="button" id="tab-beijing" role="tab" aria-selected="false" aria-controls="page-beijing" data-operator-hash="#beijing-mobile" tabindex="-1">北京移动</button>
   <button type="button" id="tab-hangzhou" role="tab" aria-selected="false" aria-controls="page-hangzhou" data-operator-hash="#hangzhou-telecom" tabindex="-1">杭州电信</button>
+  <button type="button" id="tab-shanghai" role="tab" aria-selected="false" aria-controls="page-shanghai" data-operator-hash="#shanghai-mobile" tabindex="-1">上海移动</button>
 </div>
 <div id="operator-a-panel" role="tabpanel" aria-labelledby="tab-operator-a" tabindex="0">
 <section class="page" id="page-upload" aria-labelledby="gdUploadHeading">
@@ -431,18 +439,87 @@
     <div class="hz-actions" id="hz-correction" hidden><button class="btn primary" id="hz-correct" type="button">带回表单修改</button></div>
   </dialog>
 </section>
+<section class="page" id="page-shanghai" role="tabpanel" aria-labelledby="tab-shanghai" tabindex="0">
+  <header class="report-page-head"><h1 id="sh-heading" tabindex="-1">上海移动工作台</h1></header>
+  <section class="sh-connection" aria-labelledby="sh-loginHeading">
+    <div class="sh-connection-row">
+      <div><h2 id="sh-loginHeading">上海移动门户</h2><p>在专用 Chrome 依次登录政企网厅和合作伙伴自维护系统。</p></div>
+      <button class="btn" id="sh-openBrowser" type="button">打开门户 Chrome</button>
+    </div>
+    <div class="notice" id="sh-browserNotice" role="status"></div>
+    <div class="notice" id="sh-configNotice" role="status"></div>
+  </section>
+  <section id="sh-overview" aria-label="上海移动工作台">
+    <div class="grid stats" id="sh-statCards"></div>
+    <div class="panel" aria-labelledby="sh-lastTaskHeading">
+      <div class="panel-head"><h2 id="sh-lastTaskHeading">最近一次操作</h2><span class="muted" id="sh-lastQueryTime"></span></div>
+      <div id="sh-lastTask" class="muted">上传或查询后会显示结果摘要。</div>
+    </div>
+  </section>
+  <section id="sh-upload" hidden aria-label="上海移动上报">
+    <div class="panel">
+      <div class="panel-head"><h2>批量上报</h2><span class="muted">单文件最大 50 MB</span></div>
+      <form id="sh-uploadForm">
+        <div class="form-grid" id="sh-uploadFields"></div>
+        <div class="actions"><button class="btn primary" id="sh-uploadBtn" type="submit" disabled>开始上传</button><button class="btn" type="reset">重置</button></div>
+      </form>
+      <div class="notice" id="sh-uploadNotice" role="status"></div>
+    </div>
+  </section>
+  <section id="sh-query" hidden aria-label="上海移动状态查询">
+    <div class="panel">
+      <div class="panel-head"><h2>查询台账状态</h2></div>
+      <form id="sh-queryForm">
+        <div class="form-grid" id="sh-queryFields"></div>
+        <div class="actions"><button class="btn primary" id="sh-queryBtn" type="submit" disabled>开始查询</button></div>
+      </form>
+      <div class="notice" id="sh-queryNotice" role="status"></div>
+    </div>
+    <div class="panel" id="sh-adHocPanel">
+      <div class="panel-head"><h2>临时查询</h2><span class="muted">按端口查询页面状态，不写台账</span></div>
+      <form id="sh-adHocForm">
+        <div class="form-grid">
+          <div class="field"><span class="muted">查询方式</span>
+            <div class="sh-modes" id="sh-adHocMode" aria-label="端口查询方式">
+              <button type="button" class="btn active" data-mode="main" aria-pressed="true">主端口号</button>
+              <button type="button" class="btn" data-mode="sub" aria-pressed="false">子端口号</button>
+            </div>
+          </div>
+          <div class="field" id="sh-adHocMainField"><label for="sh-adHocMain">主端口号</label><input id="sh-adHocMain" type="text" inputmode="numeric" autocomplete="off"></div>
+          <div class="field" id="sh-adHocSubField" hidden><label for="sh-adHocSub">子端口号</label><input id="sh-adHocSub" type="text" inputmode="numeric" autocomplete="off"></div>
+        </div>
+        <div class="actions"><button class="btn primary" type="submit" id="sh-adHocBtn" disabled>临时查询</button><button class="btn" type="button" id="sh-adHocClear">清空</button><span class="muted" id="sh-adHocHint">查询该主端口下的全部记录。</span></div>
+      </form>
+      <div class="notice" id="sh-adHocNotice" role="status"></div>
+      <div id="sh-adHocHistory"></div>
+      <div id="sh-adHocResult"></div>
+    </div>
+  </section>
+  <section id="sh-ledger" hidden aria-label="上海移动报备台账">
+    <div class="panel">
+      <div class="panel-head"><div><h2>报备台账</h2><p class="muted" id="sh-ledgerSummary" aria-live="polite">正在读取台账…</p></div><button class="btn" id="sh-refreshLedger" type="button">刷新台账</button></div>
+      <div id="sh-ledgerView" class="empty">暂无台账记录。</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div><h2 id="sh-resultHeading">本次操作明细</h2><p class="muted" id="sh-recordCount"></p></div><button class="btn" id="sh-exportBtn" type="button" disabled>导出 Excel</button></div>
+      <div class="notice" id="sh-resultNotice" role="status"></div>
+      <div class="notice" id="sh-exportNotice" role="status"></div>
+      <div id="sh-recordsTable" class="empty">上传或查询后会显示明细。</div>
+    </div>
+  </section>
+</section>
 </div>
 </main>
 </div>
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备"};
+const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台"};
 const operatorTabs = [...document.querySelectorAll(".operator-tabs [role='tab']")];
 let operatorAPage = "query";
 
 function go(name) {
-  if (name !== "beijing" && name !== "hangzhou") operatorAPage = name;
+  if (name === "query" || name === "upload") operatorAPage = name;
   document.querySelectorAll(".page").forEach(page => {
     page.classList.toggle("active", page.id === "page-" + name);
   });
@@ -454,6 +531,7 @@ function go(name) {
   });
   $("crumb").textContent = labels[name];
   if (name === "beijing") $("page-beijing").dispatchEvent(new Event("beijing-tab-shown"));
+  if (name === "shanghai") $("page-shanghai").dispatchEvent(new Event("shanghai-tab-shown"));
 }
 
 function syncOperator() {
@@ -464,6 +542,7 @@ function syncOperator() {
   $("operator-a-status").hidden = !isOperatorA;
   $("beijing-nav").hidden = selectedTab.id !== "tab-beijing";
   $("hangzhou-nav").hidden = selectedTab.id !== "tab-hangzhou";
+  $("shanghai-nav").hidden = selectedTab.id !== "tab-shanghai";
   for (const tab of operatorTabs) {
     const selected = tab === selectedTab;
     tab.setAttribute("aria-selected", String(selected));
@@ -545,5 +624,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/beijing-mobile.js?v=material-import-spacing"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
+<script type="module" src="/shanghai-mobile.js"></script>
 </body>
 </html>

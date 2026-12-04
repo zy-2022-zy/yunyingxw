@@ -29,6 +29,10 @@ _OPERATIONS = {
     ("GET", "/api/page/table/query"): ("广东移动", "批量处理结果查询"),
     ("GET", "/api/page/table/query-failures"): ("广东移动", "批量处理结果解析"),
     ("POST", "/api/beijing-mobile/login"): ("北京移动", "打开门户"),
+    ("POST", "/api/sh/port/batch-import"): ("上海移动", "批量上报"),
+    ("GET", "/api/sh/port/sync-status"): ("上海移动", "台账状态查询"),
+    ("GET", "/api/sh/port/ad-hoc-query"): ("上海移动", "端口临时查询"),
+    ("GET", "/api/sh/port/browser-wakeup"): ("上海移动", "打开门户"),
     ("POST", "/api/hangzhou-telecom/query"): ("杭州电信", "端口查询"),
 }
 _BEIJING_OPERATIONS = {

@@ -1,0 +1,231 @@
+"""运营商注册表。
+
+项目里的不同运营商业务逻辑完全独立，但对外接口形态保持一致。
+本模块只负责「有哪些运营商、各自叫什么、接口路径是什么、界面长什么样」，
+不含任何业务逻辑。
+
+各运营商的具体实现放在 app/operators/<operator_id>/ 下，彼此不互相引用。
+
+已有注册项继续对外提供通用接口和界面描述。上海移动前端使用其中的
+表单和字段配置，其他运营商可在同一工作台提供专用页面。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class FormField:
+    """一个表单字段的描述。"""
+
+    name: str
+    label: str
+    #: text / password / file / date / select
+    type: str = "text"
+    required: bool = False
+    #: 是否独占一整行。
+    full: bool = False
+    #: file 类型时的 accept 属性。
+    accept: str = ""
+    placeholder: str = ""
+    hint: str = ""
+    #: select 类型的选项，元素为 (value, label)。
+    options: tuple[tuple[str, str], ...] = ()
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "label": self.label,
+            "type": self.type,
+            "required": self.required,
+            "full": self.full,
+            "accept": self.accept,
+            "placeholder": self.placeholder,
+            "hint": self.hint,
+            "options": [{"value": v, "label": lb} for v, lb in self.options],
+        }
+
+
+@dataclass(frozen=True)
+class StatCard:
+    """统计卡片的描述。"""
+
+    key: str
+    label: str
+    tip: str
+
+    def to_dict(self) -> dict:
+        return {"key": self.key, "label": self.label, "tip": self.tip}
+
+
+@dataclass(frozen=True)
+class OperatorInfo:
+    """一个运营商的对外描述。"""
+
+    id: str
+    name: str
+    #: 批量导入接口的完整路径，例如 "/api/sh/port/batch-import"。
+    upload_path: str
+    #: 查询核对接口的完整路径；为空表示该功能尚未开发。
+    query_path: str
+    #: 查询接口的 HTTP 方法。
+    query_method: str = "POST"
+    #: 临时查询接口（按端口直接查页面状态，不写台账）；为空表示不支持。
+    ad_hoc_path: str = ""
+    #: 是否需要人工完成短信验证码登录（True 表示接口不接收账号密码）。
+    manual_login: bool = True
+    #: 该运营商支持的能力集合。
+    capabilities: tuple[str, ...] = field(default_factory=tuple)
+    #: 一键上传页的字段描述。
+    upload_fields: tuple[FormField, ...] = ()
+    #: 结果查询页的字段描述。
+    query_fields: tuple[FormField, ...] = ()
+    #: 结果表格的列描述，元素为 (表头, 数据键)。
+    result_columns: tuple[tuple[str, str], ...] = ()
+    #: 工作台统计卡片。
+    stat_cards: tuple[StatCard, ...] = ()
+    #: 各页面的补充说明，元素为 (页面标识, 说明文本)。
+    notes: tuple[tuple[str, str], ...] = ()
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "upload_path": self.upload_path,
+            "query_path": self.query_path,
+            "query_method": self.query_method,
+            "ad_hoc_path": self.ad_hoc_path,
+            "manual_login": self.manual_login,
+            "capabilities": list(self.capabilities),
+            "upload_fields": [f.to_dict() for f in self.upload_fields],
+            "query_fields": [f.to_dict() for f in self.query_fields],
+            "result_columns": [{"label": lb, "key": k} for lb, k in self.result_columns],
+            "stat_cards": [c.to_dict() for c in self.stat_cards],
+            "notes": {page: text for page, text in self.notes},
+        }
+
+
+_GD_UPLOAD_FIELDS = (
+    FormField("url", "运营商系统登录地址 *", "text", True, full=True,
+              placeholder="http://或https://运营商系统登录地址"),
+    FormField("username", "登录账号 *", "text", True,
+              placeholder="请输入运营商系统账号"),
+    FormField("password", "登录密码 *", "password", True,
+              placeholder="请输入登录密码"),
+    FormField("excel_file", "批量导入 Excel *", "file", True,
+              accept=".xls,.xlsx", hint="支持 .xls、.xlsx"),
+    FormField("attachment_file", "业务附件 *", "file", True,
+              accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,.rar,.jpg,.jpeg,.png",
+              hint="支持 PDF、Office、压缩包及常见图片"),
+)
+
+_GD_QUERY_FIELDS = (
+    FormField("url", "运营商系统登录地址 *", "text", True, full=True,
+              placeholder="http://或https://运营商系统登录地址"),
+    FormField("username", "登录账号 *", "text", True,
+              placeholder="请输入运营商系统账号"),
+    FormField("password", "登录密码 *", "password", True,
+              placeholder="请输入登录密码"),
+    FormField("start_date", "开始日期", "date", True),
+    FormField("end_date", "结束日期", "date", True),
+)
+
+_SH_UPLOAD_FIELDS = (
+    FormField("excel_file", "待报备数据 Excel *", "file", True,
+              accept=".xls,.xlsx", hint="真实发送端口报送模板，.xls / .xlsx"),
+    FormField("attachment_file", "授权书 ZIP *", "file", True,
+              accept=".zip", hint="码号证书或合同授权书压缩包"),
+    FormField("skip_import", "导入方式", "select", False, full=True,
+              hint="登记后的文件可在「状态查询」核对审批和同步结果",
+              options=(("false", "导入并登记台账"),
+                       ("true", "仅登记台账"))),
+)
+
+OPERATORS: dict[str, OperatorInfo] = {
+    "gd_mobile": OperatorInfo(
+        id="gd_mobile",
+        name="广东移动",
+        upload_path="/api/product-order/batch-import",
+        query_path="/api/pipeline/report-status",
+        query_method="POST",
+        manual_login=False,
+        capabilities=("batch_import", "verify_status"),
+        upload_fields=_GD_UPLOAD_FIELDS,
+        query_fields=_GD_QUERY_FIELDS,
+        result_columns=(
+            ("文件名", "文件名"),
+            ("接入端口号", "接入端口号"),
+            ("核验状态", "核验状态"),
+            ("申请状态", "申请状态"),
+            ("订购关系报备标志", "订购关系报备标志"),
+            ("错误码", "错误码"),
+            ("错误原因", "错误原因"),
+        ),
+        stat_cards=(
+            StatCard("sTotal", "本次查询记录数", "最近一次查询结果"),
+            StatCard("sSuccess", "最终成功", "订购关系报备成功"),
+            StatCard("sFailed", "申请/导入失败", "包含导入失败与申请失败"),
+            StatCard("sPending", "待跟进", "运营商审核或同步中"),
+        ),
+        notes=(
+            ("upload", "1. 请先按客户要求手动连接对应 VPN。<br>2. 每次任务会启动/连接专用 Chrome，任务结束后自动关闭浏览器。<br>3. 密码仅用于本次登录请求，不会在页面中保存到任务记录。<br>4. 返回“提交成功”代表已完成网页上传确认，不代表运营商最终审核通过。"),
+            ("query", "按状态时间范围查询批量处理结果，并联动订购关系和产品订购申请进行最终状态核验。"),
+            ("records", "查看最近一次查询返回的全部父文件及子项核验结果。"),
+            ("uploadSub", "填写运营商系统登录信息并上传两个业务文件，系统将调用本机 Chrome 自动完成提交。"),
+        ),
+    ),
+    "sh_mobile": OperatorInfo(
+        id="sh_mobile",
+        name="上海移动",
+        upload_path="/api/sh/port/batch-import",
+        query_path="/api/sh/port/sync-status",
+        query_method="GET",
+        ad_hoc_path="/api/sh/port/ad-hoc-query",
+        manual_login=True,
+        capabilities=("batch_import", "verify_status", "ledger", "ad_hoc"),
+        upload_fields=_SH_UPLOAD_FIELDS,
+        query_fields=(
+            FormField("filename", "指定文件（可选）", "text", False, full=True,
+                      placeholder="留空则复查台账中全部未达终态的记录",
+                      hint="查询对象只有待审核、空值、同步中的记录；上传失败与同步成功不再查"),
+        ),
+        result_columns=(
+            ("序号", "序号"),
+            ("真实发送端口号", "真实发送端口号"),
+            ("状态", "状态"),
+            ("端口类型", "端口类型"),
+            ("企业名称", "企业名称"),
+            ("操作类型", "操作类型"),
+            ("审批状态", "审批状态"),
+            ("同步集团时间", "同步集团时间"),
+            ("同步网关时间", "同步网关时间"),
+            ("集团回执", "集团回执"),
+            ("网关回执", "网关回执"),
+            ("上报时间", "上报时间"),
+            ("失败原因", "失败原因"),
+        ),
+        stat_cards=(
+            StatCard("sTotal", "台账记录总数", "所有文件累计的明细条数"),
+            StatCard("sSuccess", "同步成功", "已达终态，不再纳入查询"),
+            StatCard("sFailed", "上传失败", "未进入同步阶段，不再纳入查询"),
+            StatCard("sPending", "待复查", "待审核 / 空值 / 同步中"),
+        ),
+        notes=(
+            ("upload", "1. 点「开始上传」后系统会<b>自动唤起浏览器</b>，无需事先手动启动。<br>2. 上海移动需连续完成两段登录（政企网厅 → 合作伙伴自维护系统），均由人工在浏览器中完成短信验证码；系统会等待并自动继续。<br>3. 任务不会关闭浏览器，登录态会保留；业务页若被关闭需重新登录才能再次打开。<br>4. 上传结果会写入报备台账，后续「结果查询」据此复查。"),
+            ("records", "查看报备台账：按文件分组，逐条展示真实发送端口号、状态、集团回执与网关回执两栏的取值及状态变更历史。"),
+            ("uploadSub", "上传待报备数据 Excel 与授权书 ZIP，系统将调用本机 Chrome 完成导入，并逐条核对上传结果，确认是否真正上传成功。"),
+        ),
+    ),
+}
+
+
+def list_operators() -> list[dict[str, Any]]:
+    """所有已注册的运营商，供前端切换器渲染。"""
+    return [info.to_dict() for info in OPERATORS.values()]
+
+
+def get_operator(operator_id: str) -> OperatorInfo:
+    """按 id 取运营商；未注册时抛 KeyError。"""
+    return OPERATORS[operator_id]

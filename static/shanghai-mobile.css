@@ -1,0 +1,20 @@
+#page-shanghai { --bj-ink: #172b43; }
+#page-shanghai [hidden] { display: none !important; }
+#page-shanghai .panel-head h2 { color: var(--bj-ink); font-size: 17px; }
+#page-shanghai .panel-head p { margin: 5px 0 0; }
+.sh-connection { margin-bottom: 18px; padding: 15px 18px; border: 1px solid #d4e3f8; border-left: 4px solid #3d79cc; border-radius: 10px; background: #edf4ff; }
+.sh-connection-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.sh-connection h2 { margin: 0; color: var(--bj-ink); font-size: 15px; }
+.sh-connection p { margin: 5px 0 0; color: #52647a; font-size: 14px; }
+#page-shanghai select { width: 100%; padding: 10px 12px; color: #243244; border: 1px solid #dfe6ef; border-radius: 8px; background: #fff; font: inherit; font-size: 13px; }
+.sh-modes { display: flex; flex-wrap: wrap; gap: 6px; }
+.sh-modes .active { border-color: #a7c5ed; background: #edf4ff; color: #2056a5; }
+.sh-ledger-controls, .sh-history { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sh-history { margin: 14px 0; }
+.sh-history .btn { color: #2056a5; padding: 6px 9px; }
+.sh-ledger-controls .btn { padding: 4px 8px; }
+.sh-status-history { max-width: 280px; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  #shanghai-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #page-shanghai .file-title { flex-wrap: wrap; }
+}
