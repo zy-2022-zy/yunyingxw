@@ -180,7 +180,7 @@ async def import_ports(
     consent_excel: Annotated[UploadFile | None, File()] = None,
     consent_zip: Annotated[UploadFile | None, File()] = None,
 ):
-    """导入选传材料，回填运营商文件名后提交局数据端口文件。"""
+    """导入选传材料，回填运营商文件名后提交真实发送端口文件。"""
     response.headers["Cache-Control"] = "no-store"
     return await beijing_mobile_task_service.import_ports(
         task_id, port_file, signature_excel, signature_zip, consent_excel, consent_zip,

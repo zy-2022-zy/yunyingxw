@@ -1,4 +1,4 @@
-"""在业务人员已登录的北京移动页面操作材料和局数据端口导入。"""
+"""在业务人员已登录的北京移动页面操作材料和真实发送端口文件导入。"""
 
 import asyncio
 import json
@@ -67,7 +67,9 @@ MATERIAL_FORM_REJECTION = re.compile(
     re.I,
 )
 MATERIAL_BUSY_TEXT = re.compile(r"^(?:正在)?(?:上传|处理|读取|校验)(?:中|文件中)[\s.…]*$")
-PORT_FILE_BUTTON = "局数据端口文件导入"
+PORT_FILE_TYPE = "真实发送端口文件"
+PORT_FILE_BUTTON = f"{PORT_FILE_TYPE}导入"
+PORT_FILE_BUTTON_SELECTOR = ".to-button-import > button.to-button:visible"
 
 
 @dataclass
@@ -137,9 +139,7 @@ async def open_material_page(page: Page, kind: MaterialPage) -> Locator:
     _assert_business_page(page)
     current = urlsplit(page.url)
     table = _material_table(page, kind)
-    upload_form = page.locator(".to-upload:visible").or_(
-        _port_import_button(page)
-    )
+    upload_form = page.locator(".to-upload:visible").or_(_port_import_panel_controls(page))
     with _material_step("打开材料业务页面", f"无法打开「{kind.label}」的门户页面。"):
         if current.fragment != kind.fragment:
             await page.goto(current._replace(fragment=kind.fragment).geturl(), wait_until="domcontentloaded", timeout=15000)
@@ -694,19 +694,19 @@ async def upload_materials(
         return result
 
 
-async def _wait_for_port_import_panel(button: Locator, metrics: dict) -> None:
+async def _wait_for_port_import_panel(control: Locator, metrics: dict) -> None:
     last_layout = None
     async with asyncio.timeout(8):
         while True:
-            layout = await button.evaluate(
-                """button => {
-                    const panel = button.closest('.to-gridItem-side') || button.closest('.to-boxContent') || button;
+            layout = await control.evaluate(
+                """field => {
+                    const panel = field.closest('.to-gridItem-side') || field.closest('.to-boxContent') || field;
                     const rect = panel.getBoundingClientRect();
-                    const control = button.getBoundingClientRect();
+                    const control = field.getBoundingClientRect();
                     const width = document.documentElement.clientWidth;
                     const visible = Math.max(0, Math.min(rect.right, width) - Math.max(rect.left, 0));
                     let animating = false;
-                    for (let el = button; el; el = el.parentElement) {
+                    for (let el = field; el; el = el.parentElement) {
                         animating ||= el.getAnimations().some(animation =>
                             (animation.pending || animation.playState === 'running') &&
                             Number.isFinite(animation.effect?.getComputedTiming().endTime));
@@ -715,7 +715,7 @@ async def _wait_for_port_import_panel(button: Locator, metrics: dict) -> None:
                         panel_left_px: Math.round(rect.left),
                         panel_width_px: Math.round(rect.width),
                         panel_visible_width_px: Math.round(visible),
-                        button_left_px: Math.round(control.left),
+                        control_left_px: Math.round(control.left),
                         panel_animating: animating,
                         panel_in_view: visible > 0 && visible >= Math.min(rect.width, width) - 2 &&
                             control.left >= -2 && control.right <= width + 2
@@ -735,7 +735,7 @@ async def _port_file_picker(page: Page, button: Locator, prompt: Locator, metric
     dialog_field = dialog.locator('input[type="file"]:enabled')
     dialog_trigger = dialog.get_by_role("button", name=re.compile(r"^(?:选择|浏览)(?:文件)?$"))
     widget = button.locator("xpath=ancestor::*[contains(@class,'to-button-import')][1]")
-    widget_trigger = widget.locator("button:visible").filter(has_not_text="局数据端口文件导入")
+    widget_trigger = widget.locator("button:visible").filter(has_not_text=PORT_FILE_BUTTON)
     await prompt.or_(dialog_field).or_(dialog_trigger).or_(widget_trigger).first.wait_for(state="attached", timeout=5000)
 
     prompt_count = await prompt.count()
@@ -765,23 +765,45 @@ async def _port_file_picker(page: Page, button: Locator, prompt: Locator, metric
     if trigger_count != 1:
         if field_count == 1:
             return fields
-        raise PortalImportError("已打开局数据端口导入窗口，未定位到唯一的文件选择控件。")
+        raise PortalImportError("已打开真实发送端口文件导入窗口，未定位到唯一的文件选择控件。")
     _assert_business_page(page)
     async with page.expect_file_chooser(timeout=6000) as pending:
         await trigger.click(timeout=5000)
     return await pending.value
 
 
-def _port_import_button(page: Page) -> Locator:
-    return _portal_button(page, PORT_FILE_BUTTON, selector=".to-button-import > button.to-button:visible")
+def _port_file_type_field(page: Page) -> Locator:
+    return page.locator("li").filter(has=page.get_by_text("文件类型", exact=True)).locator(".to-select:visible")
 
 
 def _port_import_prompt(page: Page) -> Locator:
     return page.get_by_placeholder("请选择要导入的文件", exact=True).and_(page.locator(":visible"))
 
 
+def _port_import_panel_controls(page: Page) -> Locator:
+    return _port_file_type_field(page).or_(_port_import_prompt(page)).or_(
+        _portal_button(page, PORT_FILE_BUTTON, selector=PORT_FILE_BUTTON_SELECTOR)
+    ).or_(_portal_button(page, "局数据端口文件导入", selector=PORT_FILE_BUTTON_SELECTOR))
+
+
+async def _select_port_file_type(page: Page, field: Locator) -> Locator:
+    button = _portal_button(page, PORT_FILE_BUTTON, selector=PORT_FILE_BUTTON_SELECTOR)
+    selected = field.filter(has_text=re.compile(rf"^\s*{PORT_FILE_TYPE}\s*$"))
+    with _material_step("选择真实发送端口文件", "未能确认「真实发送端口文件」类型，端口 Excel 尚未提交。") as step:
+        changed = not await selected.count()
+        if changed:
+            await field.click(timeout=5000)
+            option = page.get_by_text(PORT_FILE_TYPE, exact=True).and_(page.locator(":visible"))
+            await option.click(timeout=5000)
+            await selected.wait_for(state="visible", timeout=5000)
+        await button.wait_for(state="visible", timeout=8000)
+        await _wait_for_port_import_panel(button, step)
+        step["changed_file_type"] = changed
+    return button
+
+
 async def close_port_import_panel(page: Page) -> None:
-    panel_controls = _port_import_button(page).or_(_port_import_prompt(page))
+    panel_controls = _port_import_panel_controls(page)
     if not await panel_controls.count():
         return
     with _material_step("退出端口文件导入面板", "门户导入面板仍未关闭，请在 Chrome 中点击「文件导入」左侧的返回箭头。"):
@@ -803,33 +825,32 @@ async def close_port_import_panel(page: Page) -> None:
 
 async def upload_port_file(page: Page, workbook: Path, *, before_send: Callable[[], None]) -> dict:
     _assert_business_page(page)
-    button = _port_import_button(page)
     with _material_step("进入端口信息录入页", "未能进入门户的「端口信息录入」页面。"):
         url = urlsplit(page.url)
         if url.fragment != ENTRY_PAGE.fragment:
             await page.goto(url._replace(fragment=ENTRY_PAGE.fragment).geturl(),
                             wait_until="domcontentloaded", timeout=15000)
         _assert_business_page(page)
-    if not await button.count():
+    prompt = _port_import_prompt(page)
+    if await prompt.count():
+        await close_port_import_panel(page)
+    if not await _port_import_panel_controls(page).count():
         table = page.locator(TABLE_SELECTOR).filter(
             has=page.get_by_role("columnheader", name=ENTRY_PAGE.identifying_column, exact=True)
         )
         with _material_step("等待端口录入列表", "已进入端口信息录入页，但未等到录入列表。"):
             await table.wait_for(state="visible", timeout=10000)
         await _click_bulk_import(page, table, "「端口信息录入」", stage="点击端口批量导入")
-    with _material_step("等待端口文件导入表单", "未等到包含「局数据端口文件导入」按钮的导入表单。") as step:
-        await button.first.wait_for(state="visible", timeout=8000)
-        count = await button.count()
-        step["button_matches"] = count
-        if count != 1:
-            raise PortalImportError(f"导入表单找到 {count} 个可见的「局数据端口文件导入」按钮，无法确认应点击哪个。")
+    file_type = _port_file_type_field(page)
+    with _material_step("等待端口文件导入表单", "未在端口文件导入表单中找到「文件类型」下拉框。"):
+        await file_type.wait_for(state="visible", timeout=8000)
     with _material_step("等待端口导入面板就位", "端口导入面板未完整展开，请在门户确认面板是否仍被裁切。") as step:
-        await _wait_for_port_import_panel(button, step)
-    prompt = _port_import_prompt(page)
+        await _wait_for_port_import_panel(file_type, step)
+    button = await _select_port_file_type(page, file_type)
     previous = await _notices(page)
     chooser = None
     if not await prompt.count():
-        with _material_step("打开局数据端口文件选择区", "已定位「局数据端口文件导入」按钮，但未能点开。") as step:
+        with _material_step("打开真实发送端口文件选择区", "已定位「真实发送端口文件导入」按钮，但未能点开。") as step:
             _assert_business_page(page)
             clicked = False
             try:
@@ -842,7 +863,7 @@ async def upload_port_file(page: Page, workbook: Path, *, before_send: Callable[
                     raise
             step["native_chooser_opened"] = chooser is not None
     if chooser is None:
-        with _material_step("定位端口导入文件选择器", "已打开局数据端口导入窗口，但文件选择控件未就绪。") as step:
+        with _material_step("定位端口导入文件选择器", "已打开真实发送端口文件导入窗口，但文件选择控件未就绪。") as step:
             chooser = await _port_file_picker(page, button, prompt, step)
     with _material_step("发送端口 Excel", "已选定端口文件，上传结果待确认，请先到门户核对。"):
         _assert_business_page(page)

@@ -188,7 +188,7 @@ async def run_port_import(
             )
             step["upload_id"] = upload_id
 
-    with log_step("提交局数据端口文件") as step:
+    with log_step("提交真实发送端口文件") as step:
         try:
             submitted = await upload_port_file(page, output, before_send=record_upload)
         except PORTAL_ERRORS as error:
