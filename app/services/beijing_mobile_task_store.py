@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 
 def _now() -> str:
@@ -48,6 +49,7 @@ class BeijingMobileTaskStore:
 
     def initialize(self) -> None:
         with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS beijing_mobile_tasks (
                     task_id TEXT PRIMARY KEY,
@@ -77,20 +79,39 @@ class BeijingMobileTaskStore:
                 """CREATE TABLE IF NOT EXISTS beijing_mobile_port_imports (
                     upload_id INTEGER PRIMARY KEY,
                     filename TEXT NOT NULL,
+                    portal_filename TEXT,
+                    workbook_id TEXT,
                     status TEXT NOT NULL CHECK (status IN ('unconfirmed', 'submitted', 'failed')),
                     child_ports_json TEXT NOT NULL,
                     child_port_count INTEGER NOT NULL,
                     uploaded_at TEXT NOT NULL
                 )"""
             )
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(beijing_mobile_port_imports)")}
+            if "portal_filename" not in columns:
+                conn.execute("ALTER TABLE beijing_mobile_port_imports ADD COLUMN portal_filename TEXT")
+            if "workbook_id" not in columns:
+                conn.execute("ALTER TABLE beijing_mobile_port_imports ADD COLUMN workbook_id TEXT")
 
-    def record_port_import(self, filename: str, child_ports: list[str]) -> int:
+    def port_workbook_directory(self, workbook_id: UUID) -> Path:
+        return self.db_path.parent / "beijing_mobile_workbooks" / workbook_id.hex
+
+    def get_port_workbook(self, workbook_id: UUID) -> Path | None:
+        directory = self.port_workbook_directory(workbook_id)
+        if not directory.is_dir():
+            return None
+        files = [path for path in directory.iterdir() if path.suffix.lower() == ".xlsx" and path.is_file()]
+        return files[0] if len(files) == 1 else None
+
+    def record_port_import(
+        self, filename: str, child_ports: list[str], *, portal_filename: str | None = None, workbook_id: str | None = None,
+    ) -> int:
         with self._connection() as conn:
             cursor = conn.execute(
                 """INSERT INTO beijing_mobile_port_imports
-                (filename,status,child_ports_json,child_port_count,uploaded_at)
-                VALUES (?,'unconfirmed',?,?,?)""",
-                (filename, json.dumps(child_ports, ensure_ascii=False), len(child_ports), _now()),
+                (filename,portal_filename,workbook_id,status,child_ports_json,child_port_count,uploaded_at)
+                VALUES (?,?,?,'unconfirmed',?,?,?)""",
+                (filename, portal_filename, workbook_id, json.dumps(child_ports, ensure_ascii=False), len(child_ports), _now()),
             )
             return cursor.lastrowid
 
@@ -101,17 +122,37 @@ class BeijingMobileTaskStore:
     def recent_port_imports(self) -> list[dict[str, Any]]:
         with self._connection() as conn:
             rows = conn.execute(
-                """SELECT upload_id, filename, status, child_port_count, uploaded_at
+                """SELECT upload_id, filename, portal_filename, workbook_id, status, child_port_count, uploaded_at
                 FROM beijing_mobile_port_imports ORDER BY upload_id DESC LIMIT 10"""
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def port_import_children(self, upload_id: int) -> list[str] | None:
+    def get_port_import(self, upload_id: int) -> dict[str, Any] | None:
         with self._connection() as conn:
             row = conn.execute(
-                "SELECT child_ports_json FROM beijing_mobile_port_imports WHERE upload_id=?", (upload_id,)
+                """SELECT portal_filename, workbook_id, child_ports_json, uploaded_at
+                FROM beijing_mobile_port_imports WHERE upload_id=?""", (upload_id,),
             ).fetchone()
-        return json.loads(row["child_ports_json"]) if row is not None else None
+        if row is None:
+            return None
+        record = dict(row)
+        record["child_ports"] = json.loads(record.pop("child_ports_json"))
+        return record
+
+    def find_portal_filenames(self, filename: str, child_ports: list[str]) -> list[str]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT portal_filename, child_ports_json FROM beijing_mobile_port_imports
+                WHERE portal_filename IS NOT NULL AND (portal_filename = ? COLLATE NOCASE
+                    OR (filename = ? COLLATE NOCASE AND child_port_count = ?))
+                ORDER BY upload_id DESC""",
+                (filename, filename, len(child_ports)),
+            ).fetchall()
+        ports = set(child_ports)
+        for row in rows:
+            if row["portal_filename"].casefold() == filename.casefold():
+                return [row["portal_filename"]]
+        return list(dict.fromkeys(row["portal_filename"] for row in rows if set(json.loads(row["child_ports_json"])) == ports))
 
     def get_browser_session(self) -> tuple[str, str] | None:
         with self._connection() as conn:

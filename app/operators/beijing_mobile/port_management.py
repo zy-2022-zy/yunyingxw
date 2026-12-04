@@ -1,9 +1,12 @@
 """在已登录的北京移动业务页面查询端口录入和管理表。"""
 
 import asyncio
+import json
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from time import monotonic
+from unicodedata import normalize
 from urllib.parse import unquote_plus, urlsplit
 
 from playwright.async_api import Error as PlaywrightError, Locator, Page, Response, TimeoutError as PlaywrightTimeout, expect
@@ -30,7 +33,9 @@ class EntryQueryFilters:
 
 
 ENTRY_PAGE = PortQueryPage("/portInfoEntry", ".to-boxContent", "导入校验状态")
-MANAGEMENT_PAGE = PortQueryPage("/portInfoAdd", ".to-scrollContent", "上报网关状态")
+MANAGEMENT_PAGE = PortQueryPage("/portInfoAdd", ".to-scrollContent", "上报集团状态")
+FILE_HISTORY_FRAGMENT = "/batchResultSearch"
+PORTAL_TIMEZONE = timezone(timedelta(hours=8))
 ENTRY_FAILED = {"校验未通过", "校验失败", "导入失败"}
 ENTRY_PASSED = {"校验通过", "导入成功"}
 CHILD_QUERY_ATTEMPTS = 3
@@ -54,9 +59,9 @@ def is_management_page(page: Page) -> bool:
     return is_business_page(page) and urlsplit(page.url).fragment == MANAGEMENT_PAGE.fragment
 
 
-async def _read_table(table: Locator) -> dict:
+async def _read_table(table: Locator, *, allow_empty_marker: bool = False) -> dict:
     return await table.evaluate(
-        """table => {
+        """(table, allowEmptyMarker) => {
             const text = cell => (cell.innerText ?? cell.textContent ?? '').trim();
             const readCell = cell => {
                 const labels = new Set();
@@ -79,43 +84,48 @@ async def _read_table(table: Locator) -> dict:
             };
             const headerRow = Array.from(table.tHead?.rows || []).at(-1);
             const headers = Array.from(headerRow?.cells || [], text);
-            const pager = table.closest('.to-table').parentElement.querySelector('.to-page');
+            const container = table.closest('.to-table');
+            const pager = container.parentElement.querySelector('.to-page');
             const total = pager?.innerText.match(/共\\s*([\\d,]+)\\s*条/);
             const bodyRows = Array.from(table.tBodies).flatMap(body => Array.from(body.rows));
             const cells = bodyRows.filter(row => row.cells.length === headers.length)
                 .map(row => Array.from(row.cells, readCell));
             const rows = cells.map(row => row.map(cell => cell.value));
             const hints = cells.map(row => row.map(cell => cell.hints));
-            const empty = bodyRows.some(row => row.cells.length === 1 && /^(暂无数据|暂无记录|无数据)$/.test(text(row)));
-            const count = total ? Number(total[1].replace(/,/g, '')) : (empty ? 0 : null);
+            const emptyLabel = /^(暂无数据|暂无记录|无数据)$/;
+            const empty = bodyRows.some(row => row.cells.length === 1 && emptyLabel.test(text(row)));
+            const emptyMarker = allowEmptyMarker && !rows.length && !total &&
+                Array.from(container.querySelectorAll('div, p, span')).some(el =>
+                    el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
+                    emptyLabel.test(text(el)));
+            const count = total ? Number(total[1].replace(/,/g, '')) : (empty || emptyMarker ? 0 : null);
             return {headers, rows, hints, total: count};
         }""",
+        allow_empty_marker,
         timeout=2000,
     )
 
 
 async def _wait_for_rows(
-    table: Locator, main_port: str | None, *, child_port: str | None = None, previous_page: dict | None = None
+    table: Locator, required_columns: set[str], *, filters: dict[str, str], previous_page: dict | None = None,
+    allow_empty_marker: bool = False,
 ) -> dict:
     deadline = monotonic() + 12
     last = None
     stable_since = 0.0
     while monotonic() < deadline:
         try:
-            snapshot = await _read_table(table)
+            snapshot = await _read_table(table, allow_empty_marker=allow_empty_marker)
         except PlaywrightTimeout:
             last = None
             await asyncio.sleep(0.12)
             continue
         headers, rows, total = (snapshot[key] for key in ("headers", "rows", "total"))
-        if "主端口号" in headers and "子端口号" in headers and total is not None:
-            main_index = headers.index("主端口号")
-            child_index = headers.index("子端口号")
-            matches_query = all(
-                (main_port is None or row[main_index] == main_port) and row[child_index]
-                and (child_port is None or row[child_index] == child_port)
-                for row in rows
-            )
+        if required_columns.issubset(headers) and total is not None:
+            positions = [(headers.index(key), value) for key, value in filters.items() if value]
+            child_index = headers.index("子端口号") if "子端口号" in headers else None
+            matches_query = all((child_index is None or row[child_index])
+                                and all(row[index] == value for index, value in positions) for row in rows)
             has_expected_rows = total == 0 if not rows else total >= len(rows)
             if matches_query and has_expected_rows and snapshot != previous_page:
                 if snapshot != last:
@@ -126,7 +136,7 @@ async def _wait_for_rows(
                 stable_since = monotonic()
         last = snapshot
         await asyncio.sleep(0.12)
-    raise PortManagementError("结果页未返回与输入端口号一致的完整结果，请检查页面筛选和查询结果后重试。")
+    raise PortManagementError("结果页未返回与筛选条件一致的完整结果，请检查页面后重试。")
 
 
 def _page_signature(snapshot: dict) -> tuple:
@@ -224,12 +234,87 @@ async def _set_entry_month(page: Page, form: Locator, entry_month: str) -> None:
         raise EntryMonthError(f"录入页未能选中创建月份 {entry_month}，请确认页面已加载后重试。") from exc
 
 
+async def _submit_table_search(page: Page, form: Locator, filters: dict[str, str]) -> None:
+    host = urlsplit(page.url).netloc
+    for label, value in filters.items():
+        field = form.locator("li").filter(has=page.get_by_text(label, exact=True)).locator("input:visible")
+        await field.fill(value, timeout=5000)
+        if await field.input_value(timeout=2000) != value:
+            raise PortManagementError(f"页面未接受该{label}，请检查输入格式。")
+
+    def matches_search(response: Response) -> bool:
+        request = response.request
+        target = urlsplit(response.url)
+        if request.resource_type not in {"xhr", "fetch"} or target.netloc != host:
+            return False
+        body = request.post_data or ""
+        terms = unquote_plus(target.query) + "\n" + unquote_plus(body) + "\n" + body
+        return all(value in terms or json.dumps(value)[1:-1] in terms for value in filters.values() if value)
+
+    with log_step("提交查询并等待运营商响应") as logged:
+        try:
+            async with page.expect_response(matches_search, timeout=15000) as pending:
+                await form.get_by_role("button", name="查询", exact=True).click(timeout=5000)
+            response = await pending.value
+        except PlaywrightTimeout as exc:
+            raise PortManagementError("未收到与当前查询条件匹配的运营商响应。") from exc
+        logged["status"] = response.status
+        if not response.ok:
+            raise PortManagementError(f"北京移动返回 HTTP {response.status}，查询未完成。")
+        try:
+            response_error = await asyncio.wait_for(response.finished(), timeout=15)
+        except TimeoutError as exc:
+            raise PortManagementError("北京移动查询响应未完整返回，请重试。") from exc
+        if response_error:
+            raise PortManagementError("北京移动查询响应未完整返回，请重试。")
+
+async def _read_paginated_table(
+    table: Locator, next_page: Locator, required_columns: set[str], *, filters: dict[str, str], max_rows: int | None = None,
+    allow_empty_marker: bool = False,
+) -> dict:
+    with log_step("读取查询结果首屏") as logged:
+        snapshot = await _wait_for_rows(table, required_columns, filters=filters, allow_empty_marker=allow_empty_marker)
+        logged.update(rows=len(snapshot["rows"]), total=snapshot["total"])
+    headers = snapshot["headers"]
+    source_total = snapshot["total"]
+    total = source_total if max_rows is None else min(source_total, max_rows)
+    rows = snapshot["rows"][:total]
+    hints = snapshot["hints"][:total]
+    seen_pages = {_page_signature(snapshot)}
+    while len(rows) < total:
+        with log_step("翻页并读取结果", page=len(seen_pages)+1) as logged:
+            await next_page.click(timeout=5000)
+            snapshot = await _wait_for_rows(table, required_columns, filters=filters, previous_page=snapshot)
+            if snapshot["total"] != source_total or snapshot["headers"] != headers:
+                raise PortManagementError("翻页时结果总数或表头发生变化，请重新查询。")
+            signature = _page_signature(snapshot)
+            if signature in seen_pages:
+                raise PortManagementError("翻页时重复读取到同一页，请重新查询。")
+            seen_pages.add(signature)
+            remaining = total - len(rows)
+            rows.extend(snapshot["rows"][:remaining])
+            hints.extend(snapshot["hints"][:remaining])
+            logged["rows"] = len(snapshot["rows"])
+
+    if len(rows) != total:
+        raise PortManagementError("已读取记录数与页面总数不一致，请重新查询。")
+    columns = _column_names(headers)
+    return {
+        "total": total,
+        "source_total": source_total,
+        "columns": columns,
+        "rows": [dict(zip(columns, row, strict=True)) for row in rows],
+        "row_hints": [{key: value for key, value in zip(columns, row, strict=True) if value} for row in hints],
+    }
+
+
 async def _query_port_table(
     page: Page, main_port: str | None, target_page: PortQueryPage, *, child_port: str | None = None,
-    reset_filters: bool = True, max_rows: int | None = None, entry_filters: EntryQueryFilters | None = None,
+    batch_id: str | None = None, reset_filters: bool = True, max_rows: int | None = None,
+    entry_filters: EntryQueryFilters | None = None,
 ) -> dict:
-    if not main_port and not child_port:
-        raise PortManagementError("请至少指定一个端口号。")
+    if not (main_port or child_port or batch_id):
+        raise PortManagementError("请至少指定一个端口号或录入批次号。")
     if not is_business_page(page):
         raise PortManagementError("请先在专用 Chrome 中登录并进入行业短信实名制系统。")
 
@@ -256,79 +341,100 @@ async def _query_port_table(
                 await _set_entry_month(page, form, entry_filters.month)
             entry_filters.prepared = True
 
-    with log_step("填写并核对端口筛选", has_main=bool(main_port), has_child=bool(child_port)):
-        filters = {"主端口号": main_port or "", "子端口号": child_port or ""}
-        for label, value in filters.items():
-            field = form.locator("li").filter(has=page.get_by_text(label, exact=True)).locator("input")
-            await field.fill(value, timeout=5000)
-            if await field.input_value(timeout=2000) != value:
-                raise PortManagementError(f"页面未接受该{label}，请检查输入格式。")
-
-    def matches_search(response: Response) -> bool:
-        request = response.request
-        target = urlsplit(response.url)
-        if request.resource_type not in {"xhr", "fetch"} or target.netloc != current.netloc:
-            return False
-        terms = unquote_plus(target.query) + "\n" + unquote_plus(request.post_data or "")
-        return all(value in terms for value in filters.values() if value)
-
-    with log_step("提交查询并等待运营商响应") as logged:
-        try:
-            async with page.expect_response(matches_search, timeout=15000) as pending:
-                await form.get_by_role("button", name="查询", exact=True).click(timeout=5000)
-            response = await pending.value
-        except PlaywrightTimeout as exc:
-            raise PortManagementError("未收到与输入端口号匹配的查询响应。请检查 VPN 或页面提示。") from exc
-        logged["status"] = response.status
-        if not response.ok:
-            raise PortManagementError(f"北京移动返回 HTTP {response.status}，查询未完成。")
-        try:
-            response_error = await asyncio.wait_for(response.finished(), timeout=15)
-        except TimeoutError as exc:
-            raise PortManagementError("北京移动查询响应未完整返回，请重试。") from exc
-        if response_error:
-            raise PortManagementError("北京移动查询响应未完整返回，请重试。")
-
-    with log_step("读取查询结果首屏") as logged:
-        snapshot = await _wait_for_rows(table, main_port, child_port=child_port)
-        logged.update(rows=len(snapshot["rows"]), total=snapshot["total"])
-    headers = snapshot["headers"]
-    source_total = snapshot["total"]
-    total = source_total if max_rows is None else min(source_total, max_rows)
-    rows = snapshot["rows"][:total]
-    hints = snapshot["hints"][:total]
-    seen_pages = {_page_signature(snapshot)}
-    while len(rows) < total:
-        with log_step("翻页并读取结果", page=len(seen_pages)+1) as logged:
-            await container.get_by_role("button", name="下一页", exact=True).click(timeout=5000)
-            snapshot = await _wait_for_rows(table, main_port, child_port=child_port, previous_page=snapshot)
-            if snapshot["total"] != source_total or snapshot["headers"] != headers:
-                raise PortManagementError("翻页时结果总数或表头发生变化，请重新查询。")
-            signature = _page_signature(snapshot)
-            if signature in seen_pages:
-                raise PortManagementError("翻页时重复读取到同一页，请重新查询。")
-            seen_pages.add(signature)
-            remaining = total - len(rows)
-            rows.extend(snapshot["rows"][:remaining])
-            hints.extend(snapshot["hints"][:remaining])
-            logged["rows"] = len(snapshot["rows"])
-
-    if len(rows) != total:
-        raise PortManagementError("已读取记录数与页面总数不一致，请重新查询。")
-    columns = _column_names(headers)
-    return {
-        "main_port": main_port,
-        "total": total,
-        "source_total": source_total,
-        "columns": columns,
-        "rows": [dict(zip(columns, row, strict=True)) for row in rows],
-        "row_hints": [{key: value for key, value in zip(columns, row, strict=True) if value} for row in hints],
-    }
+    filters = {"主端口号": main_port or "", "子端口号": child_port or ""}
+    if batch_id:
+        filters["批次号"] = batch_id
+    with log_step("填写并核对端口筛选", has_main=bool(main_port), has_child=bool(child_port), has_batch=bool(batch_id)):
+        await _submit_table_search(page, form, filters)
+    result = await _read_paginated_table(table, container.get_by_role("button", name="下一页", exact=True),
+                                         set(filters), filters=filters, max_rows=max_rows)
+    return {"main_port": main_port, **result}
 
 
 async def query_port_management(page: Page, main_port: str) -> dict:
     """通过主端口号单独查询端口信息管理，读取所有分页。"""
     return await _query_port_table(page, main_port, MANAGEMENT_PAGE)
+
+
+def _history_created_at(row: dict) -> datetime | None:
+    try:
+        created = datetime.fromisoformat(row.get("创建时间", "").strip())
+    except ValueError:
+        return None
+    return created if created.tzinfo is not None else created.replace(tzinfo=PORTAL_TIMEZONE)
+
+
+async def _query_file_history(page: Page, filename: str, *, uploaded_at: str | None = None) -> dict:
+    with log_step("查询文件历史及导入状态"):
+        if not is_business_page(page):
+            raise PortManagementError("请先在专用 Chrome 中进入北京移动行业短信实名制系统。")
+        current = urlsplit(page.url)
+        if current.fragment != FILE_HISTORY_FRAGMENT:
+            await page.goto(current._replace(fragment=FILE_HISTORY_FRAGMENT).geturl(), wait_until="domcontentloaded", timeout=15000)
+        table = page.locator(TABLE_SELECTOR).filter(has=page.get_by_role("columnheader", name="导入处理状态", exact=True))
+        await table.wait_for(state="visible", timeout=10000)
+        title = page.get_by_text("文件名称", exact=True)
+        form = page.locator(".to-form:visible").filter(has=page.locator("li").filter(has=title).locator("input"))
+        await _submit_table_search(page, form, {"文件名称": filename, "批次号": ""})
+        data = await _read_paginated_table(table, page.get_by_role("button", name="下一页", exact=True),
+                                          {"文件名称", "导入处理状态", "失败条数"}, filters={})
+        matches = [row for row in data["rows"] if row["文件名称"].strip().casefold() == filename.casefold()]
+        if uploaded_at and matches:
+            submitted = datetime.fromisoformat(uploaded_at)
+            if submitted.tzinfo is None:
+                submitted = submitted.replace(tzinfo=timezone.utc)
+            timestamped = [(row, _history_created_at(row)) for row in matches]
+            matches = [row for row, created in timestamped
+                       if created is not None and abs((created - submitted).total_seconds()) <= 90]
+            log_event("按提交时间核对同名文件批次", filename_matches=len(timestamped), time_matches=len(matches))
+        if len(matches) > 1:
+            raise PortManagementError("文件历史查到多个同名批次，无法确定本次导入记录，请在门户核对批次 ID。")
+        if not matches:
+            message = ("文件历史暂未查到本次提交，请稍后再查。" if uploaded_at else
+                       "文件历史暂未查到该文件，请核对门户文件名后重试。")
+            return {"filename": filename, "state": "not_found", "message": message}
+
+        row = matches[0]
+        status = row["导入处理状态"].strip()
+        failed_count = re.sub(r"[,\s]", "", row["失败条数"])
+        success_count = re.sub(r"[,\s]", "", row.get("成功条数", ""))
+        history = {"filename": filename, "status": status, "batch_id": row.get("批次ID", "").strip(),
+                   "created_at": row.get("创建时间", ""),
+                   "failed_count": int(failed_count) if failed_count.isdecimal() else None,
+                   "success_count": int(success_count) if success_count.isdecimal() else None}
+        if status != "处理完成":
+            return {**history, "state": "processing", "message": "文件正在导入中，请稍后再查。"}
+        if history["failed_count"] is None:
+            return {**history, "state": "unknown", "message": "文件已处理完成，但门户未返回有效的失败条数。"}
+        if history["failed_count"] and not history["batch_id"]:
+            return {**history, "state": "unknown", "message": "文件有导入失败的记录，但门户未返回批次 ID，无法核对失败原因。"}
+        return {**history, "state": "completed"}
+
+
+REPORT_SUCCESS = {"成功", "上报成功", "报备成功", "上报集团成功", "上报网关成功"}
+REPORT_FAILURE = re.compile(r"失败|未成功|未通过|驳回|拒绝|异常|不通过")
+REPORT_PENDING = re.compile(r"待|正在|审核中|审批中|处理中|上报中|未上报|未审核|未审批|未处理")
+EMPTY_CELL = {"", "-", "—", "--", "无", "暂无"}
+
+
+def _report_result(rows: list[dict], hints: list[dict]) -> tuple[str, list[str]]:
+    reasons = []
+    complete = bool(rows)
+    for row, notes in zip(rows, hints, strict=True):
+        is_5g = "5G" in normalize("NFKC", row.get("端口消息类型", "")).upper()
+        for channel in (("集团",) if is_5g else ("集团", "网关")):
+            status = row.get(f"上报{channel}状态", "").strip()
+            result_key = f"上报{channel}结果"
+            result = row.get(result_key, "").strip()
+            channel_reasons = [value for value in (result, *notes.get(result_key, []))
+                               if value not in EMPTY_CELL and value not in REPORT_SUCCESS]
+            failed = REPORT_FAILURE.search(status) or any(REPORT_FAILURE.search(value) for value in channel_reasons)
+            if failed or (status in EMPTY_CELL and result in channel_reasons and not REPORT_PENDING.search(result)):
+                reasons.extend(f"上报{channel}：{value}" for value in (channel_reasons or [status]))
+            complete &= status in REPORT_SUCCESS or result in REPORT_SUCCESS
+    if reasons:
+        return "failed", list(dict.fromkeys(reasons))
+    return ("success" if complete else "review"), []
 
 
 def _summarize_children(entry_rows: list[dict[str, str]], entry_hints: list[dict[str, list[str]]]) -> list[dict]:
@@ -420,23 +526,44 @@ async def _query_items(
 
 async def query_port_workflow(
     page: Page, main_port: str | None, *, child_ports: list[str] | None = None,
-    max_rows: int | None = None, entry_month: str | None = None,
+    max_rows: int | None = None, entry_month: str | None = None, filename: str | None = None,
+    uploaded_at: str | None = None,
 ) -> dict:
-    """按录入结果确定范围，只对校验通过的子端口查询管理页。"""
+    """按文件历史或录入结果决定是否继续查询端口报备。"""
     requested_children = list(dict.fromkeys(child_ports or []))
-    entry_results, entry_errors_by_index = await _query_items(
-        page, ENTRY_PAGE, [(main_port, port) for port in requested_children or [None]],
-        max_rows=max_rows, entry_month=entry_month,
-    )
+    file_history = await _query_file_history(page, filename, uploaded_at=uploaded_at) if filename else None
+    entry_results = []
+    entry_errors_by_index = {}
+    check_entry = file_history is None
+    check_management = file_history is None
+    if file_history and file_history["state"] == "completed":
+        check_entry = file_history["failed_count"] > 0
+        check_management = not check_entry and bool(requested_children)
+        if not check_entry and not requested_children:
+            file_history["message"] = "文件已导入完成，失败 0 条。请提供文件中的子端口号以查询最终报备状态。"
+
+    if check_entry and file_history:
+        history_month = re.match(r"[1-9]\d{3}-(?:0[1-9]|1[0-2])", file_history["created_at"])
+        if history_month:
+            entry_month = history_month[0]
+        batch = await _query_port_table(page, main_port, ENTRY_PAGE, batch_id=file_history["batch_id"],
+                                       entry_filters=EntryQueryFilters(entry_month) if entry_month else None)
+        entry_results = [batch]
+        if not batch["rows"]:
+            file_history["message"] = "文件历史显示有导入失败，但按批次号未查到录入记录，请核对创建年月。"
+    elif check_entry:
+        entry_results, entry_errors_by_index = await _query_items(
+            page, ENTRY_PAGE, [(main_port, port) for port in requested_children or [None]],
+            max_rows=max_rows, entry_month=entry_month,
+        )
     entry_errors = {requested_children[index]: message for index, message in entry_errors_by_index.items()}
     completed_entries = [result for result in entry_results if result is not None]
     entry_columns = completed_entries[0]["columns"] if completed_entries else []
     entry_rows = [row for result in completed_entries for row in result["rows"]]
     entry_hints = [hint for result in completed_entries for hint in result["row_hints"]]
     source_total = sum(result.get("source_total", result["total"]) for result in completed_entries)
-
     children = _summarize_children(entry_rows, entry_hints)
-    if requested_children:
+    if requested_children and (check_entry or check_management):
         by_port = {child["child_port"]: child for child in children}
         children = []
         for port in requested_children:
@@ -445,7 +572,7 @@ async def query_port_workflow(
                 child = {
                     "child_port": port,
                     "main_ports": [main_port] if main_port else [],
-                    "entry_status": "error" if port in entry_errors else "missing",
+                    "entry_status": "history_passed" if not check_entry else "error" if port in entry_errors else "missing",
                     "entry_statuses": [],
                     "entry_error": entry_errors.get(port),
                     "failure_reasons": [],
@@ -454,17 +581,15 @@ async def query_port_workflow(
                 }
             children.append(child)
 
-    eligible = [child for child in children if child["entry_status"] == "passed"]
+    eligible = [child for child in children if check_management and child["entry_status"] in {"passed", "history_passed"}]
     log_event("完成录入校验汇总", entry_rows=len(entry_rows), child_count=len(children), eligible=len(eligible),
               source_total=source_total, limited=source_total > len(entry_rows),
               import_failed=sum(child["entry_status"] == "failed" for child in children), entry_errors=len(entry_errors))
-    if not eligible:
-        log_event("查询端口信息管理", outcome="skipped", reason="no_passed_children")
     lookups = [
         (main_port or (child["main_ports"][0] if len(child["main_ports"]) == 1 else None), child["child_port"])
         for child in eligible
     ]
-    management_results, management_errors = await _query_items(page, MANAGEMENT_PAGE, lookups)
+    management_results, management_errors = (await _query_items(page, MANAGEMENT_PAGE, lookups)) if lookups else ([], {})
     completed_management = [result for result in management_results if result is not None]
     columns = completed_management[0]["columns"] if completed_management else []
     management_rows = [row for result in completed_management for row in result["rows"]]
@@ -476,6 +601,7 @@ async def query_port_workflow(
         else:
             child["management_found"] = bool(result["rows"])
             child["management_status"] = "found" if child["management_found"] else "missing"
+            child["report_status"], child["report_failure_reasons"] = _report_result(result["rows"], result["row_hints"])
 
     retry_ports = [
         child["child_port"] for child in children
@@ -490,8 +616,10 @@ async def query_port_workflow(
         "child_ports": requested_children,
         "max_rows": max_rows,
         "entry_month": entry_month,
+        "file_history": file_history,
         "retry_ports": retry_ports,
         "entry": {
+            "queried": check_entry,
             "main_port": main_port, "total": len(entry_rows), "columns": entry_columns,
             "rows": entry_rows, "row_hints": entry_hints, "source_total": source_total,
             "limited": source_total > len(entry_rows),

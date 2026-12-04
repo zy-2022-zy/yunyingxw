@@ -1,12 +1,15 @@
 """北京移动任务 API。路由只负责协议适配，业务逻辑位于 service 层。"""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Body, File, Query, Response, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints, model_validator
 
 from app.services.beijing_mobile_task_store import task_store
 from app.services.beijing_mobile_service import beijing_mobile_task_service
+from app.operators.beijing_mobile.import_portal import CONSENT_PAGE, SIGNATURE_PAGE
 
 router = APIRouter(prefix="/api/beijing-mobile", tags=["北京移动"])
 
@@ -20,6 +23,7 @@ class CreateTaskRequest(BaseModel):
 
 PortNumber = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 EntryMonth = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{3}-(?:0[1-9]|1[0-2])$")]
+PortalFilename = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 
 
 class PortManagementRequest(BaseModel):
@@ -31,11 +35,12 @@ class PortStatusRequest(BaseModel):
     child_ports: list[PortNumber] = Field(default_factory=list)
     max_rows: int | None = Field(default=None, ge=1)
     entry_month: EntryMonth | None = None
+    portal_filename: PortalFilename | None = None
 
     @model_validator(mode="after")
     def validate_filters(self):
-        if self.main_port is None and not self.child_ports:
-            raise ValueError("请至少填写主端口号或一个子端口号。")
+        if self.main_port is None and not self.child_ports and not self.portal_filename:
+            raise ValueError("请至少填写主端口号、子端口号或门户文件名。")
         if self.max_rows is not None and (self.main_port is None or self.child_ports):
             raise ValueError("最多查询条数仅适用于按主端口号查询。")
         return self
@@ -61,13 +66,25 @@ async def create_task(request: CreateTaskRequest):
 @router.get("/tasks")
 async def list_tasks(limit: int = Query(default=50, ge=1, le=200)):
     items = task_store.list(limit=limit)
-    return {"items": items, "count": len(items)}
+    session = task_store.get_browser_session()
+    return {"items": items, "count": len(items), "portal_task_id": session[0] if session else None}
 
 
 @router.get("/port-imports")
 async def list_recent_port_imports(response: Response):
     response.headers["Cache-Control"] = "no-store"
     return {"items": task_store.recent_port_imports()}
+
+
+@router.get("/port-workbooks/{workbook_id}")
+def download_port_workbook(workbook_id: UUID):
+    path = task_store.get_port_workbook(workbook_id)
+    if path is None:
+        raise HTTPException(404, "未找到这份本地回填文件。")
+    return FileResponse(
+        path, filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/tasks/{task_id}")
@@ -111,11 +128,13 @@ async def read_port_management(task_id: str, request: PortManagementRequest, res
 @router.post("/tasks/{task_id}/port-status/search")
 @router.post("/tasks/{task_id}/port-status/search/bounded")
 @router.post("/tasks/{task_id}/port-status/search/by-month")
+@router.post("/tasks/{task_id}/port-status/search/file-history")
 async def read_port_status(task_id: str, request: PortStatusRequest, response: Response):
     """按主端口号或多个子端口号查询录入，再核对校验通过的子端口。"""
     response.headers["Cache-Control"] = "no-store"
     return await beijing_mobile_task_service.read_port_status(
-        task_id, request.main_port, request.child_ports, max_rows=request.max_rows, entry_month=request.entry_month
+        task_id, request.main_port, request.child_ports, max_rows=request.max_rows, entry_month=request.entry_month,
+        portal_filename=request.portal_filename,
     )
 
 
@@ -124,15 +143,33 @@ async def end_task_session(task_id: str):
     return await beijing_mobile_task_service.end_session(task_id)
 
 
+@router.post("/tasks/{task_id}/port-status/search/by-file")
+@router.post("/tasks/{task_id}/port-status/search/by-file-history")
+async def read_port_file_status(
+    task_id: str, response: Response, port_file: Annotated[UploadFile, File()],
+    entry_month: Annotated[EntryMonth | None, Form()] = None,
+    portal_filename: Annotated[PortalFilename | None, Form()] = None,
+):
+    """读取 Excel 的子端口，先查门户文件历史，再按导入状态继续。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await beijing_mobile_task_service.read_port_file_status(
+        task_id, port_file, entry_month=entry_month, portal_filename=portal_filename,
+    )
+
+
 @router.post("/tasks/{task_id}/port-import-status")
 @router.post("/tasks/{task_id}/port-import-status/by-month")
+@router.post("/tasks/{task_id}/port-import-status/file-history")
 async def read_port_import_status(
     task_id: str, response: Response, upload_id: Annotated[int, Body(embed=True, ge=1, le=2**63 - 1)],
     entry_month: Annotated[EntryMonth | None, Body()] = None,
+    portal_filename: Annotated[PortalFilename | None, Body()] = None,
 ):
     """用上传时保存的子端口号执行原有录入与管理查询。"""
     response.headers["Cache-Control"] = "no-store"
-    return await beijing_mobile_task_service.read_port_import_status(task_id, upload_id, entry_month=entry_month)
+    return await beijing_mobile_task_service.read_port_import_status(
+        task_id, upload_id, entry_month=entry_month, portal_filename=portal_filename,
+    )
 
 
 @router.post("/tasks/{task_id}/port-import")
@@ -148,3 +185,13 @@ async def import_ports(
     return await beijing_mobile_task_service.import_ports(
         task_id, port_file, signature_excel, signature_zip, consent_excel, consent_zip,
     )
+
+
+@router.post("/tasks/{task_id}/material-import/{material}")
+async def import_material_files(
+    task_id: str, material: Literal["signature", "consent"], response: Response,
+    excel: Annotated[UploadFile, File()], archive: Annotated[UploadFile, File()],
+):
+    response.headers["Cache-Control"] = "no-store"
+    kind = SIGNATURE_PAGE if material == "signature" else CONSENT_PAGE
+    return await beijing_mobile_task_service.import_material_files(task_id, kind, excel, archive)

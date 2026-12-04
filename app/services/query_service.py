@@ -133,6 +133,7 @@ async def query_product_order_applications_by_date(
                                 result["失败原因"] = parsed["失败原因"]
                                 result["详情读取状态"] = "成功"
                             except Exception as exc:
+                                log_event("读取产品订购申请详情", outcome="failed", reason="application_detail_failed", error=exc)
                                 detail_error = (
                                     exc.detail if isinstance(exc, HTTPException)
                                     else f"{type(exc).__name__}: {str(exc)[:300]}"
@@ -235,6 +236,7 @@ async def query_product_order_applications_by_date(
                     draft["失败原因"] = parsed["失败原因"]
                     draft["详情读取状态"] = "成功"
                 except Exception as exc:
+                    log_event("读取产品订购申请详情", outcome="failed", reason="application_detail_failed", error=exc)
                     detail_error = (
                         exc.detail if isinstance(exc, HTTPException)
                         else f"{type(exc).__name__}: {str(exc)[:300]}"
@@ -1124,6 +1126,8 @@ async def query_page_table_failures_by_date(
                     # 与列表页失败记录数交叉核对，防止结果文件格式变化导致分类漂移。
                     expected_failures = _to_nonnegative_int(row_data.get("失败记录数"))
                     if expected_failures != parsed_details["失败数量"]:
+                        log_event("核对批量结果失败条数", outcome="warning", reason="failed_count_mismatch",
+                                  page=page_number, expected=expected_failures, actual=parsed_details["失败数量"])
                         parent["解析核对提示"] = (
                             f"列表页失败记录数为 {expected_failures}，Excel 解析失败数量为 "
                             f"{parsed_details['失败数量']}，请人工复核该文件。"

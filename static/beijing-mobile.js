@@ -4,19 +4,7 @@ const reportNavButtons = document.querySelectorAll("#beijing-nav [data-bj-view]"
 const apiBase = "/api/beijing-mobile";
 const defaultMainQueryLimit = 100;
 const chinaMonthFormatter = new Intl.DateTimeFormat("zh-CN", {timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit"});
-const actions = {
-  waiting_vpn: [["vpn-check", "检测内网"]],
-  ready: [["open-page", "打开登录窗口"]],
-  waiting_manual_login: [
-    ["port-management", "查询端口信息"],
-    ["dom", "采集页面 DOM"],
-    ["open-page", "打开或切回 Chrome"],
-    ["end-session", "结束采集会话"]
-  ]
-};
 let busy = false;
-let snapshotFilename = "";
-let managementTaskId = null;
 let portalLoginTaskId = null;
 let portViews = [];
 let historyLoad = 0;
@@ -79,66 +67,11 @@ async function request(path, options) {
   return {...data, logId};
 }
 
-function statusText(status) {
-  return ({
-    waiting_vpn: "等待连接 VPN",
-    ready: "内网检测通过",
-    waiting_manual_login: "请登录并进入目标页面",
-    running: "执行中",
-    waiting_disconnect: "等待断开 VPN",
-    uploading_result: "回传结果中",
-    success: "完成",
-    failed: "执行失败",
-    result_upload_failed: "结果回传失败"
-  })[status] || status;
-}
-
-function renderTask(task) {
-  const row = document.createElement("div");
-  row.className = "bj-task";
-  const description = document.createElement("div");
-  const name = document.createElement("strong");
-  name.textContent = task.title;
-  const metadata = document.createElement("div");
-  metadata.className = "muted";
-  metadata.textContent = task.task_id + " · " + new Date(task.created_at).toLocaleString();
-  description.append(name, metadata);
-
-  const controls = document.createElement("div");
-  const status = document.createElement("span");
-  status.className = "tag orange";
-  status.textContent = statusText(task.status);
-  const buttons = document.createElement("div");
-  buttons.className = "actions";
-  for (const [action, label] of actions[task.status] || []) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.className = action === "port-management" || (action === "open-page" && task.status === "ready") ? "btn primary" : "btn";
-    button.disabled = busy;
-    button.addEventListener("click", () => runAction(task, action));
-    buttons.append(button);
-  }
-  controls.append(status, buttons);
-  row.append(description, controls);
-  return row;
-}
-
-async function loadTasks() {
-  const {items} = await request("/tasks");
-  $("taskCount").textContent = items.length + " 个任务";
-  $("tasks").className = items.length ? "" : "empty";
-  $("tasks").replaceChildren(...(items.length ? items.map(renderTask) : ["暂无任务"]));
-  return items;
-}
-
 function setBusy(value) {
   busy = value;
   $("portalLogin").disabled = value;
-  $("refreshTasks").disabled = value;
-  $("submitBtn").disabled = value;
   $("fillPortRetryList").disabled = value;
-  root.querySelectorAll(".bj-month-filter :is(input, select, button), #portManagement :is(input, textarea, button), #bjImportForm :is(input, button), #bjRecentImports button, #tasks button, #pageOptions button")
+  root.querySelectorAll(".bj-month-filter :is(input, select, button), #portManagement :is(input, textarea, button), #bjImportView form :is(input, button), #bjRecentImports :is(input, button)")
     .forEach(control => { control.disabled = value; });
 }
 
@@ -168,101 +101,13 @@ for (const button of reportNavButtons) {
 }
 
 async function activePortalTask() {
-  if (managementTaskId || portalLoginTaskId) return managementTaskId || portalLoginTaskId;
-  const {items} = await request("/tasks");
-  return items.find(task => task.status === "waiting_manual_login" && task.title === "北京移动门户登录")?.task_id;
+  if (portalLoginTaskId) return portalLoginTaskId;
+  const {portal_task_id, items} = await request("/tasks");
+  return portal_task_id || items.find(task => task.status === "waiting_manual_login" && task.title === "北京移动门户登录")?.task_id;
 }
 
 function readChildPorts() {
   return [...new Set($("managementChildPorts").value.split(/[\s,，;；、]+/).filter(Boolean))];
-}
-
-function choosePage(task, pages) {
-  const buttons = pages.map(page => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "btn";
-    button.textContent = [page.title || "未命名页面", page.url].filter(Boolean).join(" · ");
-    button.addEventListener("click", () => runAction(task, "dom", page.page_id));
-    return button;
-  });
-  $("pageOptions").replaceChildren(...buttons);
-  $("pagePicker").hidden = false;
-  $("pagePicker").scrollIntoView({block: "nearest"});
-}
-
-function openManagement(taskId) {
-  showReportView("query");
-  if (managementTaskId !== taskId) {
-    managementTaskId = taskId;
-    $("managementNotice").textContent = "";
-    $("managementNotice").className = "notice";
-    $("portQueryResults").hidden = true;
-  }
-  $("portManagement").scrollIntoView({block: "nearest"});
-  const fieldId = $("portModeChild").checked ? "managementChildPorts" : "managementMainPort";
-  $(fieldId).focus({preventScroll: true});
-}
-
-async function runAction(task, action, pageId) {
-  if (busy) return;
-  if (action === "port-management") {
-    openManagement(task.task_id);
-    return;
-  }
-  setBusy(true);
-  const messages = {
-    "vpn-check": "正在检测北京移动内网…",
-    "open-page": "正在打开专用 Chrome…",
-    "dom": "正在采集当前页面与子页面…",
-    "end-session": "正在结束采集会话…"
-  };
-  show(messages[action], "info", "toolNotice");
-  try {
-    const isCapture = action === "dom";
-    const taskPath = "/tasks/" + encodeURIComponent(task.task_id);
-    if (isCapture && !pageId) {
-      $("pagePicker").hidden = true;
-      const {items} = await request(taskPath + "/pages");
-      if (items.length > 1) {
-        choosePage(task, items);
-        show("专用 Chrome 中有多个页面，请选择要采集的页面。", "info", "toolNotice");
-        return;
-      }
-      pageId = items[0].page_id;
-    }
-    const query = isCapture ? "?page_id=" + encodeURIComponent(pageId) : "";
-    const result = await request(taskPath + "/" + action + query, {
-      method: isCapture ? "GET" : "POST"
-    });
-    $("pagePicker").hidden = true;
-    if (isCapture) {
-      const errors = result.frames.filter(frame => frame.error).length;
-      const capturedAt = new Date(result.captured_at);
-      $("snapshotMeta").textContent = [
-        task.title, result.title || result.url || "未命名页面",
-        result.frame_count + " 个 Frame", capturedAt.toLocaleString()
-      ].join(" · ");
-      $("snapshotJson").value = JSON.stringify({task_title: task.title, ...result}, null, 2);
-      snapshotFilename = "北京移动_DOM_" + task.task_id.slice(0, 8) + "_" +
-        capturedAt.toISOString().replace(/[:.]/g, "-") + ".json";
-      $("snapshot").hidden = false;
-      $("exportStatus").textContent = "";
-      show(errors ? "已采集，" + errors + " 个 Frame 读取失败，可在页面加载完成后重试。" : "采集完成，可预览、复制或下载 JSON。", errors ? "info" : "success", "toolNotice");
-      $("snapshot").scrollIntoView({block: "nearest"});
-    } else {
-      if (action === "end-session") {
-        if (task.task_id === managementTaskId) managementTaskId = null;
-        if (task.task_id === portalLoginTaskId) portalLoginTaskId = null;
-      }
-      show(withLogNumber(result.message, result.logId), "success", "toolNotice");
-      await loadTasks();
-    }
-  } catch (error) {
-    show(error.message, "error", "toolNotice");
-  } finally {
-    setBusy(false);
-  }
 }
 
 function renderTableEmpty(container, message) {
@@ -282,6 +127,16 @@ function tableWithHeaders(columns) {
     header.append(cell);
   }
   return table;
+}
+
+function portWorkbookLink(workbookId, filename) {
+  const link = document.createElement("a");
+  link.href = apiBase + "/port-workbooks/" + encodeURIComponent(workbookId);
+  link.download = filename;
+  link.className = "btn bj-workbook-download";
+  link.textContent = "下载回填文件";
+  link.setAttribute("aria-label", "下载回填文件 " + filename);
+  return link;
 }
 
 async function refreshRecentImports() {
@@ -313,8 +168,28 @@ async function refreshRecentImports() {
       button.textContent = "查询";
       button.setAttribute("aria-label", "查询 " + item.filename);
       button.disabled = busy;
-      button.addEventListener("click", () => runPortQuery(button, "/port-import-status/by-month", {upload_id: item.upload_id}, item.filename));
-      file.append(name, button);
+      file.append(name);
+      const legacyName = document.createElement("input");
+      if (!item.portal_filename) {
+        legacyName.className = "bj-legacy-file-name";
+        legacyName.type = "text";
+        legacyName.maxLength = 255;
+        legacyName.disabled = busy;
+        legacyName.placeholder = "填门户文件名";
+        legacyName.setAttribute("aria-label", "门户文件名 · " + item.filename);
+        file.append(legacyName);
+      }
+      button.addEventListener("click", () => {
+        const portalFilename = item.portal_filename || legacyName.value.trim();
+        if (!portalFilename) {
+          show("这条旧记录需要填写「文件历史查询」中显示的完整文件名。", "warning", "bjRecentQueryNotice");
+          legacyName.focus();
+          return;
+        }
+        runPortQuery(button, "/port-import-status/file-history", {upload_id: item.upload_id, portal_filename: portalFilename}, item.filename);
+      });
+      file.append(button);
+      if (item.workbook_id) file.append(portWorkbookLink(item.workbook_id, item.filename));
       row.insertCell().append(file);
       row.insertCell().textContent = new Date(item.uploaded_at).toLocaleString("zh-CN", {hour12: false});
       row.insertCell().textContent = item.child_port_count + " 个";
@@ -360,6 +235,7 @@ function portView(child) {
   const management = child.management_status;
   const entryLabels = {
     failed: ["导入失败", "failed"],
+    history_passed: ["批次导入成功", "good"],
     passed: ["校验通过", "good"],
     missing: ["未查到录入", "review"],
     error: ["录入待补查", "retry"]
@@ -369,21 +245,26 @@ function portView(child) {
     missing: ["未查到", "review"],
     error: ["管理待补查", "retry"]
   };
+  const reportLabels = {success: ["报备成功", "good"], failed: ["报备失败", "failed"], review: ["审核中", "review"]};
   const outcome = entry === "failed" ? "failed"
     : entry === "error" || management === "error" ? "retry"
-    : entry !== "passed" || management !== "found" ? "review" : "found";
+    : child.report_status === "failed" ? "report-failed"
+    : child.report_status === "success" ? "success"
+    : entry === "passed" && management === "skipped" ? "import-only" : "review";
   const notes = {
     failed: child.failure_reasons.join("\n") || "录入页未返回失败原因。",
+    "report-failed": (child.report_failure_reasons || []).join("\n") || "门户未返回报备失败原因。",
+    "import-only": "按文件历史核对了本批次的录入结果。",
     retry: child.entry_error || child.management_error || "重试后仍未取得结果，可按子端口补查。",
-    review: entry === "missing" ? "按本次条件未查到录入记录。"
-      : entry === "passed" ? "录入校验通过，管理页未查到记录。"
+    review: child.report_status === "review" ? "等待审核或上报结果。"
+      : entry === "missing" ? "按本次条件未查到录入记录。"
       : "录入页校验状态：" + (child.entry_statuses.filter(Boolean).join(" / ") || "空白")
   };
   return {
     port: child.child_port,
     mainPorts: child.main_ports.join(" / "),
     entry: entryLabels[entry] || ["状态待确认", "review"],
-    management: managementLabels[management] || ["未查询", "neutral"],
+    management: reportLabels[child.report_status] || managementLabels[management] || ["未查询", "neutral"],
     note: notes[outcome] || "—",
     outcome
   };
@@ -411,7 +292,7 @@ function renderPortSummary(filter) {
     return;
   }
 
-  const table = tableWithHeaders(["子端口号", "录入校验", "管理页记录", "原因 / 说明"]);
+  const table = tableWithHeaders(["子端口号", "录入结果", "报备状态", "原因 / 说明"]);
   table.className = "bj-port-summary";
   const body = table.createTBody();
   for (const view of rows) {
@@ -443,14 +324,37 @@ $("portResultFilters").addEventListener("click", event => {
 
 function renderPortWorkflow(result) {
   const retryPorts = result.retry_ports || [];
-  const counts = {all: result.children.length, failed: 0, retry: 0, review: 0, found: 0};
-  const priority = {failed: 0, retry: 1, review: 2, found: 3};
+  const counts = {all: result.children.length, failed: 0, "report-failed": 0, success: 0, retry: 0, review: 0, "import-only": 0};
+  const priority = {failed: 0, "report-failed": 1, retry: 2, review: 3, "import-only": 4, success: 5};
   portViews = result.children.map(portView).sort((left, right) => priority[left.outcome] - priority[right.outcome]);
   for (const view of portViews) counts[view.outcome]++;
   for (const button of $("portResultFilters").querySelectorAll("button")) {
     button.querySelector("strong").textContent = counts[button.dataset.filter];
   }
   renderPortSummary("all");
+  const history = result.file_history;
+  const statusOnly = Boolean(history && (history.state !== "completed" || history.message && !result.children.length));
+  $("portResultFilters").hidden = statusOnly;
+  $("portSummary").hidden = statusOnly;
+  const historyNotice = $("portFileHistoryNotice");
+  historyNotice.className = "notice";
+  historyNotice.textContent = "";
+  const messages = [];
+  if (history) {
+    const summary = ["门户文件「" + history.filename + "」", history.status && "导入状态 " + history.status,
+      history.success_count != null && "导入成功 " + history.success_count + " 条",
+      history.failed_count != null && "导入失败 " + history.failed_count + " 条", history.batch_id && "批次 " + history.batch_id];
+    messages.push(summary.filter(Boolean).join(" · "), history.message);
+  }
+  if (result.query_file?.invalid_count) {
+    const file = result.query_file;
+    const items = file.invalid_rows.join("、") + (file.invalid_count > file.invalid_rows.length ? " 等" : "");
+    messages.push("跳过了 " + file.invalid_count + " 行格式无效的子端口。请核对 " + items + "。");
+  }
+  if (messages.length) {
+    const warning = result.query_file?.invalid_count || (history && (history.failed_count || history.state !== "completed"));
+    show(messages.filter(Boolean).join("\n"), warning ? "warning" : "info", "portFileHistoryNotice");
+  }
 
   $("portRetrySection").hidden = retryPorts.length === 0;
   $("portRetrySection").open = retryPorts.length > 0;
@@ -464,6 +368,8 @@ function renderPortWorkflow(result) {
       : result.management_error ? "管理页查询未完成。" : "管理页暂无记录。", result.management.row_hints);
   $("entryResultCount").textContent = result.entry.total + " 条";
   $("managementResultCount").textContent = result.management.total + " 条";
+  $("entryResult").closest("details").hidden = statusOnly || result.entry.queried === false;
+  $("managementResult").closest("details").hidden = statusOnly || (Boolean(history) && result.management.target_count === 0);
   root.querySelectorAll(".bj-result-detail").forEach(detail => { detail.open = false; });
   $("portQueryResults").hidden = false;
   return counts;
@@ -484,6 +390,7 @@ $("copyPortRetryList").addEventListener("click", async () => {
 $("fillPortRetryList").addEventListener("click", () => {
   $("portModeChild").checked = true;
   $("managementChildPorts").value = $("portRetryList").value;
+  $("managementPortalFilename").value = $("portFileHistoryNotice").dataset.filename || "";
   show("已填入待补查号码，点击「开始查询」即可补查。", "info", "managementNotice");
   $("portManagement").scrollIntoView({block: "start"});
   $("managementChildPorts").focus({preventScroll: true});
@@ -496,9 +403,10 @@ function submitPortQuery(event) {
   const childMode = form.id === "portChildForm";
   const mainPort = childMode ? null : $("managementMainPort").value.trim();
   const childPorts = childMode ? readChildPorts() : [];
+  const portalFilename = childMode ? $("managementPortalFilename").value.trim() : "";
   const maxRows = childMode ? null : Number($("managementMaxRows").value || defaultMainQueryLimit);
-  if (childMode ? !childPorts.length : !mainPort) {
-    show(childMode ? "请填写至少一个子端口号。" : "请填写主端口号。", "error", "managementNotice");
+  if (childMode ? !childPorts.length && !portalFilename : !mainPort) {
+    show(childMode ? "请填写子端口号或门户文件名。" : "请填写主端口号。", "error", "managementNotice");
     return;
   }
   if (maxRows !== null && (!Number.isSafeInteger(maxRows) || maxRows < 1)) {
@@ -506,7 +414,9 @@ function submitPortQuery(event) {
     return;
   }
   const submit = form.querySelector("button[type=submit]");
-  return runPortQuery(submit, "/port-status/search/by-month", {main_port: mainPort, child_ports: childPorts, max_rows: maxRows});
+  return runPortQuery(submit, "/port-status/search/file-history", {
+    main_port: mainPort, child_ports: childPorts, max_rows: maxRows, portal_filename: portalFilename || null
+  });
 }
 
 async function runPortQuery(submit, endpoint, filters, filename = "") {
@@ -528,33 +438,41 @@ async function runPortQuery(submit, endpoint, filters, filename = "") {
   setBusy(true);
   submit.textContent = "查询中…";
   $("portQueryResults").hidden = true;
-  const progress = filename ? "正在按 " + entryMonth + " 查询文件「" + filename + "」中的子端口。"
+  const excelMode = filters instanceof FormData;
+  const progress = excelMode ? "正在读取 Excel 并查询文件导入状态。" : filters.portal_filename ? "正在查询文件历史及导入状态。"
     : "正在查询 " + entryMonth + " 创建的录入记录，并核对管理页。";
   show(progress + "遇到单条超时会先查其他号码，最后再补查。", "info", noticeId);
   try {
     const taskId = await activePortalTask();
     if (!taskId) {
-      show("请先打开门户 Chrome，登录并进入行业短信实名制系统，再开始查询。", "warning", noticeId);
+      show("请先连接北京移动 VPN，再用门户 Chrome 登录并打开行业短信实名制系统，再开始查询。", "warning", noticeId);
       $("portalLogin").scrollIntoView({block: "nearest"});
       return;
     }
-    const result = await request("/tasks/" + encodeURIComponent(taskId) + endpoint, {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({...filters, entry_month: entryMonth})
-    });
+    const options = {method: "POST"};
+    if (excelMode) {
+      filters.set("entry_month", entryMonth);
+      options.body = filters;
+    } else {
+      options.headers = {"Content-Type": "application/json"};
+      options.body = JSON.stringify({...filters, entry_month: entryMonth});
+    }
+    const result = await request("/tasks/" + encodeURIComponent(taskId) + endpoint, options);
     const counts = renderPortWorkflow(result);
-    const scope = [filename && "上传文件「" + filename + "」", "创建月份 " + result.entry_month, result.main_port && "主端口号 " + result.main_port,
+    $("portFileHistoryNotice").dataset.filename = result.file_history?.filename || "";
+    const scope = [filename && "上传文件「" + filename + "」", result.query_file && "查询 Excel「" + result.query_file.filename + "」",
+      result.entry.queried !== false && "创建月份 " + result.entry_month, result.main_port && "主端口号 " + result.main_port,
       result.child_ports.length && "指定子端口 " + result.child_ports.length + " 个"];
     const entryCount = result.entry.limited
       ? "已达到上限，查询录入记录前 " + result.entry.total + " 条（共 " + result.entry.source_total + " 条）"
-      : "录入 " + result.entry.total + " 条";
-    const managementCount = "管理页查到 " + counts.found + " 个子端口";
+      : result.entry.queried !== false && "录入 " + result.entry.total + " 条";
+    const managementCount = result.management.target_count > 0 && "报备成功 " + counts.success + " 个";
     $("portResultScope").textContent = [...scope, entryCount, managementCount].filter(Boolean).join(" · ");
-    const status = counts.retry ? "查询结束，部分子端口待补查。"
-      : counts.failed || counts.review ? "查询结束，请查看结果中标出的子端口。"
-      : counts.all ? "查询完成。" : "查询完成，未查到记录。";
-    const warning = counts.failed || counts.retry || counts.review;
+    const status = result.file_history?.message || (counts.retry ? "查询结束，部分子端口待补查。"
+      : counts.failed || counts["report-failed"] || counts.review || result.query_file?.invalid_count ? "查询结束，请查看结果中标出的记录。"
+      : counts.all ? "查询完成。" : "查询完成，未查到记录。");
+    const warning = counts.failed || counts["report-failed"] || counts.retry || counts.review
+      || result.file_history?.failed_count || result.query_file?.invalid_count;
     show(withLogNumber(status, result.logId), warning ? "warning" : "info", noticeId);
     if (root.classList.contains("active") && !$("bjQueryView").hidden) {
       $("portResultsHeading").focus({preventScroll: true});
@@ -573,9 +491,93 @@ async function runPortQuery(submit, endpoint, filters, filename = "") {
 
 $("portManagementForm").addEventListener("submit", submitPortQuery);
 $("portChildForm").addEventListener("submit", submitPortQuery);
+$("portExcelForm").addEventListener("submit", event => {
+  event.preventDefault();
+  if (busy) return;
+  const form = event.currentTarget;
+  const file = $("managementPortExcel").files[0];
+  if (!file || !/\.xlsx$/i.test(file.name)) {
+    show("请选择 .xlsx 端口导入文件。", "error", "managementNotice");
+    return;
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    show("Excel 文件不能超过 50 MB。", "error", "managementNotice");
+    return;
+  }
+  const filters = new FormData(form);
+  if (!$("managementExcelPortalFilename").value.trim()) filters.delete("portal_filename");
+  return runPortQuery(form.querySelector("button[type=submit]"), "/port-status/search/by-file-history", filters);
+});
+
+function materialStatusMessage(material) {
+  const batch = material.batch_id && "批次号 " + material.batch_id;
+  const count = material.active_count != null && "正常生效 " + material.active_count + "/" + material.expected_count + " 条";
+  return [material.message, batch, count].filter(Boolean).join("\n");
+}
+
+function renderMaterialRecords(container, material) {
+  container.replaceChildren();
+  if (!material.records?.length) return;
+  const details = document.createElement("details");
+  details.className = "bj-result-detail bj-material-records";
+  const title = document.createElement("summary");
+  title.textContent = "查看本批材料状态（" + material.records.length + " 条）";
+  const table = document.createElement("div");
+  table.className = "table-wrap";
+  const rows = material.records.map(record => ({"文件名称": record.filename, "状态": record.status || "待确认"}));
+  renderPortTable(table, ["文件名称", "状态"], rows, "");
+  details.append(title, table);
+  container.append(details);
+}
+
+for (const form of root.querySelectorAll("[data-bj-material]")) {
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (busy) return;
+    const feedback = form.querySelector(".notice").id;
+    const records = form.querySelector("[data-material-records]");
+    records.replaceChildren();
+    const files = new FormData(form);
+    if ([...files.values()].some(file => file.size > 50 * 1024 * 1024)) {
+      show("单个导入文件不能超过 50 MB。", "error", feedback);
+      return;
+    }
+    const button = form.querySelector("[type=submit]");
+    const label = button.textContent;
+    setBusy(true);
+    button.textContent = "处理中…";
+    show("正在上传并查询本次批次。材料较多时需要等待门户解析。", "info", feedback);
+    try {
+      const taskId = await activePortalTask();
+      if (!taskId) {
+        show("请先连接北京移动 VPN，再用门户 Chrome 登录并打开行业短信实名制系统。", "warning", feedback);
+        return;
+      }
+      const result = await request("/tasks/" + encodeURIComponent(taskId) + "/material-import/" + form.dataset.bjMaterial,
+        {method: "POST", body: files});
+      renderMaterialRecords(records, result);
+      show(withLogNumber(materialStatusMessage(result), result.logId), result.status === "submitted" ? "success" : "warning", feedback);
+      if (result.status === "submitted") form.reset();
+    } catch (error) {
+      show(error.message, "error", feedback);
+    } finally {
+      button.textContent = label;
+      setBusy(false);
+    }
+  });
+}
 
 function renderImportResults(result) {
-  const labels = {submitted: "已提交", failed: "失败", unconfirmed: "需核对", skipped: "查找已有材料"};
+  const workbook = $("bjImportWorkbook");
+  workbook.replaceChildren();
+  workbook.hidden = !result.workbook_id;
+  if (result.workbook_id) {
+    const filename = document.createElement("span");
+    filename.textContent = "回填后的 Excel · " + result.filename;
+    workbook.append(filename, portWorkbookLink(result.workbook_id, result.filename));
+  }
+  const labels = {submitted: "全部正常生效", processing: "等待生效", failed: "失败",
+    unconfirmed: "需核对", deferred: "未开始", skipped: "查找已有材料"};
   const inputs = {"签名核验材料": ["bjSignatureExcel", "bjSignatureZip"], "承诺书": ["bjConsentExcel", "bjConsentZip"]};
   const items = result.materials.map(material => {
     if (material.status === "submitted") {
@@ -584,7 +586,10 @@ function renderImportResults(result) {
     const item = document.createElement("li");
     const title = document.createElement("strong");
     title.textContent = material.material + " · " + labels[material.status];
-    item.append(title, "  " + material.message);
+    item.append(title, "  " + materialStatusMessage(material).replaceAll("\n", " · "));
+    const records = document.createElement("div");
+    renderMaterialRecords(records, material);
+    if (records.childElementCount) item.append(records);
     return item;
   });
   $("bjMaterialResults").replaceChildren(...items);
@@ -624,11 +629,11 @@ $("bjImportForm").addEventListener("submit", async event => {
   setBusy(true);
   $("bjImportSubmit").textContent = "处理中…";
   $("bjImportResults").hidden = true;
-  show("正在处理材料、核对文件名。材料齐全后会提交端口 Excel，请保持页面打开。", "info", feedback);
+  show("正在处理材料并核对状态。补传材料全部生效后会回填文件名，再提交端口 Excel。", "info", feedback);
   try {
     const taskId = await activePortalTask();
     if (!taskId) {
-      show("请先打开门户 Chrome，登录并进入行业短信实名制系统。", "warning", feedback);
+      show("请先连接北京移动 VPN，再用门户 Chrome 登录并打开行业短信实名制系统。", "warning", feedback);
       return;
     }
     const result = await request("/tasks/" + encodeURIComponent(taskId) + "/port-import", {method: "POST", body: files});
@@ -636,10 +641,10 @@ $("bjImportForm").addEventListener("submit", async event => {
     const next = result.upload_id ? "可在「端口查询」的最近上传记录中核对这个文件。" : "";
     if (result.upload_id) refreshRecentImports();
     const warnings = result.warnings?.length || 0;
-    const detail = [result.message, next, "端口记录 " + result.row_count + " 条",
+    const detail = [result.message, result.portal_warning, next, "端口记录 " + result.row_count + " 条",
       result.issues.length && "需处理 " + result.issues.length + " 条",
-      warnings && "另有 " + warnings + " 条材料状态提示", result.filename].filter(Boolean).join("\n");
-    show(withLogNumber(detail, result.logId), result.status === "submitted" ? "success" : "warning", feedback);
+      warnings && "另有 " + warnings + " 条材料状态提示"].filter(Boolean).join("\n");
+    show(withLogNumber(detail, result.logId), result.status === "submitted" && !result.portal_warning ? "success" : "warning", feedback);
     if (root.classList.contains("active") && !$("bjImportView").hidden) $("bjImportResultHeading").focus();
   } catch (error) {
     const message = error.status === 405 || error.status === 404
@@ -651,7 +656,6 @@ $("bjImportForm").addEventListener("submit", async event => {
   }
 });
 
-$("refreshTasks").addEventListener("click", () => loadTasks().catch(error => show(error.message, "error", "toolNotice")));
 $("portalLogin").addEventListener("click", async () => {
   if (busy) return;
   setBusy(true);
@@ -659,10 +663,7 @@ $("portalLogin").addEventListener("click", async () => {
   try {
     const result = await request("/login", {method: "POST"});
     portalLoginTaskId = result.task_id;
-    managementTaskId = null;
-    $("pagePicker").hidden = true;
     show(withLogNumber(result.message, result.logId), "success");
-    await loadTasks();
   } catch (error) {
     show(error.message, "error");
   } finally {
@@ -670,60 +671,10 @@ $("portalLogin").addEventListener("click", async () => {
   }
 });
 
-$("taskForm").addEventListener("submit", async event => {
-  event.preventDefault();
-  if (busy) return;
-  setBusy(true);
-  try {
-    const task = {title: $("title").value, system_url: $("systemUrl").value};
-    const businessData = $("bjPayload").value.trim();
-    if (businessData) {
-      try {
-        task.payload = JSON.parse(businessData);
-      } catch {
-        throw new Error("业务数据必须是有效 JSON。");
-      }
-    }
-    await request("/tasks", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(task)
-    });
-    show("任务已保存。连接北京移动 VPN 后，在任务列表中点击检测内网。", "success", "toolNotice");
-    await loadTasks();
-  } catch (error) {
-    show(error.message, "error", "toolNotice");
-  } finally {
-    setBusy(false);
-  }
-});
-
-$("copyDom").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText($("snapshotJson").value);
-    $("exportStatus").textContent = "已复制 JSON。";
-  } catch {
-    $("snapshotJson").focus();
-    $("snapshotJson").select();
-    $("exportStatus").textContent = "已选中 JSON，请按 Ctrl+C 复制。";
-  }
-});
-
-$("downloadDom").addEventListener("click", () => {
-  const blob = new Blob([$("snapshotJson").value], {type: "application/json;charset=utf-8"});
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = snapshotFilename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
-
 function refreshTab() {
   showReportView($("bjImportView").hidden ? "query" : "import");
   if (followCurrentMonth && !busy) setEntryMonth();
   refreshRecentImports();
-  if (!busy) loadTasks().catch(error => show(error.message, "error", "toolNotice"));
 }
 
 root.addEventListener("beijing-tab-shown", refreshTab);

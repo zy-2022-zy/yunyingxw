@@ -23,18 +23,16 @@
 .operator-tabs button:focus-visible{outline:2px solid #6da1e9;outline-offset:3px}
 .nav[hidden],.top-actions[hidden]{display:none}
 </style>
-<link rel="stylesheet" href="/beijing-mobile.css?v=entry-date-toolbar">
+<link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 </head>
 <body>
 <div class="shell">
 <aside class="sidebar">
   <div class="brand"><div class="brand-mark">报</div><div><strong>运营报备系统</strong><small>自动化管理平台</small></div></div>
-  <div><div class="nav-label">工作空间</div><nav class="nav" id="operator-a-nav" aria-label="广东移动 功能">
-    <button class="active" data-page="home"><span class="ico" aria-hidden="true">▦</span>工作台</button>
-    <button data-page="upload"><span class="ico" aria-hidden="true">↑</span>一键上传</button>
-    <button data-page="query"><span class="ico" aria-hidden="true">⌕</span>结果查询</button>
-    <button data-page="records"><span class="ico" aria-hidden="true">▤</span>报备明细</button>
+  <div><div class="nav-label">工作空间</div><nav class="nav" id="operator-a-nav" aria-label="广东移动功能">
+    <button type="button" class="active" data-page="query" aria-controls="page-query" aria-current="page"><span class="ico" aria-hidden="true">⌕</span>查询</button>
+    <button type="button" data-page="upload" aria-controls="page-upload"><span class="ico" aria-hidden="true">↑</span>上报</button>
   </nav>
   <nav class="nav" id="beijing-nav" aria-label="北京移动功能" hidden>
     <button type="button" class="active" data-bj-view="query" aria-controls="bjQueryView" aria-current="page"><span class="ico" aria-hidden="true">⌕</span>端口查询</button>
@@ -47,7 +45,7 @@
   <div class="side-foot">运营商报备自动化助手<br>本机服务 · 数据来自当前浏览器会话</div>
 </aside>
 <main class="main">
-<header class="topbar"><div class="crumb">运营管理 / <b id="crumb">工作台</b></div><div class="top-actions" id="operator-a-status"><div class="status-pill"><span class="dot" id="browserDot"></span><span id="browserText">浏览器状态检查中</span></div><button class="btn" id="refreshStatus">刷新状态</button></div></header>
+<header class="topbar"><div class="crumb">运营管理 / <b id="crumb">广东移动报备查询</b></div><div class="top-actions" id="operator-a-status"><div class="status-pill"><span class="dot" id="browserDot"></span><span id="browserText">浏览器状态检查中</span></div><button class="btn" id="refreshStatus">刷新状态</button></div></header>
 <div class="content">
 <div class="operator-tabs" role="tablist" aria-label="运营商">
   <button type="button" id="tab-operator-a" role="tab" aria-selected="true" aria-controls="operator-a-panel">广东移动</button>
@@ -55,22 +53,8 @@
   <button type="button" id="tab-hangzhou" role="tab" aria-selected="false" aria-controls="page-hangzhou" data-operator-hash="#hangzhou-telecom" tabindex="-1">杭州电信</button>
 </div>
 <div id="operator-a-panel" role="tabpanel" aria-labelledby="tab-operator-a" tabindex="0">
-<section class="page active" id="page-home">
-  <div class="page-head"><div><div class="eyebrow">OVERVIEW</div><h1>工作台</h1><p class="sub">欢迎使用运营商报备自动化助手，开始上传或查询报备任务。</p></div></div>
-  <div class="grid stats">
-    <div class="stat"><div class="stat-top">本次查询记录数 <span class="stat-icon">▤</span></div><strong id="sTotal">—</strong><small>最近一次查询结果</small></div>
-    <div class="stat"><div class="stat-top">最终成功 <span class="stat-icon">✓</span></div><strong id="sSuccess">—</strong><small>订购关系报备成功</small></div>
-    <div class="stat"><div class="stat-top">申请/导入失败 <span class="stat-icon">!</span></div><strong id="sFailed">—</strong><small>包含导入失败与申请失败</small></div>
-    <div class="stat"><div class="stat-top">待跟进 <span class="stat-icon">◷</span></div><strong id="sPending">—</strong><small>运营商审核或同步中</small></div>
-  </div>
-  <div class="panel"><div class="panel-head"><h2>快捷操作</h2><span class="muted">选择需要执行的业务</span></div><div class="grid quick-grid">
-    <div class="quick" data-go="upload"><div class="quick-icon">↑</div><div><strong>一键上传报备</strong><small>提交账号、Excel 与业务附件</small></div><span class="arrow">›</span></div>
-    <div class="quick" data-go="query"><div class="quick-icon">⌕</div><div><strong>查询报备结果</strong><small>自动核验导入结果及运营商状态</small></div><span class="arrow">›</span></div>
-  </div></div>
-  <div class="panel"><div class="panel-head"><h2>最近一次任务</h2><span class="muted" id="lastQueryTime">尚未执行查询</span></div><div id="lastTask" class="empty">执行一次结果查询后，这里会展示本次任务摘要。</div></div>
-</section>
-<section class="page" id="page-upload">
-  <div class="page-head"><div><div class="eyebrow">BATCH IMPORT</div><h1>一键上传报备</h1><p class="sub">填写运营商系统登录信息并上传两个业务文件，系统将调用本机 Chrome 自动完成提交。</p></div></div>
+<section class="page" id="page-upload" aria-labelledby="gdUploadHeading">
+  <header class="report-page-head"><h1 id="gdUploadHeading" tabindex="-1">广东移动报备上报</h1></header>
   <div class="panel">
     <div class="panel-head"><h2>任务信息</h2><span class="tag blue">单文件最大 50 MB</span></div>
     <form id="uploadForm">
@@ -83,13 +67,13 @@
       </div>
       <div class="actions"><button class="btn primary" id="uploadBtn" type="submit">开始上传报备</button><button class="btn" type="reset">重置表单</button><span class="muted">提交后请勿关闭页面，等待后端执行完成。</span></div>
     </form>
-    <div class="notice" id="uploadNotice"></div>
+    <div class="notice" id="uploadNotice" role="status"></div>
   </div>
   <div class="panel"><div class="panel-head"><h2>操作说明</h2></div><div class="muted" style="line-height:2">1. 请先按客户要求手动连接对应 VPN。<br>2. 每次任务会启动/连接专用 Chrome，任务结束后自动关闭浏览器。<br>3. 密码仅用于本次登录请求，不会在页面中保存到任务记录。<br>4. 返回“提交成功”代表已完成网页上传确认，不代表运营商最终审核通过。</div></div>
 </section>
-<section class="page" id="page-query">
-  <div class="page-head"><div><div class="eyebrow">RESULT INSPECTION</div><h1>报备结果查询</h1><p class="sub">按状态时间范围查询批量处理结果，并联动订购关系和产品订购申请进行最终状态核验。</p></div></div>
-  <div class="panel"><div class="panel-head"><h2>查询条件</h2><span class="tag blue">自动读取全部分页</span></div>
+<section class="page active" id="page-query" aria-labelledby="gdQueryHeading">
+  <header class="report-page-head"><h1 id="gdQueryHeading" tabindex="-1">广东移动报备查询</h1></header>
+  <div class="panel"><div class="panel-head"><h2>查询条件</h2></div>
     <form id="queryForm">
       <div class="form-grid" style="margin-bottom:16px">
         <div class="field full"><label for="queryUrl">运营商系统登录地址 *</label><input id="queryUrl" name="url" type="url" placeholder="http://或https://运营商系统登录地址" required></div>
@@ -100,19 +84,28 @@
         <div class="field"><label for="startDate">开始日期</label><input id="startDate" name="start_date" type="date" required></div>
         <div class="field"><label for="endDate">结束日期</label><input id="endDate" name="end_date" type="date" required></div>
         <button class="btn primary" id="queryBtn" type="submit">开始查询</button>
-        <button class="btn" type="button" id="exportBtn" disabled>导出 CSV</button>
       </div>
-    </form><div class="notice" id="queryNotice"></div>
+    </form><div class="notice" id="queryNotice" role="status"></div>
   </div>
-  <div class="panel" id="queryResults"><div class="panel-head"><h2>查询汇总</h2><span class="muted" id="queryRange">等待查询</span></div><div class="empty">请选择日期范围并点击“开始查询”。</div></div>
-</section>
-<section class="page" id="page-records">
-  <div class="page-head"><div><div class="eyebrow">REPORT DETAILS</div><h1>报备明细</h1><p class="sub">查看最近一次查询返回的全部父文件及子项核验结果。</p></div><button class="btn" id="recordsExport" disabled>导出 CSV</button></div>
-  <div class="panel"><div class="panel-head"><h2>记录列表</h2><span class="muted" id="recordCount">暂无数据</span></div><div id="recordsTable" class="empty">请先执行结果查询。</div></div>
+  <section class="panel" id="queryResults" aria-labelledby="gdResultsHeading">
+    <div class="panel-head"><h2 id="gdResultsHeading" tabindex="-1">查询结果</h2><button class="btn" type="button" id="exportBtn" disabled>导出 CSV</button></div>
+    <p class="empty" id="gdResultsEmpty">请选择日期范围并开始查询。</p>
+    <div id="gdResultContent" hidden>
+      <p class="muted" id="gdResultScope"></p>
+      <div class="grid stats">
+        <div class="stat"><div class="stat-top">查询子项</div><strong id="sTotal"></strong><small id="gdFileCount"></small></div>
+        <div class="stat"><div class="stat-top">报备成功</div><strong id="sSuccess"></strong></div>
+        <div class="stat"><div class="stat-top">失败</div><strong id="sFailed"></strong><small id="gdFailureCounts"></small></div>
+        <div class="stat"><div class="stat-top">待跟进</div><strong id="sPending"></strong><small id="gdPendingCounts"></small></div>
+      </div>
+      <h3 class="gd-detail-heading">核验明细</h3>
+      <div id="queryTable"></div>
+    </div>
+  </section>
 </section>
 </div>
 <section class="page" id="page-beijing" role="tabpanel" aria-labelledby="tab-beijing" tabindex="0">
-    <header class="bj-page-head">
+    <header class="report-page-head">
       <h1 id="bjPageHeading" tabindex="-1">北京移动端口查询</h1>
     </header>
 
@@ -120,7 +113,7 @@
       <div class="bj-connection-body">
         <div>
           <h2 id="bjLoginHeading">北京移动门户</h2>
-          <p>连接北京移动 VPN 后，在专用 Chrome 登录并进入行业短信实名制系统。</p>
+          <p>请先连接北京移动 VPN，然后在专用 Chrome 登录并打开行业短信实名制系统。查询和上报前会自动检查。</p>
         </div>
         <button class="btn" id="portalLogin" type="button">打开门户 Chrome</button>
       </div>
@@ -168,7 +161,8 @@
       <fieldset class="bj-modes" id="portQueryModes">
         <legend class="bj-visually-hidden">查询方式</legend>
         <label><input type="radio" name="portQueryMode" value="main" checked>按主端口查询</label>
-        <label><input type="radio" name="portQueryMode" id="portModeChild" value="child">按子端口批量查询</label>
+        <label><input type="radio" name="portQueryMode" id="portModeChild" value="child">按子端口或文件名查询</label>
+        <label><input type="radio" name="portQueryMode" id="portModeExcel" value="excel">从 Excel 查询</label>
       </fieldset>
       <form id="portManagementForm">
         <div class="bj-query-fields">
@@ -187,10 +181,28 @@
       <form id="portChildForm">
         <div class="field">
           <label for="managementChildPorts">子端口号</label>
-          <textarea id="managementChildPorts" rows="3" spellcheck="false" aria-describedby="portChildHint" placeholder="粘贴一个或多个子端口号" required></textarea>
+          <textarea id="managementChildPorts" rows="3" spellcheck="false" aria-describedby="portChildHint" placeholder="粘贴一个或多个子端口号"></textarea>
           <small id="portChildHint">支持换行、逗号或空格分隔，重复号码会自动去重。</small>
         </div>
+        <div class="field bj-query-filename">
+          <label for="managementPortalFilename">门户导入文件名 <span>（选填）</span></label>
+          <input id="managementPortalFilename" type="text" maxlength="255" autocomplete="off" placeholder="文件历史中显示的完整文件名">
+          <small>填入文件名会先查导入状态。导入完成且无失败时，按所填子端口核对报备结果。</small>
+        </div>
         <div class="actions"><button class="btn primary" id="childQuerySubmit" type="submit">开始查询</button></div>
+      </form>
+      <form id="portExcelForm">
+        <div class="field bj-query-filename">
+          <label for="managementPortExcel">端口导入 Excel</label>
+          <input id="managementPortExcel" name="port_file" type="file" accept=".xlsx" aria-describedby="portExcelHint" required>
+          <small id="portExcelHint">读取子端口号并去重，先查门户的文件导入状态。</small>
+        </div>
+        <div class="field bj-query-filename">
+          <label for="managementExcelPortalFilename">门户导入文件名 <span>（选填）</span></label>
+          <input id="managementExcelPortalFilename" name="portal_filename" type="text" maxlength="255" autocomplete="off" placeholder="文件历史中显示的完整文件名">
+          <small>留空会尝试匹配本机上传记录，没有匹配时使用所选 Excel 的文件名。</small>
+        </div>
+        <div class="actions"><button class="btn primary" type="submit">开始查询</button></div>
       </form>
       <div class="notice" id="managementNotice" role="status"></div>
     </section>
@@ -198,11 +210,14 @@
     <section class="panel bj-results" id="portQueryResults" hidden aria-labelledby="portResultsHeading">
       <div class="panel-head"><h2 id="portResultsHeading" tabindex="-1">查询结果</h2></div>
       <p class="bj-result-scope" id="portResultScope"></p>
+      <div class="notice" id="portFileHistoryNotice" role="status"></div>
       <div class="bj-result-filters" id="portResultFilters" role="group" aria-label="筛选子端口结果">
         <button type="button" data-filter="all" aria-pressed="true"><span>全部子端口</span><strong>0</strong></button>
         <button type="button" data-filter="failed" aria-pressed="false"><span>导入失败</span><strong>0</strong></button>
+        <button type="button" data-filter="report-failed" aria-pressed="false"><span>报备失败</span><strong>0</strong></button>
+        <button type="button" data-filter="success" aria-pressed="false"><span>报备成功</span><strong>0</strong></button>
+        <button type="button" data-filter="review" aria-pressed="false"><span>审核中／需确认</span><strong>0</strong></button>
         <button type="button" data-filter="retry" aria-pressed="false"><span>待补查</span><strong>0</strong></button>
-        <button type="button" data-filter="review" aria-pressed="false"><span>需确认</span><strong>0</strong></button>
       </div>
       <div id="portSummary" class="table-wrap" role="region" aria-label="子端口查询结果" tabindex="0"></div>
       <details id="portRetrySection" class="bj-retry" hidden>
@@ -227,7 +242,30 @@
     </section>
     </div>
 
-    <section class="panel bj-import" id="bjImportView" hidden aria-labelledby="bjImportHeading">
+    <div id="bjImportView" hidden>
+    <section class="panel bj-material-imports" aria-labelledby="bjStandaloneMaterialsHeading">
+      <div class="panel-head"><h2 id="bjStandaloneMaterialsHeading">单独上传材料</h2></div>
+      <p class="bj-import-hint">每次选择同一类材料的 Excel 和 ZIP。提交后会查询本次批次，确认材料全部正常生效。</p>
+      <div class="bj-material-grid">
+        <form data-bj-material="signature" aria-labelledby="bjSignatureOnlyHeading">
+          <h3 id="bjSignatureOnlyHeading">签名核验材料</h3>
+          <div class="field"><label for="bjSignatureOnlyExcel">签名材料 Excel</label><input id="bjSignatureOnlyExcel" name="excel" type="file" accept=".xlsx" required></div>
+          <div class="field"><label for="bjSignatureOnlyZip">签名材料 ZIP</label><input id="bjSignatureOnlyZip" name="archive" type="file" accept=".zip" required></div>
+          <button class="btn primary" type="submit">上传签名材料</button>
+          <div class="notice" id="bjSignatureOnlyNotice" role="status"></div>
+          <div data-material-records></div>
+        </form>
+        <form data-bj-material="consent" aria-labelledby="bjConsentOnlyHeading">
+          <h3 id="bjConsentOnlyHeading">承诺书</h3>
+          <div class="field"><label for="bjConsentOnlyExcel">承诺书 Excel</label><input id="bjConsentOnlyExcel" name="excel" type="file" accept=".xlsx" required></div>
+          <div class="field"><label for="bjConsentOnlyZip">承诺书 ZIP</label><input id="bjConsentOnlyZip" name="archive" type="file" accept=".zip" required></div>
+          <button class="btn primary" type="submit">上传承诺书</button>
+          <div class="notice" id="bjConsentOnlyNotice" role="status"></div>
+          <div data-material-records></div>
+        </form>
+      </div>
+    </section>
+    <section class="panel bj-import" aria-labelledby="bjImportHeading">
       <div class="panel-head"><h2 id="bjImportHeading">上传端口报备文件</h2></div>
       <form id="bjImportForm">
         <div class="field">
@@ -249,12 +287,13 @@
             <div class="field"><label for="bjConsentZip">承诺书 ZIP</label><input id="bjConsentZip" name="consent_zip" type="file" accept=".zip"></div>
           </div>
         </fieldset>
-        <p class="bj-import-hint">补传材料时请成对选择 Excel 和 ZIP。系统只使用状态为「正常生效」的材料回填文件名。</p>
+        <p class="bj-import-hint">可只上传端口 Excel，直接查找已有材料。若同时补传材料，系统会等本次补传全部生效后再回填并上报。</p>
         <div class="actions"><button id="bjImportSubmit" class="btn primary" type="submit">开始上传</button></div>
       </form>
       <div class="notice" id="bjImportNotice" role="status"></div>
       <section id="bjImportResults" hidden aria-labelledby="bjImportResultHeading">
         <h3 id="bjImportResultHeading" tabindex="-1">上传结果</h3>
+        <div id="bjImportWorkbook" class="bj-import-workbook" hidden></div>
         <ul id="bjMaterialResults"></ul>
         <section id="bjImportIssueSection" class="bj-material-notes" hidden aria-labelledby="bjImportIssueHeading">
           <h4 id="bjImportIssueHeading">需处理的记录</h4>
@@ -266,56 +305,7 @@
         </section>
       </section>
     </section>
-
-    <details id="beijingTools" class="bj-tools">
-      <summary>维护工具 <span>本地任务与 DOM 采集</span></summary>
-      <div class="notice" id="toolNotice" role="status"></div>
-      <section class="panel">
-        <div class="panel-head"><h2>创建本地任务</h2></div>
-        <form id="taskForm">
-          <div class="form-grid">
-            <div class="field">
-              <label for="title">任务名称</label>
-              <input id="title" value="北京移动页面采集" maxlength="120">
-            </div>
-            <div class="field">
-              <label for="systemUrl">北京移动登录地址</label>
-              <input id="systemUrl" type="url" required value="https://4aportal.bmcc.com.cn/login/v1/#/login">
-            </div>
-          </div>
-          <details class="bj-advanced">
-            <summary>业务数据 JSON（可选）</summary>
-            <textarea id="bjPayload" aria-label="业务数据 JSON" spellcheck="false"></textarea>
-          </details>
-          <div class="actions"><button class="btn primary" id="submitBtn" type="submit">创建任务</button></div>
-        </form>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head">
-          <h2>任务列表 <span class="muted" id="taskCount">0 个任务</span></h2>
-          <button class="btn" id="refreshTasks" type="button">刷新任务</button>
-        </div>
-        <div id="tasks" class="empty">暂无任务</div>
-      </section>
-
-      <section class="panel" id="pagePicker" hidden aria-labelledby="pagePickerHeading">
-        <div class="panel-head"><h2 id="pagePickerHeading">选择要采集的页面</h2></div>
-        <div class="page-options" id="pageOptions"></div>
-      </section>
-
-      <section class="panel snapshot" id="snapshot" hidden aria-labelledby="snapshotHeading">
-        <div class="panel-head"><h2 id="snapshotHeading">DOM 采集结果</h2></div>
-        <p id="snapshotMeta" role="status"></p>
-        <p class="muted">发送前请检查预览中的页面标题、控件标签和标识，按需脱敏。</p>
-        <textarea id="snapshotJson" readonly aria-label="DOM 采集结果 JSON" spellcheck="false"></textarea>
-        <div class="actions">
-          <button type="button" class="btn primary" id="copyDom">复制 JSON</button>
-          <button type="button" class="btn" id="downloadDom">下载 JSON</button>
-        </div>
-        <p class="muted" id="exportStatus" aria-live="polite"></p>
-      </section>
-    </details>
+    </div>
 </section>
 <section class="page" id="page-hangzhou" role="tabpanel" aria-labelledby="tab-hangzhou" tabindex="0">
   <header class="hz-hero">
@@ -447,9 +437,9 @@
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels = {home:"工作台", upload:"一键上传", query:"结果查询", records:"报备明细", beijing:"北京移动端口报备", hangzhou:"杭州电信报备"};
+const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备"};
 const operatorTabs = [...document.querySelectorAll(".operator-tabs [role='tab']")];
-let operatorAPage = "home";
+let operatorAPage = "query";
 
 function go(name) {
   if (name !== "beijing" && name !== "hangzhou") operatorAPage = name;
@@ -505,8 +495,13 @@ operatorTabs.forEach((tab, index) => {
   });
 });
 window.addEventListener("hashchange", syncOperator);
-document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => go(button.dataset.page)));
-document.querySelectorAll("[data-go]").forEach(button => button.addEventListener("click", () => go(button.dataset.go)));
+document.querySelectorAll("#operator-a-nav [data-page]").forEach(button => {
+  button.addEventListener("click", () => {
+    go(button.dataset.page);
+    window.scrollTo(0, 0);
+    $(button.getAttribute("aria-controls")).querySelector("h1").focus({preventScroll: true});
+  });
+});
 syncOperator();
 
 function notice(id,message,type="info"){const el=$(id);el.textContent=message;el.className="notice show "+type;}
@@ -520,17 +515,34 @@ $("uploadForm").addEventListener("submit",async e=>{e.preventDefault();clearNoti
 const btn=$("uploadBtn");btn.disabled=true;btn.textContent="正在提交，请稍候…";notice("uploadNotice","正在上传文件并执行浏览器自动化，请不要关闭页面。","info");
 let logId;try{const response=await fetch("/api/product-order/batch-import",{method:"POST",body:new FormData(form)});logId=response.headers.get("X-Request-ID");const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.detail||data.message||"上传失败");notice("uploadNotice",withLogNumber("任务提交成功！\n任务编号："+(data.task_id||"—")+"\n"+(data.message||"")+"\nExcel："+(data.files?.excel?.filename||excel.name)+"\n附件："+(data.files?.attachment?.filename||attachment.name),logId),"success");}catch(err){notice("uploadNotice",withLogNumber("提交失败："+err.message,logId),"error");}finally{$("password").value="";btn.disabled=false;btn.textContent="开始上传报备";refreshStatus();}});
 $("uploadForm").addEventListener("reset",()=>setTimeout(()=>clearNotice("uploadNotice"),0));
-function renderSummary(data){const s=data.summary||{},counts=s.status_counts||{};const success=counts["最终成功"]||0,failed=(counts["申请失败"]||0)+(counts["导入失败"]||0),pending=(counts["运营商同步中"]||0)+(counts["运营商审核中"]||0);$("sTotal").textContent=(s.total_success_children||0)+(s.total_failure_children||0);$("sSuccess").textContent=success;$("sFailed").textContent=failed;$("sPending").textContent=pending;$("lastQueryTime").textContent="最近查询："+new Date().toLocaleString();$("lastTask").innerHTML='<div class="result-summary"><span class="mini"><b>'+esc(data.file_count||0)+'</b>个导入文件</span><span class="mini"><b>'+esc(s.total_success_children||0)+'</b>条导入成功子项</span><span class="mini"><b>'+esc(s.total_failure_children||0)+'</b>条导入失败子项</span></div><div class="muted">'+esc(data.message||"查询完成")+'</div>';}
 function flatten(data){const out=[];(data.files||[]).forEach(file=>{(file.成功明细||[]).forEach(x=>out.push({...x,文件名:file["待处理文件原文件名"]||file.文件名||file.filename||file.name||""}));(file.失败明细||[]).forEach(x=>out.push({...x,核验状态:"导入失败",文件名:file["待处理文件原文件名"]||file.文件名||file.filename||file.name||""}));});return out;}
 function renderRows(rows,container){if(!rows.length){container.classList.add("empty");container.innerHTML='<div class="empty">当前查询没有明细记录。</div>';return;}container.classList.remove("empty");const cols=[["文件名","文件名"],["接入端口号","接入端口号"],["核验状态","核验状态"],["申请状态","申请状态"],["订购关系报备标志","订购关系报备标志"],["错误码","错误码"],["错误原因","错误原因"]];container.innerHTML='<div class="table-wrap"><table><thead><tr>'+cols.map(c=>'<th>'+c[0]+'</th>').join("")+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+cols.map(c=>'<td>'+(c[1]==="核验状态"?tag(row[c[1]]):esc(row[c[1]]||"—"))+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>';}
-function renderQuery(data){const s=data.summary||{},counts=s.status_counts||{};const cards=[["最终成功",counts["最终成功"]||0,"green"],["运营商同步中",counts["运营商同步中"]||0,"orange"],["运营商审核中",counts["运营商审核中"]||0,"orange"],["申请失败",counts["申请失败"]||0,"red"],["导入失败",counts["导入失败"]||0,"red"]];const rows=flatten(data);$("queryResults").innerHTML='<div class="panel-head"><h2>查询汇总</h2><span class="muted" id="queryRange">'+esc(data.filters?.start_date||"")+' 至 '+esc(data.filters?.end_date||"")+'</span><span class="muted">父文件 '+esc(data.file_count||0)+' 个 · 子项 '+esc(rows.length)+' 条</span></div><div class="result-summary">'+cards.map(c=>'<span class="mini">'+tag(c[0])+' <b>'+c[1]+'</b></span>').join("")+'</div><div class="muted" style="margin:12px 0">'+esc(data.message||"")+'</div><div class="panel-head" style="margin-top:22px"><h2>核验明细</h2><span class="muted">可在“报备明细”中查看完整列表</span></div><div id="queryTable"></div>';const queryTable=$("queryResults").querySelector("#queryTable");if(queryTable)renderRows(rows,queryTable);renderSummary(data);renderRows(rows,$("recordsTable"));$("recordCount").textContent=rows.length+" 条记录";$("exportBtn").disabled=rows.length===0;$("recordsExport").disabled=rows.length===0;}
+function renderQuery(data) {
+  const counts = data.summary?.status_counts || {};
+  const rows = flatten(data);
+  const [appliedFailed, importedFailed, syncing, reviewing] = ["申请失败", "导入失败", "运营商同步中", "运营商审核中"]
+    .map(status => counts[status] || 0);
+  $("sTotal").textContent = rows.length;
+  $("sSuccess").textContent = counts["最终成功"] || 0;
+  $("sFailed").textContent = appliedFailed + importedFailed;
+  $("sPending").textContent = syncing + reviewing;
+  $("gdFileCount").textContent = "来自 " + (data.file_count || 0) + " 个导入文件";
+  $("gdFailureCounts").textContent = "申请失败 " + appliedFailed + " · 导入失败 " + importedFailed;
+  $("gdPendingCounts").textContent = "同步中 " + syncing + " · 审核中 " + reviewing;
+  const range = [data.filters?.start_date, data.filters?.end_date].filter(Boolean).join(" 至 ");
+  $("gdResultScope").textContent = [range, "查询于 " + new Date().toLocaleString("zh-CN", {hour12: false})].filter(Boolean).join(" · ");
+  renderRows(rows, $("queryTable"));
+  $("gdResultsEmpty").hidden = true;
+  $("gdResultContent").hidden = false;
+  $("exportBtn").disabled = !rows.length;
+}
 $("queryForm").addEventListener("submit",async e=>{e.preventDefault();clearNotice("queryNotice");const start=$("startDate").value,end=$("endDate").value;if(!start||!end||end<start){notice("queryNotice","请填写有效日期范围，结束日期不能早于开始日期。","error");return;}const btn=$("queryBtn");btn.disabled=true;btn.textContent="查询执行中…";notice("queryNotice","正在重新启动浏览器并登录，随后执行完整核验链路：读取批量处理结果、核验订购关系、补查产品订购申请。该过程可能需要一些时间，请保持页面打开。","info");let logId;try{const response=await fetch("/api/pipeline/report-status",{method:"POST",body:new FormData(e.currentTarget)});logId=response.headers.get("X-Request-ID");const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.detail||"查询失败");latestResult=data;renderQuery(data);notice("queryNotice",withLogNumber("查询完成："+(data.message||"已取得结果"),logId),"success");}catch(err){notice("queryNotice",withLogNumber("查询失败："+err.message,logId),"error");}finally{$("queryPassword").value="";btn.disabled=false;btn.textContent="开始查询";refreshStatus();}});
 function exportCsv(){if(!latestResult)return;const rows=flatten(latestResult);const headers=["文件名","接入端口号","核验状态","订购关系报备标志","申请状态","错误码","错误原因","核验说明"];const quote=v=>'"'+String(v??"").replace(/"/g,'""')+'"';const csv="\ufeff"+[headers,...rows.map(r=>headers.map(h=>r[h]??""))].map(row=>row.map(quote).join(",")).join("\r\n");const blob=new Blob([csv],{type:"text/csv;charset=utf-8;"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="报备核验结果_"+(latestResult.filters?.start_date||"")+".csv";a.click();URL.revokeObjectURL(a.href);}
-$("exportBtn").addEventListener("click",exportCsv);$("recordsExport").addEventListener("click",exportCsv);
+$("exportBtn").addEventListener("click", exportCsv);
 
 $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new Date().toISOString().slice(0,10);
 </script>
-<script type="module" src="/beijing-mobile.js?v=entry-date-toolbar"></script>
+<script type="module" src="/beijing-mobile.js?v=material-import-spacing"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 </body>

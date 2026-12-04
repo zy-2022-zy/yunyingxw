@@ -37,10 +37,16 @@ _BEIJING_OPERATIONS = {
     "port-status/search": "录入与管理查询",
     "port-status/search/bounded": "录入与管理查询",
     "port-status/search/by-month": "录入与管理查询",
+    "port-status/search/file-history": "录入与管理查询",
+    "port-status/search/by-file": "用 Excel 按子端口查询",
+    "port-status/search/by-file-history": "用 Excel 查询文件历史及子端口",
     "port-management": "端口管理查询",
     "port-import": "材料补齐与端口批量导入",
+    "material-import/signature": "单独导入签名核验材料",
+    "material-import/consent": "单独导入承诺书",
     "port-import-status": "按上传文件查询端口",
     "port-import-status/by-month": "按上传文件查询端口",
+    "port-import-status/file-history": "按上传文件查询端口",
     "vpn-check": "内网连通性检测",
     "open-page": "打开登录窗口",
 }
@@ -122,10 +128,12 @@ def _write(event: str, outcome: str | None, duration_ms: int | None, metrics: di
     _logger.info(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
 
-def log_event(stage: str, *, outcome: str | None = None, reason: str | None = None, **metrics) -> None:
+def log_event(
+    stage: str, *, outcome: str | None = None, reason: str | None = None, error: BaseException | None = None, **metrics,
+) -> None:
     token = _steps.set((*_steps.get(), stage))
     try:
-        _write("step.note", outcome, None, metrics, reason=reason)
+        _write("step.note", outcome, None, metrics, error=error, reason=reason)
     finally:
         _steps.reset(token)
 

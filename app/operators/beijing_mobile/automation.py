@@ -8,9 +8,10 @@ PORTAL_LOGIN_URL = "https://4aportal.bmcc.com.cn/login/v1/#/login"
 
 
 async def open_system_page(
-    context: BrowserContext, url: str, *, keep_window_on_error: bool = False
+    context: BrowserContext, url: str, *, keep_window_on_error: bool = False, page: Page | None = None,
 ) -> tuple[Page, int | None]:
-    page = context.pages[0] if context.pages else await context.new_page()
+    if page is None:
+        page = context.pages[0] if context.pages else await context.new_page()
     try:
         response = await page.goto(
             url, wait_until="domcontentloaded", timeout=15_000 if keep_window_on_error else 60_000
