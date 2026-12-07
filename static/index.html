@@ -51,7 +51,7 @@
   </nav>
   <nav class="nav" id="mobile-yinliu-nav" aria-label="移动集团引流功能" hidden>
     <button type="button" class="active" data-my-view="upload" aria-controls="my-upload" aria-current="page"><span class="ico" aria-hidden="true">↑</span>批量上报</button>
-    <button type="button" data-my-view="query" aria-controls="my-query"><span class="ico" aria-hidden="true">⌕</span>已生效查询</button>
+    <button type="button" data-my-view="query" aria-controls="my-query"><span class="ico" aria-hidden="true">⌕</span>报备状态查询</button>
   </nav></div>
   <div class="side-foot">运营商报备自动化助手<br>本机服务 · 数据来自当前浏览器会话</div>
 </aside>
@@ -530,22 +530,36 @@
     <form id="my-upload-form">
       <div class="form-grid">
         <div class="field"><label for="my-excel">关键信息报备表</label><input id="my-excel" name="excel" type="file" accept=".xlsx" required></div>
-        <div class="field"><label for="my-proof">证明材料</label><input id="my-proof" name="proof" type="file" accept=".zip" required><span class="hint">ZIP 内支持 PNG、JPG、JPEG</span></div>
+        <div class="field"><label for="my-proof">证明材料（选填）</label><input id="my-proof" name="proof" type="file" accept=".zip"><span class="hint">ZIP 内支持 PNG、JPG、JPEG</span></div>
       </div>
       <div class="actions"><button class="btn primary" id="my-upload-submit" type="submit" disabled>提交报备</button></div>
     </form>
     <div class="notice" id="my-upload-notice" role="status"></div>
   </section>
   <section class="panel" id="my-query" aria-labelledby="my-query-heading" hidden>
-    <div class="panel-head"><h2 id="my-query-heading">已生效查询</h2></div>
+    <div class="panel-head"><h2 id="my-query-heading">报备状态查询</h2></div>
     <form id="my-query-form">
       <div class="form-grid">
-        <div class="field"><label for="my-start">报备开始日期</label><input id="my-start" type="date" required></div>
-        <div class="field"><label for="my-end">报备结束日期</label><input id="my-end" type="date" required></div>
+        <div class="field"><label for="my-query-excel">原始上传文件</label><input id="my-query-excel" name="excel" type="file" accept=".xlsx" required></div>
+        <div id="my-task-field" hidden><div class="field"><label for="my-task-time">同名上传任务</label><select class="btn" id="my-task-time" name="operation_time" disabled></select></div></div>
       </div>
-      <div class="actions"><button class="btn primary" id="my-query-submit" type="submit" disabled>查询并下载 Excel</button></div>
+      <div class="actions"><button class="btn primary" id="my-query-submit" type="submit" disabled>查询报备状态</button></div>
     </form>
     <div class="notice" id="my-query-notice" role="status"></div>
+    <div id="my-query-result" hidden>
+      <div class="result-summary" id="my-query-summary"></div>
+      <div class="table-wrap" role="region" aria-label="逐条报备结果" tabindex="0">
+        <table aria-label="逐条报备结果">
+          <thead><tr><th scope="col">原表行号</th><th scope="col">子端口号</th><th scope="col">签名</th><th scope="col">上传状态</th><th scope="col">上传失败原因</th><th scope="col">审核状态</th></tr></thead>
+          <tbody id="my-query-rows"></tbody>
+        </table>
+      </div>
+      <div class="actions" id="my-query-pagination" hidden>
+        <button class="btn" id="my-query-prev" type="button">上一页</button>
+        <span class="muted" id="my-query-page" aria-live="polite"></span>
+        <button class="btn" id="my-query-next" type="button">下一页</button>
+      </div>
+    </div>
   </section>
 </section>
 </div>
@@ -667,6 +681,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js"></script>
-<script type="module" src="/mobile-yinliu.js"></script>
+<script type="module" src="/mobile-yinliu.js?v=report-status"></script>
 </body>
 </html>

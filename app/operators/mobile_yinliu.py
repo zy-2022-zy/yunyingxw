@@ -21,7 +21,6 @@ CHINA_TIME = timezone(timedelta(hours=8))
 UPLOAD_PAGE = "子端口号关键信息报备"
 EXPORT_PAGE = "子端口号关键信息报备-导出"
 EXPORT_PREFIX = "关键信息报备表"
-UPLOAD_COMPLETE = {"处理完成", "部分成功", "处理失败"}
 TASK_WAIT_SECONDS = 105
 
 
@@ -221,59 +220,32 @@ async def _transfer_rows(page: Page, panel: Locator, filename: str, *, upload: b
 
 
 async def _wait_transfer(
-    page: Page, panel: Locator, filename: str, before: set[tuple[str, str, str]],
-    *, upload: bool,
+    page: Page, panel: Locator, before: set[tuple[str, str, str]],
 ) -> dict[str, str]:
-    field, source = ("文件名", UPLOAD_PAGE) if upload else ("任务名称", EXPORT_PAGE)
-    final_states = UPLOAD_COMPLETE if upload else {"处理完成", "处理失败", "导出失败"}
     deadline = monotonic() + TASK_WAIT_SECONDS
     while monotonic() < deadline:
-        rows = await _transfer_rows(page, panel, filename, upload=upload)
+        rows = await _transfer_rows(page, panel, EXPORT_PREFIX, upload=False)
         matches = []
         for row in rows:
-            name, origin, operated_at = _transfer_key(row, field)
-            name_matches = name == filename if upload else name.startswith(filename)
-            if name_matches and origin == source and operated_at and (name, origin, operated_at) not in before:
+            name, origin, operated_at = _transfer_key(row, "任务名称")
+            if name.startswith(EXPORT_PREFIX) and origin == EXPORT_PAGE and operated_at and (name, origin, operated_at) not in before:
                 matches.append(row)
         if len(matches) > 1:
             raise PortalError("发现多个新任务，无法确认本次结果，请在数据传输中心按操作时间核对。")
-        if matches and matches[0].get("状态") in final_states:
+        if matches and matches[0].get("状态") in {"处理完成", "处理失败", "导出失败"}:
             return matches[0]
         await asyncio.sleep(3)
-    center = "上传中心" if upload else "下载中心"
-    raise PortalError(f"尚未确认本次任务的处理结果，请在数据传输中心的{center}查看任务。")
+    raise PortalError("本次导出仍未取得结果，请在数据传输中心的下载中心查看任务。")
 
 
-async def _pending_check(page: Page, ports: set[str], submitted: datetime) -> int:
-    panel = await session.report(page)
-    await _select_audit_status(page, panel, "待审核")
-    # 报备列表与上传任务独立，按本次表格的子端口和提交后的时间核对可见记录。
-    await _select_dates(page, panel, submitted.date(), datetime.now(CHINA_TIME).date())
-    await _search(page, panel)
-    found = 0
-    for row in await _rows(panel):
-        if row.get("子端口号") not in ports or row.get("审核状态") != "待审核":
-            continue
-        try:
-            filed = datetime.fromisoformat(row.get("报备时间", "")).replace(tzinfo=CHINA_TIME)
-        except ValueError:
-            continue
-        if filed >= submitted:
-            found += 1
-    return found
-
-
-async def import_reports(excel: Path, proof: Path, ports: set[str]) -> dict:
+async def import_reports(excel: Path, proof: Path | None) -> dict:
     page = await session.require_login()
-    transfer = await session.transfer(page, "上传中心")
-    before = {
-        _transfer_key(row, "文件名")
-        for row in await _transfer_rows(page, transfer, excel.name, upload=True)
-    }
-    report = await session.report(page)
-    await _button(report, "批量导入").click()
+    panel = await session.report(page)
+    await _button(panel, "批量导入").click()
     dialog = page.get_by_role("dialog", name="批量导入", exact=True)
     for label, path in (("上传文件", excel), ("证明材料", proof)):
+        if path is None:
+            continue
         field = dialog.locator(".el-form-item").filter(has=page.get_by_text(label, exact=True))
         button = _button(field, "选取文件")
         async with page.expect_file_chooser() as selection:
@@ -287,40 +259,82 @@ async def import_reports(excel: Path, proof: Path, ports: set[str]) -> dict:
             await _button(dialog, "提交").click()
         await _wait_response(await submission.value)
         await dialog.wait_for(state="hidden")
-        transfer = await session.transfer(page, "上传中心")
-        task = await _wait_transfer(page, transfer, excel.name, before, upload=True)
     except BrowserTimeout as exc:
-        raise PortalError("未能确认提交结果。请先在上传中心核对本次文件，避免重复提交。") from exc
-    success_value = task.get("上传成功量", "").replace(",", "")
-    verified = None
-    if success_value.isdecimal() and int(success_value) > 0:
-        try:
-            verified = await _pending_check(page, ports, submitted)
-        except (BrowserTimeout, PortalError):
-            # 已拿到上传任务结果，审核列表核对失败时仍返回该结果。
-            pass
-    return {
-        "filename": excel.name, "status": task["状态"], "time": task["操作时间"],
-        "total": task.get("总数据量", "—"), "success": task.get("上传成功量", "—"),
-        "failed": task.get("上传失败量", "—"), "pending_visible": verified,
-    }
+        raise PortalError("未能确认门户是否收到提交。请稍后使用原始报备表查询，再决定是否重新提交。") from exc
+    return {"filename": excel.name, "status": "已提交", "time": submitted.isoformat(sep=" ")}
+
+
+async def upload_tasks(page: Page, filename: str) -> tuple[Locator, list[dict[str, str]]]:
+    transfer = await session.transfer(page, "上传中心")
+    rows = await _transfer_rows(page, transfer, filename, upload=True)
+    return transfer, [r for r in rows if r.get("文件名") == filename and r.get("页面") == UPLOAD_PAGE]
+
+
+async def _download(row: Locator, label: str, save_dir: Path) -> Path:
+    page = row.page
+    async with page.expect_download() as response:
+        await row.get_by_text(label, exact=True).click()
+    download = await response.value
+    try:
+        filename = Path(download.suggested_filename).name
+        if Path(filename).suffix.lower() not in {".xlsx", ".xls"}:
+            raise PortalError(f"门户「{label}」返回的文件无法作为 Excel 读取。")
+        destination = save_dir / filename
+        await download.save_as(destination)
+        return destination
+    finally:
+        await download.delete()
+
+
+def _task_row(panel: Locator, task_name: str, operated_at: str) -> Locator:
+    return panel.locator(".el-table__body-wrapper tr").filter(
+        has=panel.page.get_by_text(task_name, exact=True)
+    ).filter(has=panel.page.get_by_text(operated_at, exact=True))
+
+
+async def download_failures(panel: Locator, task: dict[str, str], save_dir: Path) -> Path | None:
+    row = _task_row(panel, task["文件名"], task["操作时间"])
+    if not await row.get_by_text("失败明细", exact=True).is_visible():
+        return None
+    return await _download(row, "失败明细", save_dir)
+
+
+async def search_audits(page: Page, ports: set[str]) -> list[dict[str, str]]:
+    panel = await session.report(page)
+    field = panel.locator("#pane-first").get_by_placeholder(re.compile("子端口号"))
+    records = []
+    for port in sorted(ports):
+        await field.fill(port)
+        await _search(page, panel)
+        records.extend(row for row in await _rows(panel) if row.get("子端口号") == port)
+    return records
 
 
 async def export_effective(start: date, end: date, save_dir: Path) -> Path:
     page = await session.require_login()
+    path = await export_audits(page, start, end, save_dir, effective_only=True)
+    if path is None:
+        raise PortalError("所选报备时间内没有已生效记录。")
+    return path
+
+
+async def export_audits(
+    page: Page, start: date, end: date, save_dir: Path, *, effective_only: bool = False,
+) -> Path | None:
     transfer = await session.transfer(page, "下载中心")
     before = {
         _transfer_key(row, "任务名称")
         for row in await _transfer_rows(page, transfer, EXPORT_PREFIX, upload=False)
     }
     report = await session.report(page)
-    await _select_audit_status(page, report, "已生效")
+    if effective_only:
+        await _select_audit_status(page, report, "已生效")
     await _select_dates(page, report, start, end)
     await _search(page, report)
     rows = await _rows(report)
     if not rows:
-        raise PortalError("所选报备时间内没有已生效记录。")
-    if any(row.get("审核状态") != "已生效" for row in rows):
+        return None
+    if effective_only and any(row.get("审核状态") != "已生效" for row in rows):
         raise PortalError("门户列表含有其他审核状态，未能确认查询条件已生效。")
     async with page.expect_response(lambda response: _portal_response(page, response)) as export:
         await _button(report, "导出").click()
@@ -333,22 +347,10 @@ async def export_effective(start: date, end: date, save_dir: Path) -> Path:
             await _button(confirmation, "确定").or_(_button(confirmation, "确认")).click()
     await _wait_response(await export.value)
     transfer = await session.transfer(page, "下载中心")
-    task = await _wait_transfer(page, transfer, EXPORT_PREFIX, before, upload=False)
+    task = await _wait_transfer(page, transfer, before)
     if task.get("状态") != "处理完成":
         raise PortalError("自服务平台的本次导出任务处理失败。")
-    row = transfer.locator(".el-table__body-wrapper tr").filter(
-        has=page.get_by_text(task["任务名称"], exact=True)
-    ).filter(has=page.get_by_text(task["操作时间"], exact=True))
-    async with page.expect_download() as response:
-        await _button(row, "下载").click()
-    download = await response.value
-    filename = Path(download.suggested_filename).name
-    if Path(filename).suffix.lower() not in {".xlsx", ".xls"}:
-        raise PortalError("自服务平台返回的已生效明细不是 Excel 文件。")
-    destination = save_dir / filename
-    await download.save_as(destination)
-    await download.delete()
-    return destination
+    return await _download(_task_row(transfer, task["任务名称"], task["操作时间"]), "下载", save_dir)
 
 
 session = PortalSession()

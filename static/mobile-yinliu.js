@@ -7,9 +7,14 @@ const networkSelect = byId("my-network");
 const openButton = byId("my-open");
 const refreshButton = byId("my-refresh");
 const views = [...document.querySelectorAll("#mobile-yinliu-nav [data-my-view]")];
+const queryFile = byId("my-query-excel");
+const taskTime = byId("my-task-time");
+const rowsPerPage = 50;
 let busy = false;
 let authenticated = false;
 let connectedNetwork = null;
+let queryResult = null;
+let resultPage = 0;
 
 function notice(id, text, kind = "info") {
   const element = byId(id);
@@ -102,60 +107,129 @@ for (const button of views) {
 uploadForm.addEventListener("submit", event => {
   event.preventDefault();
   const form = new FormData(uploadForm);
+  if (!form.get("proof").name) form.delete("proof");
   if ([...form.values()].some(file => file.size === 0 || file.size > 50 * 1024 * 1024)) {
     notice("my-upload-notice", "请选择非空文件，每个文件最多 50 MB。", "error");
     return;
   }
-  run("my-upload-notice", "正在导入并核对上传结果，请保持专用 Chrome 打开…", async () => {
+  run("my-upload-notice", "正在提交报备，请保持专用 Chrome 打开…", async () => {
     const response = await request("/import", {method: "POST", body: form});
     const data = await response.json();
-    const counts = "总计 " + data.total + " 条，成功 " + data.success + " 条，失败 " + data.failed + " 条。";
-    const summary = [data.status, data.filename, data.time].join(" · ") + "\n" + counts;
-    let audit = "";
-    if (data.pending_visible !== null) {
-      audit = "\n在报备列表当前页核对到 " + data.pending_visible + " 条本批次子端口的待审核记录。";
-    } else if (Number(String(data.success).replaceAll(",", "")) > 0) {
-      audit = "\n本次已取得上传结果，请在关键信息报备列表核对审核状态。";
-    }
-    const kind = data.status === "处理完成" ? "success" : data.status === "部分成功" ? "info" : "error";
-    notice("my-upload-notice", summary + audit, kind);
-    if (data.status !== "处理失败") uploadForm.reset();
+    notice("my-upload-notice", data.filename + " 已提交。等门户处理后，用同一份原始文件查询上传和审核结果。", "success");
+    uploadForm.reset();
   });
 });
 
-function downloadName(response) {
-  const disposition = response.headers.get("Content-Disposition") || "";
-  const utf8Name = disposition.match(/filename\*=UTF-8''([^;]+)/i);
-  if (utf8Name) return decodeURIComponent(utf8Name[1]);
-  return disposition.match(/filename="([^"]+)"/i)?.[1] || "关键信息报备表.xlsx";
+function selectTasks(tasks) {
+  taskTime.replaceChildren(new Option("请选择操作时间", ""));
+  for (const task of tasks) {
+    taskTime.add(new Option([task.time, task.status, task.total === null ? null : task.total + " 条"]
+      .filter(Boolean).join(" · "), task.time));
+  }
+  byId("my-task-field").hidden = !tasks.length;
+  taskTime.disabled = !tasks.length;
+  taskTime.required = Boolean(tasks.length);
 }
+
+function renderResultPage() {
+  if (!queryResult) return;
+  const {rows, audit_checked: checked} = queryResult;
+  const tbody = byId("my-query-rows");
+  const first = resultPage * rowsPerPage;
+  const content = document.createDocumentFragment();
+  for (const row of rows.slice(first, first + rowsPerPage)) {
+    const tr = document.createElement("tr");
+    let audit = "—";
+    if (row.upload_status === "上传成功") {
+      audit = row.audit_status || row.audit_source_status || (checked ? "未查到" : "待查询");
+    }
+    [row.row, row.port, row.signature, row.upload_status, row.upload_failure, audit].forEach(value => {
+      tr.insertCell().textContent = value || "—";
+    });
+    if (row.audit_source_status) tr.lastElementChild.title = row.audit_source_status;
+    content.append(tr);
+  }
+  tbody.replaceChildren(content);
+  byId("my-query-pagination").hidden = rows.length <= rowsPerPage;
+  byId("my-query-prev").disabled = resultPage === 0;
+  byId("my-query-next").disabled = first + rowsPerPage >= rows.length;
+  byId("my-query-page").textContent = "第 " + (resultPage + 1) + " 页，共 " + Math.ceil(rows.length / rowsPerPage) + " 页";
+}
+
+function renderQuery(data) {
+  const task = data.task;
+  const summary = task ? [data.filename, task.status, task.time].filter(Boolean).join(" · ") : data.filename;
+  const stageMessage = {
+    not_found: "上传中心暂未显示这份文件，可稍后再次查询。",
+    select_task: "上传中心有多个同名任务，请选择本次上传的操作时间。",
+    processing: "文件仍在处理中，完成后可再次查询。",
+    unknown: "门户状态暂未进入审核查询阶段，可稍后刷新。",
+  }[data.stage];
+  if (data.stage === "select_task") selectTasks(data.tasks);
+  const detail = [stageMessage, ...data.messages].filter(Boolean);
+  const kind = data.stage === "mismatch" || task?.status === "处理失败" ? "error"
+    : data.stage === "finished" && !detail.length ? "success" : "info";
+  notice("my-query-notice", [summary, ...detail].join("\n"), kind);
+  if (!data.rows.length) return;
+  queryResult = data;
+  resultPage = 0;
+  const metrics = [
+    ["原表", data.rows.length],
+    ["上传成功", task.success ?? data.rows.filter(row => row.upload_status === "上传成功").length],
+    ["上传失败", task.failed ?? data.rows.filter(row => row.upload_status === "上传失败").length],
+    ["审核中", data.rows.filter(row => row.audit_status === "审核中").length],
+    ["审核失败", data.rows.filter(row => row.audit_status === "失败").length],
+    ["审核成功", data.rows.filter(row => row.audit_status === "成功").length],
+  ];
+  byId("my-query-summary").replaceChildren(...metrics.map(([name, value]) => {
+    const metric = document.createElement("span");
+    metric.className = "mini";
+    const count = document.createElement("b");
+    count.textContent = value;
+    metric.append(count, name);
+    return metric;
+  }));
+  byId("my-query-result").hidden = false;
+  renderResultPage();
+}
+
+queryFile.addEventListener("change", () => {
+  selectTasks([]);
+  byId("my-query-result").hidden = true;
+  notice("my-query-notice", "");
+});
+byId("my-query-prev").addEventListener("click", () => {
+  resultPage -= 1;
+  renderResultPage();
+});
+byId("my-query-next").addEventListener("click", () => {
+  resultPage += 1;
+  renderResultPage();
+});
 
 queryForm.addEventListener("submit", event => {
   event.preventDefault();
-  const start = byId("my-start").value;
-  const end = byId("my-end").value;
-  if (start > end) {
-    notice("my-query-notice", "结束日期不能早于开始日期。", "error");
+  const form = new FormData(queryForm);
+  const file = form.get("excel");
+  if (!file.size || file.size > 50 * 1024 * 1024) {
+    notice("my-query-notice", "请选择非空的原始文件，文件最多 50 MB。", "error");
     return;
   }
-  run("my-query-notice", "正在查询已生效记录并等待本次导出处理完成…", async () => {
-    const response = await request("/export", jsonPost({start, end}));
-    const filename = downloadName(response);
-    const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notice("my-query-notice", "已生成并开始下载 " + filename + "。", "success");
+  run("my-query-notice", "正在查询上传任务及审核状态…", async () => {
+    byId("my-query-result").hidden = true;
+    queryFile.disabled = true;
+    const timeWasDisabled = taskTime.disabled;
+    taskTime.disabled = true;
+    try {
+      const response = await request("/query", {method: "POST", body: form});
+      taskTime.disabled = timeWasDisabled;
+      renderQuery(await response.json());
+    } finally {
+      queryFile.disabled = false;
+      if (!byId("my-task-field").hidden) taskTime.disabled = false;
+    }
   });
 });
 
-const shanghaiDate = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
-});
-const now = Date.now();
-byId("my-start").value = shanghaiDate.format(now - 2 * 86400000);
-byId("my-end").value = shanghaiDate.format(now);
 page.addEventListener("mobile-yinliu-tab-shown", () => refresh(true));
 if (page.classList.contains("active")) refresh(true);

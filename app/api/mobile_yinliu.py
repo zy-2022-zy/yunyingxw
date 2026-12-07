@@ -1,4 +1,4 @@
-"""移动集团引流上报及已生效明细导出。"""
+"""移动集团引流上报、上传与审核查询及明细导出。"""
 
 import asyncio
 import shutil
@@ -7,22 +7,19 @@ from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path, PureWindowsPath
 from typing import Annotated
-from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile, ZipFile
 
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
-from openpyxl import load_workbook
-from openpyxl.utils.exceptions import InvalidFileException
 from playwright.async_api import Error as BrowserError
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from app.operators import mobile_yinliu as portal
+from app.operators.mobile_yinliu_workbook import read_original, validate_proof
+from app.services.mobile_yinliu_service import query_reports
 
 router = APIRouter(prefix="/api/mobile-yinliu", tags=["移动集团引流"])
 MAX_FILE_BYTES = 50 * 1024 * 1024
-MAX_REPORTS = 10_000
 
 
 class BrowserRequest(BaseModel):
@@ -81,61 +78,42 @@ async def _save_input(upload: UploadFile, directory: Path, suffix: str) -> Path:
     return target
 
 
-def _validate_inputs(excel: Path, proof: Path) -> set[str]:
-    try:
-        with ZipFile(proof) as archive:
-            files = [item for item in archive.infolist() if not item.is_dir()]
-            allowed = {".png", ".jpg", ".jpeg"}
-            if not files or any(Path(item.filename).suffix.lower() not in allowed for item in files):
-                raise ValueError("证明材料 ZIP 至少包含一张图片，仅支持 PNG、JPG、JPEG。")
-    except BadZipFile as exc:
-        raise ValueError("证明材料无法读取，请使用有效的 ZIP 压缩包。") from exc
-
-    try:
-        workbook = load_workbook(excel, read_only=True, data_only=True)
-        try:
-            rows = workbook.worksheets[0].iter_rows(values_only=True)
-            port_index = None
-            for row in rows:
-                names = [str(value or "").strip().strip("*＊") for value in row]
-                if "子端口号" in names:
-                    port_index = names.index("子端口号")
-                    break
-            if port_index is None:
-                raise ValueError("报备表中未找到「子端口号」列，请使用门户的关键信息报备模板。")
-            count = 0
-            ports = set()
-            for row in rows:
-                if not any(value is not None and str(value).strip() for value in row):
-                    continue
-                count += 1
-                if count > MAX_REPORTS:
-                    raise ValueError("每批报备最多 1 万条。")
-                if port_index < len(row) and row[port_index] is not None:
-                    ports.add(str(row[port_index]).strip())
-            if not count:
-                raise ValueError("报备表没有数据行。")
-            return ports
-        finally:
-            workbook.close()
-    except (BadZipFile, IndexError, InvalidFileException, KeyError, OSError, ParseError) as exc:
-        raise ValueError("关键信息报备表无法读取，请使用有效的 XLSX 文件。") from exc
-
-
 @router.post("/import")
 async def import_reports(
     excel: Annotated[UploadFile, File()],
-    proof: Annotated[UploadFile, File()],
+    proof: Annotated[UploadFile | None, File()] = None,
 ):
     async with _browser_operation():
         with tempfile.TemporaryDirectory(prefix="mobile-yinliu-import-") as folder:
             excel_path = await _save_input(excel, Path(folder), ".xlsx")
-            proof_path = await _save_input(proof, Path(folder), ".zip")
+            proof_path = await _save_input(proof, Path(folder), ".zip") if proof else None
             try:
-                ports = await asyncio.to_thread(_validate_inputs, excel_path, proof_path)
+                await asyncio.to_thread(read_original, excel_path)
+                if proof_path:
+                    await asyncio.to_thread(validate_proof, proof_path)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
-            return await portal.import_reports(excel_path, proof_path, ports)
+            return await portal.import_reports(excel_path, proof_path)
+
+
+@router.post("/query")
+async def query_upload(
+    response: Response,
+    excel: Annotated[UploadFile, File()],
+    operation_time: Annotated[str | None, Form(max_length=40)] = None,
+):
+    response.headers["Cache-Control"] = "no-store"
+    async with _browser_operation():
+        with tempfile.TemporaryDirectory(prefix="mobile-yinliu-query-") as folder:
+            directory = Path(folder)
+            excel_path = await _save_input(excel, directory, ".xlsx")
+            try:
+                originals = await asyncio.to_thread(read_original, excel_path)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            downloads = directory / "downloads"
+            downloads.mkdir()
+            return await query_reports(excel_path.name, originals, downloads, operation_time)
 
 
 @router.post("/export")
