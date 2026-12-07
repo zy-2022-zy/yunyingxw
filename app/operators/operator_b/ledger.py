@@ -142,6 +142,64 @@ def find_file_entry(ledger: dict, filename: str) -> dict | None:
     return None
 
 
+class DuplicateFileError(RuntimeError):
+    """台账里已有同名文件，拒绝再次上传。"""
+
+    def __init__(self, filename: str, imported_at: str, same_content: bool):
+        self.filename = filename
+        self.imported_at = imported_at
+        self.same_content = same_content
+        same = "，且本次内容与上次完全一致" if same_content else ""
+        super().__init__(
+            f"台账里已有同名文件「{filename}」（导入时间 {imported_at}）{same}。"
+            "同一份数据在台账里只留一条记录，请勿重复上传；"
+            "如需重新报备，请把文件名改成新批次（例如加「-第2批」），"
+            "或先删除台账里的这份文件再上传。"
+        )
+
+
+def ensure_upload_name_free(excel_name: str, records: list[dict]) -> None:
+    """上传前校验文件名是否已被台账占用。
+
+    为什么直接拒绝而不是覆盖：同一文件名重传，会让「这批数据到底报过几次、
+    当前状态是哪次的结果」变得无法分辨——早先按「子端口号 + 上报时间」
+    做明细身份，重传一次整份翻倍（22 行变 44 行），统计和待复查全部虚高。
+    与其在台账里猜哪条是最新的，不如在上传入口就拦住，让批次边界保持清晰。
+
+    内容是否一致只用来把提示写得更准确（端口集合相同即视为同一份数据）。
+    """
+    ledger = load_ledger()
+    entry = find_file_entry(ledger, excel_name)
+    if entry is None:
+        return
+    old_ports = {str(i.get("子端口号") or "").strip() for i in entry.get("明细", [])}
+    new_ports = {str(r.get("真实发送端口号") or "").strip() for r in records}
+    old_ports.discard("")
+    new_ports.discard("")
+    raise DuplicateFileError(
+        excel_name,
+        str(entry.get("导入时间") or "未知时间"),
+        bool(old_ports) and old_ports == new_ports,
+    )
+
+
+def delete_file_entry(filename: str) -> bool:
+    """删除一个文件条目，返回是否删到了。
+
+    同名上传被拦之后，用户需要一个出口处理「传错了」的文件：
+    否则那份错数据会永远留在台账里，既不能再传同名文件，也去不掉。
+    """
+    ledger = load_ledger()
+    before = len(ledger.get("files", []))
+    ledger["files"] = [
+        e for e in ledger.get("files", []) if e.get("文件名") != filename
+    ]
+    if len(ledger["files"]) == before:
+        return False
+    save_ledger(ledger)
+    return True
+
+
 def upsert_file_entry(
     ledger: dict,
     filename: str,
@@ -151,8 +209,9 @@ def upsert_file_entry(
 ) -> dict:
     """登记（或复用）一个上传文件的条目。
 
-    同一文件名再次上传时，复用原条目，保留既有明细与状态历史；
-    但「导入时间」保留首次的值，「更新时间」刷新为本次写入时刻。
+    同一文件名再次上传时复用原条目，保留既有明细与状态历史；
+    「导入时间」刷新为本次导入时刻（这样重传后文件会排到最上面，
+    也和明细的「上报时间」对得上），首次导入时刻记在「首次导入时间」里。
 
     imported_at 是本次导入的服务端时间（明细的「上报时间」用它）；
     updated_at 是台账条目的最后写入时刻，默认取当前时间。
@@ -164,12 +223,15 @@ def upsert_file_entry(
             "文件名": filename,
             "授权书": attachment_name,
             "导入时间": imported_at,
+            "首次导入时间": imported_at,
             "更新时间": stamp,
             "明细": [],
         }
         ledger.setdefault("files", []).append(entry)
     else:
         entry["授权书"] = attachment_name or entry.get("授权书", "")
+        entry["首次导入时间"] = entry.get("首次导入时间") or entry.get("导入时间") or imported_at
+        entry["导入时间"] = imported_at
         entry["更新时间"] = stamp
     return entry
 
@@ -281,8 +343,14 @@ def register_upload(
     去页面上查、再按查询结果更新状态。所以写台账是上传的收尾动作，
     Web 接口和 CLI 都走这里，保证两边口径一致。
 
-    明细身份是「子端口号 + 上报时间」：两者都是服务端自己记的，
-    不依赖页面返回，比用「页面上传时间」稳定——上传阶段压根拿不到它。
+    明细身份是「子端口号」：**同一文件重复上传只刷新、不新增**。
+    早先用「子端口号 + 上报时间」做键，同一份 Excel 重传一次就整份翻倍
+    （22 行变 44 行，每条端口各出现两次），统计和待复查数跟着虚高。
+    同一端口号在不同文件里上报仍然是各自独立的明细条目，
+    「端口号被复用」的历史保留在文件维度上，不会丢。
+
+    重传时的口径：上报时间刷新为本次导入时间，页面侧字段（状态、
+    审批状态、页面上传时间等）清空等重新查询——旧状态记在状态历史里。
     """
     ledger = load_ledger()
     entry = upsert_file_entry(
@@ -291,7 +359,7 @@ def register_upload(
     for rec in records:
         item = record_from_excel(rec, imported_at)
         item["Excel行号"] = rec.get("row", "")
-        upsert_record(entry, item, key_fields=("子端口号", "上报时间"))
+        upsert_record(entry, item, key_fields=("子端口号",))
     save_ledger(ledger)
     return entry
 

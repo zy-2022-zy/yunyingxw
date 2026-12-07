@@ -141,9 +141,9 @@ _SH_UPLOAD_FIELDS = (
     FormField("attachment_file", "授权书 ZIP *", "file", True,
               accept=".zip", hint="码号证书或合同授权书压缩包"),
     FormField("skip_import", "核对方式", "select", False, full=True,
-              hint="导入后系统会逐条按真实发送端口号查询审批状态",
-              options=(("false", "先导入再逐条核对（推荐）"),
-                       ("true", "跳过导入，只查询核对"))),
+              hint="导入完成后到「结果查询」按审批状态批量导出核对状态",
+              options=(("false", "先导入文件（推荐）"),
+                       ("true", "跳过导入，只登记台账"))),
 )
 
 OPERATORS: dict[str, OperatorInfo] = {
@@ -192,7 +192,8 @@ OPERATORS: dict[str, OperatorInfo] = {
         query_fields=(
             FormField("filename", "指定文件（可选）", "text", False, full=True,
                       placeholder="留空则复查台账中全部未达终态的记录",
-                      hint="查询对象只有待审核、空值、同步中的记录；上传失败与同步成功不再查"),
+                      hint="按审批状态整档导出，再拿子端口号在本地匹配；"
+                           "只查待审核、空值、同步中的记录"),
         ),
         result_columns=(
             ("序号", "序号"),
@@ -218,7 +219,7 @@ OPERATORS: dict[str, OperatorInfo] = {
         notes=(
             ("upload", "1. 点「开始上传」后系统会<b>自动唤起浏览器</b>，无需事先手动启动。<br>2. 上海移动需连续完成两段登录（政企网厅 → 合作伙伴自维护系统），均由人工在浏览器中完成短信验证码；系统会等待并自动继续。<br>3. 任务不会关闭浏览器，登录态会保留；业务页若被关闭需重新登录才能再次打开。<br>4. 上传结果会写入报备台账，后续「结果查询」据此复查。"),
             ("records", "查看报备台账：按文件分组，逐条展示真实发送端口号、状态、集团回执与网关回执两栏的取值及状态变更历史。"),
-            ("uploadSub", "上传待报备数据 Excel 与授权书 ZIP，系统将调用本机 Chrome 完成导入，并逐条核对上传结果，确认是否真正上传成功。"),
+            ("uploadSub", "上传待报备数据 Excel 与授权书 ZIP，系统将调用本机 Chrome 完成导入，并把明细写入报备台账；审批与同步状态在「结果查询」里核对。"),
         ),
     ),
 }

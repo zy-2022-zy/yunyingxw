@@ -18,6 +18,7 @@
 .opsel{margin-top:-8px;padding-bottom:18px;border-bottom:1px solid #30445d}
 .linkbtn{background:transparent;border:0;color:#347bd8;font-size:12px;font-weight:650;padding:0 2px 0 0;cursor:pointer}
 .linkbtn:hover{text-decoration:underline}
+.linkbtn.danger{color:#d9534f}
 .muted-tag{background:#f0f2f5;color:#8b97a5}
 td.hist{font-size:11px;color:#8794a5;max-width:280px;word-break:break-all}
 @media(max-width:900px){.shell{grid-template-columns:205px 1fr}.content{padding:24px 20px}.topbar{padding:0 20px}.stats{grid-template-columns:repeat(2,1fr)}}
@@ -326,7 +327,15 @@ $("uploadForm").addEventListener("submit",async e=>{
     if(op.manual_login)await wakeUpBrowser();
     const response=await fetchWithTimeout(op.upload_path,{method:"POST",body:fd});
     const data=await response.json();
-    if(!response.ok)throw new Error(data.detail||data.message||"上传失败");
+    if(!response.ok){
+      // 409 = 台账里已有同名文件。这不是「失败」，是拦下来了，
+      // 直接把后端给的处置建议原样显示，别加「提交失败」前缀吓人。
+      if(response.status===409){
+        notice("uploadNotice",data.detail||"台账里已有同名文件，请改名后再上传。","error");
+        return;
+      }
+      throw new Error(data.detail||data.message||"上传失败");
+    }
     latestResult=data;
     if(data.rows){
       renderRowsResult(data,"upload");
@@ -684,6 +693,29 @@ function syncTimeCell(value){
   return '<span class="tag green">'+esc(v)+"</span>";
 }
 
+/* 删除台账里的某个文件。
+   同名文件已被上传入口拦住，传错文件时就靠这里退出去——
+   否则那份错数据会永远留在台账里，既不能再传同名文件，也统计不掉。 */
+async function deleteLedgerFile(index){
+  const f=(latestLedgerFiles||[])[index];
+  if(!f)return;
+  const name=f["文件名"]||"";
+  const count=(f["明细"]||[]).length;
+  if(!confirm('确定删除台账里的「'+name+'」？\n该文件下 '+count+' 条明细会一并删除，删除后可以重新上传同名文件。')){
+    return;
+  }
+  try{
+    const res=await fetch("/api/sh/port/ledger/file?filename="+encodeURIComponent(name),{method:"DELETE"});
+    const data=await res.json();
+    if(!res.ok)throw new Error(data.detail||"删除失败");
+    latestLedgerFiles=data.files||[];
+    renderLedger(latestLedgerFiles);
+    notice("queryNotice",data.message||"已删除","ok");
+  }catch(err){
+    alert("删除失败："+err.message);
+  }
+}
+
 function renderLedger(files){
   const box=$("ledgerView");
   if(!files||!files.length){box.className="empty";box.innerHTML="暂无台账记录。";return;}
@@ -718,7 +750,8 @@ function renderLedger(files){
         esc(f["文件名"]||"")+
       '</span><span class="muted">导入 '+esc(f["导入时间"]||"—")+
         (f["授权书"]?" · 授权书 "+esc(f["授权书"]):"")+
-        ' <button class="linkbtn" data-ledger-export="'+i+'">导出 Excel</button></span></div>'+
+        ' <button class="linkbtn" data-ledger-export="'+i+'">导出 Excel</button>'+
+        ' <button class="linkbtn danger" data-ledger-delete="'+i+'">删除</button></span></div>'+
       '<div class="file-body" id="ledgerBody'+i+'"><div class="table-wrap"><table>'+head+'<tbody>'+details+'</tbody></table></div></div>'+
       '</div>';
   }).join("");
@@ -730,6 +763,9 @@ function renderLedger(files){
   });
   box.querySelectorAll("[data-ledger-export]").forEach(b=>{
     b.addEventListener("click",()=>exportLedgerFile(Number(b.dataset.ledgerExport)));
+  });
+  box.querySelectorAll("[data-ledger-delete]").forEach(b=>{
+    b.addEventListener("click",()=>deleteLedgerFile(Number(b.dataset.ledgerDelete)));
   });
   updateLedgerStats(files);
 }

@@ -24,14 +24,27 @@ from playwright.async_api import Error as PlaywrightError
 
 from app.core.task_manager import TaskManager
 from app.operators.operator_b.browser import browser_session
+from app.operators.operator_b.bulk_query import (
+    HEADER_GATEWAY_TIME,
+    HEADER_GROUP_TIME,
+    HEADER_REJECT_REASON,
+    HEADER_UPLOAD_TIME,
+    export_bucket,
+    index_by_port,
+    out_of_window_rows,
+    pick_current_row,
+)
 from app.operators.operator_b.flow import (
     digits_only,
     read_excel_file,
     submit_batch_import,
 )
 from app.operators.operator_b.ledger import (
+    DuplicateFileError,
     apply_query_result,
     collect_query_targets,
+    delete_file_entry,
+    ensure_upload_name_free,
     find_file_entry,
     ledger_overview,
     ledger_view,
@@ -46,7 +59,6 @@ from app.operators.operator_b.query import (
     extract_sync_times,
     extract_sync_values,
     query_all_for_port,
-    query_record,
     summarize_sync,
 )
 from app.operators.operator_b.session import reach_business_page
@@ -186,6 +198,14 @@ async def sh_mobile_batch_import_and_verify(
             detail="Excel 中没有可导入的数据行（数据应从第 7 行开始，序号列为数字）。",
         )
 
+    # 同名文件直接拦掉：同一份数据在台账里只留一条。
+    # 放在接管浏览器之前——被拦下的上传不该惊动页面，更不该等人工登录。
+    excel_name = _safe_name(excel_file.filename, "待报备数据" + excel_suffix)
+    try:
+        ensure_upload_name_free(excel_name, records)
+    except DuplicateFileError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     # 导入时间要在提交之前取：它是服务端记录的上报时间，
     # 也是之后查询时判断「是否在 7 天复用窗口内」的基准。
     imported_at = now_text()
@@ -287,23 +307,121 @@ def _pick_query_targets(ledger: dict, filename: str = "") -> list[dict]:
     return targets
 
 
-#: 查询档位的两种顺序。
-#: 刚上传、还没在页面查到过的记录最可能在「待审批」，
-#: 先查它一次就命中，省掉两次页面查询；
-#: 已经查到过的记录则按阶段从高到低查（同步状态复查优先）。
-QUERY_ORDER_FRESH = ("待审批", "导入失败", "完成同步")
-QUERY_ORDER_KNOWN = ("完成同步", "待审批", "导入失败")
+def _target_key(target: dict) -> tuple[str, str, str]:
+    """台账里一条明细的身份：文件名 + 子端口号 + 上报时间。"""
+    return (
+        str(target.get("文件名") or ""),
+        str(target.get("子端口号") or ""),
+        str(target.get("上报时间") or ""),
+    )
 
 
-def _query_order_for(target: dict) -> tuple[str, ...]:
-    """按台账记录的已知情况决定查询档位顺序。
+def _find_ledger_item(entry: dict, target: dict) -> dict | None:
+    """在文件条目里找到对应的明细；身份用「子端口号 + 上报时间」。"""
+    port = str(target.get("子端口号") or "")
+    reported = str(target.get("上报时间") or "")
+    for item in entry.get("明细", []):
+        if (str(item.get("子端口号") or "") == port
+                and str(item.get("上报时间") or "") == reported):
+            return item
+    return None
 
-    「页面上传时间」为空 = 这条记录还没在页面上查到过（刚上传的新记录），
-    它此刻最可能在「待审批」档，先查这一档。
+
+def _ports_for_batch(records: list[dict]) -> tuple[list[str], dict[str, list[str]]]:
+    """整理本次要查的记录涉及的主端口与子端口，供分批导出用。
+
+    整档一次导出在数据量大时导不出来（实测全量 5685 条，站点既不生成
+    文件也不报错），加主端口筛成 2909 条就 18 秒下来了。
+    所以有主端口线索时按主端口分批。
+
+    只要有一条记录缺主端口就不分批——那说明这批数据不全，
+    按主端口筛会漏掉它，宁可退整档导出。
     """
-    if not str(target.get("页面上传时间") or "").strip():
-        return QUERY_ORDER_FRESH
-    return QUERY_ORDER_KNOWN
+    main_ports: list[str] = []
+    ports_by_main: dict[str, list[str]] = {}
+    for record in records:
+        main_port = str(record.get("主端口") or "").strip()
+        if not main_port:
+            return [], {}
+        sub_port = str(record.get("子端口号") or "").strip()
+        if main_port not in ports_by_main:
+            main_ports.append(main_port)
+            ports_by_main[main_port] = []
+        if sub_port and sub_port not in ports_by_main[main_port]:
+            ports_by_main[main_port].append(sub_port)
+    return main_ports, ports_by_main
+
+
+def _result_from_export_row(status: str, row: dict) -> dict:
+    """把导出表的一行包装成与 query_record 相同形状的结果。
+
+    导出表里没有「审批状态」「回执」两列——审批状态就是导出时选的档位，
+    回执留空；同步时间照搬。
+
+    失败原因复用 extract_failure_reason：实测「驳回原因」列恒为空，
+    真正的原因文字写在「备注」列（如「局数据端口应为数字」），
+    两列都取、备注优先。
+    """
+    return {
+        "命中": True,
+        "行": {
+            "主端口": row.get("主端口", ""),
+            "接入地市": row.get("接入地市", ""),
+            "企业名称": row.get("企业名称", ""),
+            "信息报送单位": row.get("信息报送单位", ""),
+            "企业签名": row.get("企业签名", ""),
+            "操作类型": row.get("操作类型", ""),
+        },
+        "上传时间": row.get(HEADER_UPLOAD_TIME, ""),
+        "审批状态": status,
+        "集团回执": "",
+        "网关回执": "",
+        "同步集团时间": row.get(HEADER_GROUP_TIME, ""),
+        "同步网关时间": row.get(HEADER_GATEWAY_TIME, ""),
+        "备注": row.get("备注", ""),
+        "驳回原因": row.get(HEADER_REJECT_REASON, ""),
+        "失败原因": extract_failure_reason(row),
+    }
+
+
+def _row_from_target(
+    target: dict,
+    entry: dict,
+    status: str,
+    result: dict | None,
+    item: dict | None = None,
+    trace: list[str] | None = None,
+) -> dict:
+    """组装返回给前端的一行（结构沿用逐条查询时期，前端不用改）。"""
+    item = item if item is not None else (_find_ledger_item(entry, target) or {})
+    result = result or {}
+    return {
+        "excel_row": item.get("Excel行号", ""),
+        "文件名": target.get("文件名", ""),
+        "序号": target.get("序号", ""),
+        "真实发送端口号": target.get("子端口号", ""),
+        "原状态": target.get("状态", ""),
+        "状态": status,
+        "命中": bool(result.get("命中")),
+        "端口类型": item.get("端口类型", ""),
+        "企业名称": item.get("企业名称", ""),
+        "操作类型": item.get("操作类型", ""),
+        "码号使用范围": item.get("码号使用范围", ""),
+        "审批状态": result.get("审批状态", "") or item.get("审批状态", ""),
+        "集团回执": item.get("集团回执", ""),
+        "网关回执": item.get("网关回执", ""),
+        "同步集团时间": item.get("同步集团时间", ""),
+        "同步网关时间": item.get("同步网关时间", ""),
+        # 上报时间以服务端记录的导入时间为准，不用页面时间覆盖。
+        "上报时间": item.get("上报时间", target.get("上报时间", "")),
+        "页面上传时间": item.get("页面上传时间", ""),
+        "查询备注": item.get("查询备注", ""),
+        "失败原因": item.get("失败原因", ""),
+        "状态历史": item.get("状态历史", []),
+        "详情": None,
+        # 查询轨迹：本次导出了哪几档、每档多少行。
+        "查询轨迹": list(trace or []),
+    }
 
 
 async def run_query_and_update_ledger(
@@ -330,85 +448,118 @@ async def run_query_and_update_ledger(
 
     if page is None:
         page = await _resolve_business_page()
-    sync_results = []
-    for target in targets:
-        port = str(target.get("子端口号") or "").strip()
-        if not port:
-            continue
-        # 轨迹记录本次查了哪几档、每档返回几行——用来核对查询次数。
-        trace: list[str] = []
-        browser_session.set_stage(f"查询端口 {port}")
-        result = await query_record(
-            page, port, target.get("导入时间", ""),
-            statuses=list(_query_order_for(target)),
-            trace=trace,
+
+    # 按现状分流：
+    #   · 状态为空 /「空值」→ 走阶梯：待审批 → 导入失败 → 完成同步
+    #   · 状态待审核 / 同步中 → 只在「完成同步」档里找，未命中保持原状态
+    #   · 上传失败 / 同步成功 → 终态，_pick_query_targets 已经排除
+    blanks = [t for t in targets if str(t.get("状态") or "") in ("", STATUS_EMPTY)]
+    actives = [t for t in targets if t not in blanks]
+
+    download_dir = Path(tempfile.mkdtemp(prefix="sh_export_"))
+    matched: dict[tuple, tuple[str, dict]] = {}
+    out_window: dict[tuple, list] = {}
+    trace: list[str] = []
+
+    async def _bucket(status: str, records: list[dict]) -> list[dict]:
+        """导出一档并匹配，返回仍未命中的记录。"""
+        if not records:
+            return []
+        browser_session.set_stage(f"导出「{status}」档结果")
+        main_ports, ports_by_main = _ports_for_batch(records)
+        rows = await export_bucket(
+            page, status, download_dir, trace=trace,
+            main_ports=main_ports, ports_by_main=ports_by_main,
         )
-        sync_results.append({"target": target, "result": result})
-        if on_progress:
-            on_progress(len(sync_results), len(targets), target, result)
+        trace.append(f"{status}:{len(rows)}行")
+        index = index_by_port(rows)
+        rest: list[dict] = []
+        for target in records:
+            port = str(target.get("子端口号") or "").strip()
+            imported_at = str(
+                target.get("导入时间") or target.get("上报时间") or ""
+            )
+            candidates = index.get(port) or []
+            row = pick_current_row(candidates, imported_at) if candidates else None
+            if row is None:
+                if candidates:
+                    out_window[_target_key(target)] = out_window_rows(
+                        candidates, imported_at
+                    )
+                rest.append(target)
+                continue
+            matched[_target_key(target)] = (status, row)
+        return rest
+
+    pending = list(blanks)
+    if pending:
+        pending = await _bucket("待审批", pending)
+        if pending:
+            pending = await _bucket("导入失败", pending)
+    # 「完成同步」既是空值阶梯的最后一档，也是待审核/同步中记录唯一要查的档。
+    await _bucket("完成同步", pending + actives)
 
     # 回写台账：状态变化才更新，状态历史追加一条。
     rows = []
-    for pair in sync_results:
-        target = pair["target"]
-        result = pair["result"]
+    stats_results: list[dict] = []
+    for index, target in enumerate(targets, start=1):
         entry = find_file_entry(ledger, target.get("文件名", ""))
         if entry is None:
             continue
-        # 明细身份用「子端口号 + 上报时间」——两者都是服务端自己记的，
-        # 上传时就写好了，不依赖页面返回，比用「页面上传时间」稳定：
-        # 上传阶段压根拿不到页面上传时间。
+        key = _target_key(target)
+        hit = matched.get(key)
         key_fields = ("子端口号", "上报时间")
+
+        if hit is not None:
+            status, row = hit
+            result = _result_from_export_row(status, row)
+        elif target in actives:
+            # 待审核 / 同步中：完成同步档没匹配到，说明还没走到同步阶段，
+            # 保持原状态，只更新最近查询时间与备注。
+            result = {
+                "命中": False, "行": None,
+                "集团回执": "", "网关回执": "",
+                "同步集团时间": "", "同步网关时间": "",
+                "审批状态": "", "上传时间": "", "超窗历史": [],
+            }
+            item = _find_ledger_item(entry, target)
+            if item is not None:
+                item["最近查询时间"] = now_text()
+                item["查询备注"] = "「完成同步」档未命中，保持原状态"
+            stats_results.append(result)
+            rows.append(_row_from_target(
+                target, entry, target.get("状态", ""), result, item, trace
+            ))
+            if on_progress:
+                on_progress(index, len(targets), target, result)
+            continue
+        else:
+            # 空值记录三级阶梯都没命中 → 记空值（沿用原有口径）。
+            result = {
+                "命中": False, "行": None,
+                "集团回执": "", "网关回执": "",
+                "同步集团时间": "", "同步网关时间": "",
+                "审批状态": "", "上传时间": "",
+                "超窗历史": out_window.get(key) or [],
+            }
+
         match_result = dict(result)
         match_result["上报时间"] = target.get("上报时间", "")
         new_status = apply_query_result(
             entry, target.get("子端口号", ""), match_result, key_fields=key_fields
         )
-        updated = next(
-            (
-                i for i in entry.get("明细", [])
-                if str(i.get("子端口号") or "") == str(target.get("子端口号") or "")
-                and str(i.get("上报时间") or "") == str(target.get("上报时间") or "")
-            ),
-            next(
-                (
-                    i for i in entry.get("明细", [])
-                    if str(i.get("子端口号") or "") == str(target.get("子端口号") or "")
-                ),
-                {},
-            ),
-        )
-        rows.append({
-            "excel_row": updated.get("Excel行号", ""),
-            "文件名": target.get("文件名", ""),
-            "序号": target.get("序号", ""),
-            "真实发送端口号": target.get("子端口号", ""),
-            "原状态": target.get("状态", ""),
-            "状态": new_status or target.get("状态", ""),
-            "命中": result.get("命中", False),
-            "端口类型": updated.get("端口类型", ""),
-            "企业名称": updated.get("企业名称", ""),
-            "操作类型": updated.get("操作类型", ""),
-            "码号使用范围": updated.get("码号使用范围", ""),
-            "审批状态": result.get("审批状态", "") or updated.get("审批状态", ""),
-            "集团回执": result.get("集团回执", ""),
-            "网关回执": result.get("网关回执", ""),
-            "同步集团时间": result.get("同步集团时间", ""),
-            "同步网关时间": result.get("同步网关时间", ""),
-            # 上报时间以服务端记录的导入时间为准，不用查询结果的时间覆盖。
-            "上报时间": updated.get("上报时间", ""),
-            "页面上传时间": updated.get("页面上传时间", ""),
-            "查询备注": updated.get("查询备注", ""),
-            "失败原因": updated.get("失败原因", ""),
-            "状态历史": updated.get("状态历史", []),
-            "详情": None,
-            # 查询轨迹：本次查了哪几档、每档返回几行。
-            "查询轨迹": result.get("查询轨迹", []),
-        })
+        updated = _find_ledger_item(entry, target)
+        stats_results.append(result)
+        rows.append(_row_from_target(
+            target, entry, new_status or target.get("状态", ""),
+            result, updated, trace
+        ))
+        if on_progress:
+            on_progress(index, len(targets), target, result)
 
     save_ledger(ledger)
     browser_session.set_stage("查询完成")
-    query_stats = summarize_sync([p["result"] for p in sync_results])
+    query_stats = summarize_sync(stats_results)
     overview = ledger_overview(ledger)
     changed = sum(1 for r in rows if r["状态"] != r["原状态"])
 
@@ -445,10 +596,14 @@ async def sh_mobile_sync_status(
     查询对象 = 台账中状态为「待审核」「空值」「同步中」的明细。
     「上传失败」未进入同步阶段、「同步成功」已达标，都不再纳入。
 
-    每条记录按真实发送端口号查页面，查询只设两个筛选条件：
-      · 接入地市 = 渠道管理部（页面必选，不选不执行查询）
-      · 审批状态 = 完成同步 → 搜不到再试 待审批
-    其余维度（查询类型 / 操作类型 / 同步集团状态 / 同步网关状态）一律留空。
+    查页面的方式改成「按审批状态整档导出、本地按端口匹配」：
+
+      · 状态为空 /「空值」→ 待审批 → 导入失败 → 完成同步，逐级下探，
+        三级都未命中记「空值」
+      · 状态待审核 / 同步中 → 只在「完成同步」档里找，没命中保持原状态
+
+    每档都是「选接入地市=渠道管理部 + 审批状态 → 查询 → 导出 → 解析」，
+    同一档一次导出，不再逐条查页面。
 
     命中后：
       · 同步集团时间、同步网关时间两栏分别取值（空值如实保留，与失败区分）
@@ -679,4 +834,27 @@ def sh_mobile_get_ledger():
         "summary": overview,
         "message": f"共 {overview['file_count']} 个文件、{overview['total']} 条明细，"
                    f"待复查 {overview['query_target_count']} 条。",
+    }
+
+
+def sh_mobile_delete_ledger_file(filename: str) -> dict:
+    """接口用途：从台账里删除一个文件（传错文件时的唯一出口）。
+
+    同名上传已被拦住，如果连删除都不给，一份错文件就永远卡在台账里，
+    既不能再传同名文件，也统计不掉。
+    """
+    name = (filename or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="请指定要删除的文件名。")
+    if not delete_file_entry(name):
+        raise HTTPException(status_code=404, detail=f"台账里没有文件「{name}」。")
+    ledger = load_ledger()
+    overview = ledger_overview(ledger)
+    return {
+        "operator": "sh_mobile",
+        "deleted": name,
+        "files": ledger_view(ledger),
+        "summary": overview,
+        "message": f"已删除「{name}」，台账现有 {overview['file_count']} 个文件、"
+                   f"{overview['total']} 条明细。",
     }
