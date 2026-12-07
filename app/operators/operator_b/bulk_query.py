@@ -15,6 +15,25 @@
 
 注意：**必须先查询再导出**。没查询直接点导出，弹框条数为 0，
 导出的文件只有表头没有数据。
+
+单次导出有量上限，超了就静默卡死
+--------------------------------
+同一档（渠道管理部）实测：
+
+  · 1 条 / 2909 条 → 出文件（2909 条约 18 秒）
+  · 4754 条 / 5685 条 → 既不生成文件也不报错，页面毫无提示
+
+导出弹框里只有「全部导出」，没有区间输入框、没有下拉，
+不能自定义分段（实测弹框文字：「导出 | 条数 | 1 ~ 4754 | 导出」）。
+所以只能靠**收窄筛选条件**把数据量降下来，可用的条件就是
+主端口号、子端口号这两级。于是导出走三级下探：
+
+    整档 → 主端口 → 子端口（叶子）
+
+每一级都是「先查条数、再试着导」，导不出来才往下一级走。
+关键一点：**静默超时只等一轮，不重试**。站点既然连文件都没生成，
+再等一遍还是同样的结果，重试只会把 2 分钟拖成 15 分钟——
+用户那次看到的超时就是这么来的。
 """
 
 from __future__ import annotations
@@ -35,27 +54,41 @@ from app.operators.operator_b.query import DEFAULT_CITY
 
 #: 点「查询」后最多等多久（秒）。待审批档可能几千条，给宽一点。
 QUERY_TIMEOUT = 300
-#: 导出下载超时。导入失败档页面自己就慢，用户特别提示过。
-EXPORT_TIMEOUT = 900
-#: 按主端口分批导出时单批的超时。实测 2909 条 18 秒就下来了，
-#: 给 5 分钟足够；再长说明这一批同样导不出来，早点降级比干等有用。
-BATCH_TIMEOUT = 300
-#: 单次导出的安全条数。实测 2909 条能导、5685 条导不出来，
+#: 兜底导出超时：这一层**没有下探余地**时（比如台账缺主端口、或已经是最细的子端口）
+#: 才用这个值，多等一会总比直接判死好。
+EXPORT_TIMEOUT = 600
+#: 分层导出时**每一次尝试**的超时（还有下一级可下探时用这个）。
+#: 实测 2909 条 18 秒就下来，给 120 秒已有 6 倍余量；
+#: 超过这个时间还不给文件，就是站点不打算生成了，早降级比干等有用。
+SCOPE_TIMEOUT = 120
+#: 单次导出的安全条数。实测 2909 条能导、4754 条起导不出来，
 #: 取 2500 留余量：这以内整档一次导完，超了才按主端口分批。
 SAFE_EXPORT_ROWS = 2500
 #: 轮询间隔。
 POLL_INTERVAL = 1.5
+#: 点「查询」后的起点轮询间隔（秒）。查询走缓存时加载遮罩只闪几百毫秒，
+#: 间隔太大会完全错过，就只能靠别的迹象判「查询已生效」。
+START_POLL = 0.15
 #: 点「查询」后等「这一轮查询真的生效」的上限（秒）。
 START_TIMEOUT = 30
-#: 导出失败后的重试次数（不含首次）。站点偶发「下载失败」，
-#: 重试一次多半就好；再多就是数据量本身的问题了，重试没意义。
+#: 导出失败后的重试次数（不含首次）。只对「站点明确报下载失败」这种偶发失败重试；
+#: 静默超时不重试（见 export_current 里的说明）。
 EXPORT_RETRIES = 2
+#: 子端口逐个导的总时间预算（秒）。25 个端口若个个卡满超时会把任务拖到小时级，
+#: 超预算就停手，没导到的记录保持原状态，下次查询再补。
+SUBPORT_BUDGET = 900
+#: 连续这么多个子端口都导不出来，判定站点整体不可用，停止下探。
+SUBPORT_FAIL_LIMIT = 3
 #: 页面提示里出现这些词，说明这次导出已经失败，不用再等文件。
 FAILURE_HINTS = ("下载失败", "导出失败", "下载出错", "导出出错")
 
 
 class ExportFailed(RuntimeError):
     """这次导出被站点判失败了（通常页面会弹「下载失败」）。"""
+
+
+class ExportTimeout(RuntimeError):
+    """等不到文件，页面也没有任何提示——多半是这一批数据量超过站点上限。"""
 
 #: 导出表里用来定位表头的列名（表头在第 2 行，第 1 行为空）。
 HEADER_PORT = "子主端口"
@@ -198,6 +231,15 @@ async def _pick_option(page: Page, placeholder: str, option: str) -> None:
     box = page.locator(f'input.el-input__inner[placeholder="{placeholder}"]')
     if await box.count() < 1:
         raise RuntimeError(f"下拉 {placeholder} 未找到。")
+    # 已经是这个值就不再点一遍。降到子端口逐个导时要查几十次，
+    # 每查一次都点两轮下拉（各等 1 秒多）纯属浪费；条件本来就没变。
+    current = ""
+    try:
+        current = (await box.first.input_value() or "").strip()
+    except Exception:  # 读不到就当没选，走正常流程
+        current = ""
+    if current and current == option:
+        return
     await box.first.click(timeout=15000)
     await asyncio.sleep(1.2)
     dropdown = page.locator(".el-select-dropdown:visible").last
@@ -213,7 +255,7 @@ async def _pick_option(page: Page, placeholder: str, option: str) -> None:
 
 
 async def _page_state(page: Page) -> dict:
-    """读分页总条数与加载遮罩状态。"""
+    """读分页总条数、加载遮罩状态、首行指纹。"""
     try:
         state = await page.evaluate(
             """() => {
@@ -222,35 +264,47 @@ async def _page_state(page: Page) -> dict:
                 const m = text.match(/共\\s*(\\d+)\\s*条/);
                 const loading = [...document.querySelectorAll('.el-loading-mask')]
                     .some(mask => !!(mask.offsetWidth || mask.offsetHeight));
-                return {total: m ? Number(m[1]) : -1, loading};
+                // 首行指纹：条数不变时靠它判断结果真的换了一批。
+                // 逐个查子端口时每个端口常常都只有 1 条，光看条数看不出变化，
+                // 会白等到 START_TIMEOUT 才往下走——一个端口多花 30 秒。
+                const body = document.querySelector('.el-table__body-wrapper');
+                let sig = '';
+                if (body) {
+                    const row = body.querySelector('tbody tr');
+                    if (row) sig = (row.innerText || '').replace(/\\s+/g, '').slice(0, 80);
+                }
+                return {total: m ? Number(m[1]) : -1, loading, sig};
             }"""
         )
     except Exception:
-        return {"total": -1, "loading": False}
+        return {"total": -1, "loading": False, "sig": ""}
     if not isinstance(state, dict):
-        return {"total": -1, "loading": False}
+        return {"total": -1, "loading": False, "sig": ""}
     return state
 
 
 async def _wait_rows_loaded(page: Page, timeout: int = QUERY_TIMEOUT,
-                            previous: int | None = None) -> int:
+                            previous: int | None = None,
+                            previous_sig: str | None = None) -> int:
     """等查询结果加载完，返回总条数。
 
     判定依据是分页文案「共 N 条」且加载遮罩消失——只看表格行数不可靠，
     虚拟滚动下 DOM 里可能一行都没有。
 
-    previous 是点「查询」之前的总条数。**必须先等这一轮查询真的生效**：
-    刚点完查询时，分页文案还是上一次的结果（常见是「共 0 条」），
-    早先连续两次读到同一个数就当成结果，于是把「还没开始查」误判成
-    「这一档没有数据」，整档直接跳过、连导出都没点。
-    生效的迹象是加载遮罩出现过，或总条数相对 previous 变了。
+    previous / previous_sig 是点「查询」之前的总条数与首行指纹。
+    **必须先等这一轮查询真的生效**：刚点完查询时，分页文案还是上一次的结果
+    （常见是「共 0 条」），早先连续两次读到同一个数就当成结果，于是把
+    「还没开始查」误判成「这一档没有数据」，整档直接跳过、连导出都没点。
+    生效的迹象有三个，命中任意一个即可：加载遮罩出现过、总条数变了、
+    首行内容变了。
     """
     deadline = asyncio.get_event_loop().time() + timeout
 
     started_at = asyncio.get_event_loop().time()
     started = False
+    # 起点轮询要密：查询命中缓存时遮罩只闪几百毫秒，0.5 秒一次会错过。
     while asyncio.get_event_loop().time() - started_at < START_TIMEOUT:
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(START_POLL)
         state = await _page_state(page)
         if state.get("loading"):
             started = True
@@ -259,8 +313,12 @@ async def _wait_rows_loaded(page: Page, timeout: int = QUERY_TIMEOUT,
         if previous is not None and total >= 0 and total != previous:
             started = True
             break
+        sig = str(state.get("sig") or "")
+        if previous_sig and sig and sig != previous_sig:
+            started = True
+            break
     if not started:
-        # 没抓到加载遮罩也没看到条数变化：可能查询很快、或确实没有结果。
+        # 没抓到加载遮罩也没看到条数/内容变化：可能查询很快、或确实没有结果。
         # 给一个最短静默期，避免拿上一次的文案当结论。
         await asyncio.sleep(2)
 
@@ -430,14 +488,17 @@ async def query_total(
     await _pick_option(page, "审批状态", status)
     await _fill_ports(page, main_port, sub_port)
 
-    # 点查询前先记下当前条数：点完查询后分页文案还是上一次的结果，
+    # 点查询前先记下当前条数与首行指纹：点完查询后分页文案还是上一次的结果，
     # 不记这一笔就没法区分「新结果就是 0 条」和「新结果还没回来」。
     pre_state = await _page_state(page)
     pre_total = int(pre_state.get("total", -1))
+    pre_sig = str(pre_state.get("sig") or "")
 
     await click_button(page, "查询")
     return await _wait_rows_loaded(
-        page, previous=pre_total if pre_total >= 0 else None
+        page,
+        previous=pre_total if pre_total >= 0 else None,
+        previous_sig=pre_sig or None,
     )
 
 
@@ -458,20 +519,29 @@ async def export_current(
 
     path: Path | None = None
     last_error = ""
+    timed_out = False
     for attempt in range(1, EXPORT_RETRIES + 2):
+        timed_out = False
         try:
             path = await _trigger_export(page, download_dir, trace, timeout=timeout)
             if path is not None:
                 break
-            # 没等到文件也没看到失败提示：可能是这次导出悄无声息地没生成。
-            last_error = "导出后没有拿到文件（等待超时）"
+            # 没等到文件，页面也没弹任何提示：站点点完「导出」就直接不管了，
+            # 数据量超上限时就是这样。这种情况**不重试**——站点连文件都没生成，
+            # 再等一轮还是同样的结果，只会把等待时间翻倍。
+            # 用户看到「一直卡着」就是被这里的三轮超时叠出来的。
+            last_error = f"等了 {timeout} 秒没有文件，页面也没有失败提示"
+            timed_out = True
         except ExportFailed as exc:
+            # 站点明确报「下载失败」：偶发抖动，重试有机会成功。
             last_error = str(exc)
         except Exception as exc:  # 弹框没出来之类，重试一次比直接放弃划算
             last_error = f"{type(exc).__name__}: {exc}"
         if trace is not None:
             trace.append(f"第{attempt}次导出失败：{last_error[:60]}")
         await _close_export_dialog(page)
+        if timed_out:
+            break
         if attempt <= EXPORT_RETRIES:
             await asyncio.sleep(2)
 
@@ -479,6 +549,8 @@ async def export_current(
     await _close_export_dialog(page)
 
     if path is None:
+        if timed_out:
+            raise ExportTimeout(f"导出无响应：{last_error}")
         raise RuntimeError(
             f"导出失败（已重试 {EXPORT_RETRIES} 次）：{last_error or '未拿到文件'}"
         )
@@ -516,6 +588,82 @@ async def export_once(
     return await export_current(page, download_dir, trace=trace, timeout=timeout)
 
 
+def _secs(start: float) -> str:
+    """从 start 到现在的耗时，写进轨迹里看每步花了多久。"""
+    return f"{asyncio.get_event_loop().time() - start:.1f}s"
+
+
+async def _export_by_sub_ports(
+    page: Page,
+    status: str,
+    city: str,
+    main_port: str,
+    sub_ports: list[str],
+    download_dir: Path,
+    trace: list[str] | None = None,
+    on_stage=None,
+) -> list[dict[str, str]]:
+    """逐个（主端口, 子端口）查询并导出。
+
+    这一层是最细粒度，结果集只有几条到几十条，导出几秒就回。
+    但它要查几十次，所以必须自带刹车：
+
+      · 总耗时超过 SUBPORT_BUDGET 就停手；
+      · 连续 SUBPORT_FAIL_LIMIT 个子端口都失败，说明站点整体不可用，也停手。
+
+    停下来没导到的记录不会丢——状态保持原样，下次查询再补。
+    让一次查询卡成小时级才是真丢人。
+    """
+    total_subs = len(sub_ports)
+    if total_subs == 0:
+        return []
+
+    deadline = asyncio.get_event_loop().time() + SUBPORT_BUDGET
+    rows: list[dict[str, str]] = []
+    consecutive_fails = 0
+    for index, sub_port in enumerate(sub_ports, start=1):
+        if asyncio.get_event_loop().time() >= deadline:
+            if trace is not None:
+                trace.append(
+                    f"子端口导出超预算{SUBPORT_BUDGET}秒，剩{total_subs - index + 1}个未导"
+                )
+            break
+        if on_stage:
+            on_stage(f"逐个导出「{status}」子端口（{index}/{total_subs}）")
+        started = asyncio.get_event_loop().time()
+        try:
+            sub_total = await query_total(
+                page, status, city=city, main_port=main_port, sub_port=sub_port
+            )
+            if sub_total == 0:
+                consecutive_fails = 0
+                if trace is not None:
+                    trace.append(f"子端口{sub_port}:0条 {_secs(started)}")
+                continue
+            # 最细一层没有下探余地，多给点耐心。
+            one = await export_current(
+                page, download_dir, trace=trace, timeout=EXPORT_TIMEOUT
+            )
+        except Exception as exc:
+            consecutive_fails += 1
+            if trace is not None:
+                trace.append(
+                    f"子端口{sub_port}导出失败：{str(exc)[:40]} {_secs(started)}"
+                )
+            if consecutive_fails >= SUBPORT_FAIL_LIMIT:
+                if trace is not None:
+                    trace.append(
+                        f"连续{SUBPORT_FAIL_LIMIT}个子端口导出失败，停止下探"
+                    )
+                break
+            continue
+        consecutive_fails = 0
+        rows.extend(one)
+        if trace is not None:
+            trace.append(f"子端口{sub_port}:{len(one)}行 {_secs(started)}")
+    return rows
+
+
 async def export_bucket(
     page: Page,
     status: str,
@@ -524,24 +672,34 @@ async def export_bucket(
     trace: list[str] | None = None,
     main_ports: list[str] | None = None,
     ports_by_main: dict[str, list[str]] | None = None,
+    on_stage=None,
 ) -> list[dict[str, str]]:
     """按审批状态导出结果，返回解析后的行。
 
-    先整档查一次拿条数，再决定怎么导
-    ----------------------------------
+    三级下探：整档 → 主端口 → 子端口
+    ---------------------------------
     站点单次导出有量上限，实测同一档：
 
       · 待审批    1 条    → 直接导，秒回
-      · 完成同步  5685 条 → 站点既不生成文件也不报错，卡到超时
       · 完成同步  2909 条 → 18 秒成功
+      · 完成同步  5685 条 → 站点既不生成文件也不报错，卡到超时
+      · 导入失败  4754 条 → 同 5685 条，且 4754 条全在一个主端口下
 
-    所以不按档位写死，按**实际条数**决定：条数在安全线内整档一次导完；
-    超了才按主端口分批（每批再查再导）。这样「待审批」这种 1 条的档
-    不会为了分批多查几次页面。
+    所以不按档位写死，按**实际条数**和**导出结果**决定：
 
-    某一批导不出来时，退到该主端口下的子端口逐个导。
+      1. 条数在安全线内（或没有主端口线索可拆）→ 整档导一次；
+      2. 超了 → 按主端口分批，每批再查再导；
+      3. 某批还是导不出来 → 退到该主端口下的子端口逐个导。
+
+    注意「先试再降」而不是「超线就降」：2909 条这种是能导的，
+    提前降到子端口会白查几十次；而 4754 条这一批试一次只花
+    SCOPE_TIMEOUT（120 秒）就转降级，比原先 300 秒×3 轮省下十几分钟。
+
+    子端口层用 SUBPORT_BUDGET / SUBPORT_FAIL_LIMIT 兜住最坏情况。
     """
     download_dir.mkdir(parents=True, exist_ok=True)
+    main_ports = [p for p in (main_ports or []) if p]
+    ports_by_main = ports_by_main or {}
 
     # 第一步：整档查一次，拿到本档总量。
     total = await query_total(page, status, city=city)
@@ -550,21 +708,27 @@ async def export_bucket(
     if total == 0:
         return []
 
+    # 第二步：条数不大、或没有主端口线索可拆 → 整档一次导完。
     if total <= SAFE_EXPORT_ROWS or not main_ports:
         try:
-            rows = await export_current(page, download_dir, trace=trace)
+            whole = await export_current(
+                page, download_dir, trace=trace,
+                # 有主端口可下探时不必死等，留给下一级去拆。
+                timeout=SCOPE_TIMEOUT if main_ports else EXPORT_TIMEOUT,
+            )
             if trace is not None:
-                trace.append(f"{status}/整档:{len(rows)}行")
-            return rows
+                trace.append(f"{status}/整档:{len(whole)}行")
+            return whole
         except Exception as exc:
             if not main_ports:
                 raise
             if trace is not None:
                 trace.append(f"{status}/整档导出失败，转分批：{str(exc)[:60]}")
 
-    # 第二步：量大（或整档导不出来）→ 按主端口分批。
+    # 第三步：量大（或整档导不出来）→ 按主端口分批。
     rows: list[dict[str, str]] = []
     for main_port in main_ports:
+        sub_ports = [p for p in ports_by_main.get(main_port, []) if p]
         try:
             batch_total = await query_total(
                 page, status, city=city, main_port=main_port
@@ -574,7 +738,8 @@ async def export_bucket(
             if batch_total == 0:
                 continue
             batch = await export_current(
-                page, download_dir, trace=trace, timeout=BATCH_TIMEOUT
+                page, download_dir, trace=trace,
+                timeout=SCOPE_TIMEOUT if sub_ports else EXPORT_TIMEOUT,
             )
             if trace is not None:
                 trace.append(f"{status}/主端口{main_port}:{len(batch)}行")
@@ -585,23 +750,11 @@ async def export_bucket(
                 trace.append(f"{status}/主端口{main_port}导出失败：{str(exc)[:60]}")
 
         # 这一批还是导不出来：退到子端口逐个导，宁可多几次也别丢数据。
-        candidates = [
-            p for p in (ports_by_main or {}).get(main_port, []) if p
-        ]
         if trace is not None:
-            trace.append(f"{status}/主端口{main_port}降级子端口{len(candidates)}个")
-        for sub_port in candidates:
-            try:
-                sub_total = await query_total(
-                    page, status, city=city, main_port=main_port, sub_port=sub_port
-                )
-                if sub_total == 0:
-                    continue
-                one = await export_current(
-                    page, download_dir, trace=trace, timeout=BATCH_TIMEOUT
-                )
-            except Exception:
-                continue  # 单个子端口导不出来不影响其它端口
-            rows.extend(one)
+            trace.append(f"{status}/主端口{main_port}降级子端口{len(sub_ports)}个")
+        rows.extend(await _export_by_sub_ports(
+            page, status, city, main_port, sub_ports, download_dir,
+            trace=trace, on_stage=on_stage,
+        ))
 
     return rows

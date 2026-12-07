@@ -470,6 +470,9 @@ async def run_query_and_update_ledger(
         rows = await export_bucket(
             page, status, download_dir, trace=trace,
             main_ports=main_ports, ports_by_main=ports_by_main,
+            # 降到子端口逐个导时要几十次往返，把进度报出去，
+            # 否则页面上只看到「导出导入失败档结果」一动不动，像是卡死了。
+            on_stage=browser_session.set_stage,
         )
         trace.append(f"{status}:{len(rows)}行")
         index = index_by_port(rows)
