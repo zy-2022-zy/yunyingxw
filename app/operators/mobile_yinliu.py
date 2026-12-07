@@ -11,6 +11,7 @@ from playwright.async_api import Browser, BrowserContext, Locator, Page, Respons
 
 from app.config import settings
 from app.core import detached_chrome
+from app.core.action_pacing import wait_between_actions
 
 Network = Literal["public", "vpn"]
 ORIGINS = {"public": "http://36.212.255.248:8112", "vpn": "http://10.30.251.9:8112"}
@@ -23,6 +24,7 @@ EXPORT_PAGE = "子端口号关键信息报备-导出"
 EXPORT_PREFIX = "关键信息报备表"
 TASK_WAIT_SECONDS = 105
 PORT_PLACEHOLDER = "请输入子端口号"
+IMPORT_PAUSE = (1.8, 2.2)
 
 
 class PortalError(Exception):
@@ -305,21 +307,49 @@ async def _wait_transfer(
     raise PortalError("本次导出仍未取得结果，请在数据传输中心的下载中心查看任务。")
 
 
+async def _select_import_file(page: Page, dialog: Locator, label: str, path: Path) -> None:
+    try:
+        field = dialog.locator(".el-form-item").filter(has=page.get_by_text(label, exact=True))
+        async with page.expect_file_chooser() as selection:
+            await _button(field, "选取文件").click()
+        await (await selection.value).set_files(path)
+        filename = field.get_by_text(path.name, exact=True)
+        await filename.wait_for()
+        uploading = field.locator(".el-upload-list__item.is-uploading:visible").first
+        await uploading.wait_for(state="hidden")
+        await wait_between_actions(*IMPORT_PAUSE)
+        await uploading.wait_for(state="hidden")
+        if await field.locator(".el-upload-list__item.is-fail:visible").count():
+            raise PortalError(f"门户处理「{label}」失败，请查看导入弹窗中的提示。")
+        await filename.wait_for()
+    except BrowserTimeout as exc:
+        raise PortalError(f"门户「{label}」未就绪，请查看导入弹窗中的文件状态。") from exc
+
+
 async def import_reports(excel: Path, proof: Path | None) -> dict:
     page = await session.require_login()
-    panel = await session.report(page)
-    await _button(panel, "批量导入").click()
+    try:
+        panel = await session.report(page)
+        await panel.locator(".el-table:visible .el-table__body-wrapper").first.wait_for()
+        loading = panel.locator(".el-loading-mask:visible").first
+        await loading.wait_for(state="hidden")
+        await wait_between_actions(*IMPORT_PAUSE)
+        await loading.wait_for(state="hidden")
+    except BrowserTimeout as exc:
+        raise PortalError("关键信息报备列表尚未加载完成，请稍后再试。") from exc
+
     dialog = page.get_by_role("dialog", name="批量导入", exact=True)
-    for label, path in (("上传文件", excel), ("证明材料", proof)):
-        if path is None:
-            continue
-        field = dialog.locator(".el-form-item").filter(has=page.get_by_text(label, exact=True))
-        button = _button(field, "选取文件")
-        async with page.expect_file_chooser() as selection:
-            await button.click()
-        await (await selection.value).set_files(path)
-        await dialog.get_by_text(path.name, exact=True).wait_for()
-    await page.wait_for_load_state("networkidle")
+    try:
+        await _button(panel, "批量导入").click()
+        await dialog.wait_for()
+    except BrowserTimeout as exc:
+        raise PortalError("门户批量导入弹窗未打开，请确认列表页面已就绪。") from exc
+    await wait_between_actions(*IMPORT_PAUSE)
+
+    await _select_import_file(page, dialog, "上传文件", excel)
+    if proof is not None:
+        await _select_import_file(page, dialog, "证明材料", proof)
+
     submitted = datetime.now(CHINA_TIME).replace(microsecond=0)
     try:
         async with page.expect_response(lambda response: _portal_response(page, response)) as submission:
