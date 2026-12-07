@@ -246,6 +246,7 @@ function portView(child) {
     error: ["管理待补查", "retry"]
   };
   const reportLabels = {success: ["报备成功", "good"], failed: ["报备失败", "failed"], review: ["审核中", "review"]};
+  const awaitingSync = management === "missing" && child.report_status === "review";
   const outcome = entry === "failed" ? "failed"
     : entry === "error" || management === "error" ? "retry"
     : child.report_status === "failed" ? "report-failed"
@@ -254,7 +255,8 @@ function portView(child) {
     failed: child.failure_reasons.join("\n") || "录入页未返回失败原因。",
     "report-failed": (child.report_failure_reasons || []).join("\n") || "门户未返回报备失败原因。",
     retry: child.entry_error || child.management_error || "重试后仍未取得结果，可按子端口补查。",
-    review: child.report_status === "review" ? "等待审核或上报结果。"
+    review: awaitingSync ? "管理页复查后仍暂无数据，等待门户同步记录。"
+      : child.report_status === "review" ? "等待审核或上报结果。"
       : entry === "missing" ? "按本次条件未查到录入记录。"
       : "录入页校验状态：" + (child.entry_statuses.filter(Boolean).join(" / ") || "空白")
   };
@@ -262,7 +264,8 @@ function portView(child) {
     port: child.child_port,
     mainPorts: child.main_ports.join(" / "),
     entry: entryLabels[entry] || ["状态待确认", "review"],
-    management: reportLabels[child.report_status] || managementLabels[management] || ["未查询", "neutral"],
+    management: awaitingSync ? ["待审核", "review"]
+      : reportLabels[child.report_status] || managementLabels[management] || ["未查询", "neutral"],
     note: notes[outcome] || "—",
     outcome
   };
@@ -363,7 +366,7 @@ function renderPortWorkflow(result) {
     result.entry_error ? "录入查询未完成，详情见子端口汇总。" : "录入页暂无记录。", result.entry.row_hints);
   renderPortTable($("managementResult"), result.management.columns, result.management.rows,
     result.management.target_count === 0 ? "本次没有导入通过的子端口，跳过管理查询。"
-      : result.management_error ? "管理页查询未完成。" : "管理页暂无记录。", result.management.row_hints);
+      : result.management_error ? "管理页查询未完成。" : "管理页复查后仍暂无记录。", result.management.row_hints);
   $("entryResultCount").textContent = result.entry.total + " 条";
   $("managementResultCount").textContent = result.management.total + " 条";
   $("entryResult").closest("details").hidden = statusOnly || result.entry.queried === false;

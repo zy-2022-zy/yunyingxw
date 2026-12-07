@@ -348,7 +348,8 @@ async def _query_port_table(
     with log_step("填写并核对端口筛选", has_main=bool(main_port), has_child=bool(child_port)):
         await _submit_table_search(page, form, filters)
     result = await _read_paginated_table(table, container.get_by_role("button", name="下一页", exact=True),
-                                         set(filters), filters=filters, max_rows=max_rows)
+                                         set(filters), filters=filters, max_rows=max_rows,
+                                         allow_empty_marker=target_page == MANAGEMENT_PAGE)
     return {"main_port": main_port, **result}
 
 
@@ -416,21 +417,20 @@ REPORT_PENDING = re.compile(r"待|正在|审核中|审批中|处理中|上报中
 EMPTY_CELL = {"", "-", "—", "--", "无", "暂无"}
 
 
-def _report_result(rows: list[dict], hints: list[dict]) -> tuple[str, list[str]]:
+def _report_result(row: dict, hints: dict) -> tuple[str, list[str]]:
     reasons = []
-    complete = bool(rows)
-    for row, notes in zip(rows, hints, strict=True):
-        is_5g = "5G" in normalize("NFKC", row.get("端口消息类型", "")).upper()
-        for channel in (("集团",) if is_5g else ("集团", "网关")):
-            status = row.get(f"上报{channel}状态", "").strip()
-            result_key = f"上报{channel}结果"
-            result = row.get(result_key, "").strip()
-            channel_reasons = [value for value in (result, *notes.get(result_key, []))
-                               if value not in EMPTY_CELL and value not in REPORT_SUCCESS]
-            failed = REPORT_FAILURE.search(status) or any(REPORT_FAILURE.search(value) for value in channel_reasons)
-            if failed or (status in EMPTY_CELL and result in channel_reasons and not REPORT_PENDING.search(result)):
-                reasons.extend(f"上报{channel}：{value}" for value in (channel_reasons or [status]))
-            complete &= status in REPORT_SUCCESS or result in REPORT_SUCCESS
+    complete = True
+    is_5g = "5G" in normalize("NFKC", row.get("端口消息类型", "")).upper()
+    for channel in (("集团",) if is_5g else ("集团", "网关")):
+        status = row.get(f"上报{channel}状态", "").strip()
+        result_key = f"上报{channel}结果"
+        result = row.get(result_key, "").strip()
+        channel_reasons = [value for value in (result, *hints.get(result_key, []))
+                           if value not in EMPTY_CELL and value not in REPORT_SUCCESS]
+        failed = REPORT_FAILURE.search(status) or any(REPORT_FAILURE.search(value) for value in channel_reasons)
+        if failed or (status in EMPTY_CELL and result in channel_reasons and not REPORT_PENDING.search(result)):
+            reasons.extend(f"上报{channel}：{value}" for value in (channel_reasons or [status]))
+        complete &= status in REPORT_SUCCESS or result in REPORT_SUCCESS
     if reasons:
         return "failed", list(dict.fromkeys(reasons))
     return ("success" if complete else "review"), []
@@ -439,46 +439,40 @@ def _report_result(rows: list[dict], hints: list[dict]) -> tuple[str, list[str]]
 def _summarize_children(entry_rows: list[dict[str, str]], entry_hints: list[dict[str, list[str]]]) -> list[dict]:
     children: dict[str, dict] = {}
     for row, hints in zip(entry_rows, entry_hints, strict=True):
-        child = children.setdefault(row["子端口号"], {"main_ports": [], "entry_statuses": [], "failure_reasons": []})
-        if row["主端口号"]:
-            child["main_ports"].append(row["主端口号"])
+        child_port = row["子端口号"]
+        if child_port in children:
+            continue
         status = row.get("导入校验状态", "")
-        child["entry_statuses"].append(status)
+        reasons = []
         if status in ENTRY_FAILED:
-            reasons = [row.get("校验失败原因", ""), *hints.get("校验失败原因", [])]
-            child["failure_reasons"].extend(reason for reason in reasons if reason and reason not in {"-", "—", "--"})
-
-    result = []
-    for child_port, child in children.items():
-        statuses = list(dict.fromkeys(child["entry_statuses"]))
-        if any(status in ENTRY_FAILED for status in statuses):
             entry_status = "failed"
-        elif statuses and all(status in ENTRY_PASSED for status in statuses):
+            reasons = [row.get("校验失败原因", ""), *hints.get("校验失败原因", [])]
+        elif status in ENTRY_PASSED:
             entry_status = "passed"
         else:
             entry_status = "unknown"
-        result.append({
+        children[child_port] = {
             "child_port": child_port,
-            "main_ports": list(dict.fromkeys(child["main_ports"])),
+            "main_ports": [row["主端口号"]] if row["主端口号"] else [],
             "entry_status": entry_status,
-            "entry_statuses": statuses,
-            "failure_reasons": list(dict.fromkeys(child["failure_reasons"])),
+            "entry_statuses": [status],
+            "failure_reasons": list(dict.fromkeys(reason for reason in reasons if reason and reason not in {"-", "—", "--"})),
             "management_found": False,
             "management_status": "skipped",
-        })
-    return result
+        }
+    return list(children.values())
 
 
 async def _query_items(
     page: Page, target_page: PortQueryPage, lookups: list[tuple[str | None, str | None]], *,
-    max_rows: int | None = None, entry_month: str | None = None,
+    max_rows: int | None = None, entry_month: str | None = None, expected_columns: list[str] | None = None,
 ) -> tuple[list[dict | None], dict[int, str]]:
     """完整执行首轮，再按原顺序补查技术失败的子端口。"""
     stage = "端口信息录入" if target_page == ENTRY_PAGE else "端口信息管理"
     results: list[dict | None] = [None] * len(lookups)
     errors: dict[int, str] = {}
     pending = list(range(len(lookups)))
-    columns: list[str] = []
+    columns = expected_columns
     # 已准备好的录入表单在本轮及补查中复用，避免重置后把所选月份恢复为本月。
     entry_filters = EntryQueryFilters(entry_month) if target_page == ENTRY_PAGE and entry_month else None
     for attempt in range(1, CHILD_QUERY_ATTEMPTS + 1):
@@ -523,6 +517,29 @@ async def _query_items(
     return results, errors
 
 
+async def _query_management_items(
+    page: Page, lookups: list[tuple[str | None, str | None]],
+) -> tuple[list[dict | None], dict[int, str]]:
+    results, errors = await _query_items(page, MANAGEMENT_PAGE, lookups)
+    empty_results = {index: result for index, result in enumerate(results) if result is not None and not result["rows"]}
+    if not empty_results:
+        return results, errors
+
+    with log_step("复查管理页首轮暂无数据的端口", targets=len(empty_results)) as step:
+        columns = next(iter(empty_results.values()))["columns"]
+        rechecked, recheck_errors = await _query_items(
+            page, MANAGEMENT_PAGE, [lookups[index] for index in empty_results], expected_columns=columns,
+        )
+        for recheck_index, (index, result) in enumerate(zip(empty_results, rechecked, strict=True)):
+            results[index] = result
+            if recheck_index in recheck_errors:
+                errors[index] = recheck_errors[recheck_index]
+        step["found"] = sum(bool(result["rows"]) for result in rechecked if result is not None)
+        step["awaiting_review"] = len(rechecked) - step["found"] - len(recheck_errors)
+        step["errors"] = len(recheck_errors)
+    return results, errors
+
+
 async def query_port_workflow(
     page: Page, main_port: str | None, *, child_ports: list[str] | None = None,
     max_rows: int | None = None, entry_month: str | None = None, filename: str | None = None,
@@ -560,16 +577,6 @@ async def query_port_workflow(
     entry_rows = [row for result in completed_entries for row in result["rows"]]
     entry_hints = [hint for result in completed_entries for hint in result["row_hints"]]
     source_total = sum(result.get("source_total", result["total"]) for result in completed_entries)
-    if check_entry and file_history and file_history["batch_id"]:
-        # 子端口可能有重复导入记录，用门户返回的批次标识核对归属，不将它作为查询条件。
-        file_batch = file_history["batch_id"]
-        matches = [(row, hints) for row, hints in zip(entry_rows, entry_hints, strict=True)
-                   if not row.get("批次号") or row["批次号"] == file_batch]
-        other_batch_rows = len(entry_rows) - len(matches)
-        entry_rows = [row for row, _ in matches]
-        entry_hints = [hints for _, hints in matches]
-        source_total -= other_batch_rows
-        log_event("核对录入记录的文件归属", matched_rows=len(matches), other_batch_rows=other_batch_rows)
     children = _summarize_children(entry_rows, entry_hints)
     if requested_children and (check_entry or check_management):
         by_port = {child["child_port"]: child for child in children}
@@ -599,7 +606,7 @@ async def query_port_workflow(
         if file_history is None and not child_main and len(child["main_ports"]) == 1:
             child_main = child["main_ports"][0]
         lookups.append((child_main, child["child_port"]))
-    management_results, management_errors = (await _query_items(page, MANAGEMENT_PAGE, lookups)) if lookups else ([], {})
+    management_results, management_errors = await _query_management_items(page, lookups)
     completed_management = [result for result in management_results if result is not None]
     columns = completed_management[0]["columns"] if completed_management else []
     management_rows = [row for result in completed_management for row in result["rows"]]
@@ -608,10 +615,14 @@ async def query_port_workflow(
         if result is None:
             child["management_status"] = "error"
             child["management_error"] = management_errors[index]
+        elif result["rows"]:
+            child["management_found"] = True
+            child["management_status"] = "found"
+            child["report_status"], child["report_failure_reasons"] = _report_result(result["rows"][0], result["row_hints"][0])
         else:
-            child["management_found"] = bool(result["rows"])
-            child["management_status"] = "found" if child["management_found"] else "missing"
-            child["report_status"], child["report_failure_reasons"] = _report_result(result["rows"], result["row_hints"])
+            child["management_status"] = "missing"
+            child["report_status"] = "review"
+            child["report_failure_reasons"] = []
 
     retry_ports = [
         child["child_port"] for child in children
@@ -620,7 +631,7 @@ async def query_port_workflow(
     if retry_ports:
         mark_operation_partial()
     log_event("汇总北京移动查询结果", management_rows=len(management_rows), management_errors=len(management_errors),
-              needs_retry=len(retry_ports))
+              awaiting_review=sum(child["management_status"] == "missing" for child in eligible), needs_retry=len(retry_ports))
     return {
         "main_port": main_port,
         "child_ports": requested_children,

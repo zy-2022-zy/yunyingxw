@@ -224,7 +224,7 @@
         <button type="button" data-filter="failed" aria-pressed="false"><span>导入失败</span><strong>0</strong></button>
         <button type="button" data-filter="report-failed" aria-pressed="false"><span>报备失败</span><strong>0</strong></button>
         <button type="button" data-filter="success" aria-pressed="false"><span>报备成功</span><strong>0</strong></button>
-        <button type="button" data-filter="review" aria-pressed="false"><span>审核中／需确认</span><strong>0</strong></button>
+        <button type="button" data-filter="review" aria-pressed="false"><span>待审核／需确认</span><strong>0</strong></button>
         <button type="button" data-filter="retry" aria-pressed="false"><span>待补查</span><strong>0</strong></button>
       </div>
       <div id="portSummary" class="table-wrap" role="region" aria-label="子端口查询结果" tabindex="0"></div>
@@ -621,7 +621,7 @@ $("exportBtn").addEventListener("click", exportCsv);
 
 $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new Date().toISOString().slice(0,10);
 </script>
-<script type="module" src="/beijing-mobile.js?v=file-child-status"></script>
+<script type="module" src="/beijing-mobile.js?v=latest-port-status"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js"></script>
