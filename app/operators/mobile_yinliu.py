@@ -426,7 +426,7 @@ async def import_reports(excel: Path, proof: Path | None) -> dict:
 
 async def upload_tasks(page: Page, filename: str) -> tuple[Locator, list[dict[str, str]]]:
     transfer = await session.transfer(page, "上传中心")
-    rows = await _transfer_rows(page, transfer, filename, upload=True)
+    rows = await _transfer_rows(page, transfer, Path(filename).stem, upload=True)
     return transfer, [r for r in rows if r.get("文件名") == filename and r.get("页面") == UPLOAD_PAGE]
 
 

@@ -68,7 +68,7 @@ def get_upload(directory: Path, upload_id: UUID) -> UploadRecord | None:
     return None
 
 
-def recent_uploads(directory: Path) -> list[dict[str, str]]:
+def _saved_uploads(directory: Path) -> list[UploadRecord]:
     records = []
     for receipt in directory.glob("*/receipt.json"):
         try:
@@ -79,4 +79,16 @@ def recent_uploads(directory: Path) -> list[dict[str, str]]:
         if record is not None:
             records.append(record)
     records.sort(key=lambda record: record.uploaded_at, reverse=True)
-    return [record.public() for record in records[:RECENT_LIMIT]]
+    return records
+
+
+def next_named_upload_time(directory: Path, record: UploadRecord) -> str | None:
+    return next(
+        (entry.uploaded_at for entry in reversed(_saved_uploads(directory))
+         if entry.filename == record.filename and entry.uploaded_at > record.uploaded_at),
+        None,
+    )
+
+
+def recent_uploads(directory: Path) -> list[dict[str, str]]:
+    return [record.public() for record in _saved_uploads(directory)[:RECENT_LIMIT]]

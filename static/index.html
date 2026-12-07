@@ -31,7 +31,7 @@
 #my-recent-uploads :is(td,th):last-child{text-align:right}
 #my-manual-file{margin-top:14px}
 #my-manual-file summary{cursor:pointer;color:#2365ba;font-size:13px}
-#my-manual-file .field,#my-task-field{margin-top:12px}
+#my-manual-file .field{margin-top:12px}
 </style>
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
@@ -572,7 +572,6 @@
           <summary>手动选择原始 Excel</summary>
           <div class="field"><label for="my-query-excel">原始上传文件</label><input id="my-query-excel" name="excel" type="file" accept=".xlsx"></div>
         </details>
-        <div id="my-task-field" hidden><div class="field"><label for="my-task-time">同名上传任务</label><select class="btn" id="my-task-time" name="operation_time" disabled></select></div></div>
       </div>
       <div class="field" id="my-port-fields" hidden>
         <label for="my-query-ports">子端口号</label>
@@ -724,6 +723,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js"></script>
-<script type="module" src="/mobile-yinliu.js?v=submit-receipt"></script>
+<script type="module" src="/mobile-yinliu.js?v=latest-import"></script>
 </body>
 </html>

@@ -15,7 +15,6 @@ const queryPorts = byId("my-query-ports");
 const queryStart = byId("my-query-start");
 const queryEnd = byId("my-query-end");
 const queryDownload = byId("my-query-download");
-const taskTime = byId("my-task-time");
 const rowsPerPage = 50;
 let busy = false;
 let authenticated = false;
@@ -23,7 +22,6 @@ let connectedNetwork = null;
 let queryResult = null;
 let resultPage = 0;
 let recentLoad = 0;
-let selectedUpload = null;
 
 function notice(id, text, kind = "info") {
   const element = byId(id);
@@ -40,14 +38,12 @@ function updateControls() {
   queryStart.disabled = busy || queryMode.value !== "time";
   queryEnd.disabled = busy || queryMode.value !== "time";
   const fileMode = queryMode.value === "file";
-  const choosingTask = !byId("my-task-field").hidden;
   queryFile.disabled = busy || !fileMode;
-  queryFile.required = fileMode && manualFile.open && !selectedUpload;
-  taskTime.disabled = busy || !fileMode || !choosingTask;
+  queryFile.required = fileMode && manualFile.open;
   for (const button of recentRows.querySelectorAll("button")) button.disabled = busy || !connected;
   byId("my-upload-submit").disabled = busy || !connected;
   const submit = byId("my-query-submit");
-  submit.hidden = fileMode && !manualFile.open && !choosingTask;
+  submit.hidden = fileMode && !manualFile.open;
   submit.disabled = busy || !connected;
 }
 
@@ -189,10 +185,8 @@ async function refreshRecentImports() {
       button.setAttribute("aria-label", "查询 " + item.filename);
       button.addEventListener("click", () => {
         if (busy) return;
-        selectedUpload = item.upload_id;
         manualFile.open = false;
-        selectTasks([]);
-        queryBySavedUpload();
+        queryOriginal("/imports/" + encodeURIComponent(item.upload_id) + "/query", {method: "POST"}, true);
       });
       row.insertCell().append(button);
     }
@@ -202,17 +196,6 @@ async function refreshRecentImports() {
   } catch (error) {
     if (load === recentLoad) status.textContent = "最近上传读取失败。" + error.message;
   }
-}
-
-function selectTasks(tasks) {
-  taskTime.replaceChildren(new Option("请选择操作时间", ""));
-  for (const task of tasks) {
-    taskTime.add(new Option([task.time, task.status, task.total === null ? null : task.total + " 条"]
-      .filter(Boolean).join(" · "), task.time));
-  }
-  byId("my-task-field").hidden = !tasks.length;
-  taskTime.required = Boolean(tasks.length);
-  updateControls();
 }
 
 function renderResultPage() {
@@ -250,12 +233,10 @@ function renderQuery(data) {
     : direct ? "已查询 " + data.port_count + " 个子端口。上传状态按成功显示。"
     : task ? [data.filename, task.status, task.time].filter(Boolean).join(" · ") : data.filename;
   const stageMessage = {
-    not_found: "上传中心暂未显示这份文件，可稍后再次查询。",
-    select_task: "上传中心有多个同名任务，请选择本次上传的操作时间。",
+    not_found: "上传中心暂未显示对应批次，可稍后再次查询。",
     processing: "文件仍在处理中，完成后可再次查询。",
     unknown: "门户状态暂未进入审核查询阶段，可稍后刷新。",
   }[data.stage];
-  if (data.stage === "select_task") selectTasks(data.tasks);
   const detail = [stageMessage, ...data.messages].filter(Boolean);
   const range = data.audit_range ? "报备时间 " + data.audit_range.start + " 至 " + data.audit_range.end : "";
   const kind = data.stage === "mismatch" || task?.status === "处理失败" ? "error"
@@ -302,20 +283,10 @@ function renderQuery(data) {
 }
 
 queryFile.addEventListener("change", () => {
-  selectedUpload = null;
-  selectTasks([]);
   clearQueryResult();
   notice("my-query-notice", "");
 });
-manualFile.addEventListener("toggle", () => {
-  if (manualFile.open && selectedUpload) {
-    selectedUpload = null;
-    selectTasks([]);
-    clearQueryResult();
-    notice("my-query-notice", "");
-  }
-  updateControls();
-});
+manualFile.addEventListener("toggle", updateControls);
 byId("my-query-prev").addEventListener("click", () => {
   resultPage -= 1;
   renderResultPage();
@@ -339,8 +310,7 @@ function setQueryMode() {
       field.required = active;
     }
   }
-  selectedUpload = null;
-  selectTasks([]);
+  updateControls();
   clearQueryResult();
   notice("my-query-notice", "");
 }
@@ -355,17 +325,12 @@ function queryByFile() {
   queryOriginal("/query", {method: "POST", body: form});
 }
 
-function queryBySavedUpload() {
-  const operationTime = taskTime.disabled ? null : taskTime.value || null;
-  queryOriginal("/imports/" + encodeURIComponent(selectedUpload) + "/query", jsonPost({operation_time: operationTime}));
-}
-
-function queryOriginal(path, options) {
+function queryOriginal(path, options, fromHistory = false) {
   run("my-query-notice", "正在查询上传任务及审核状态…", async () => {
     clearQueryResult();
     const data = await (await request(path, options)).json();
     renderQuery(data);
-    if (selectedUpload && data.task && data.stage !== "mismatch") await refreshRecentImports();
+    if (fromHistory && data.task && data.stage !== "mismatch") await refreshRecentImports();
   });
 }
 
@@ -410,8 +375,7 @@ queryForm.addEventListener("submit", event => {
   event.preventDefault();
   const mode = queryMode.value;
   if (mode === "file") {
-    if (selectedUpload) queryBySavedUpload();
-    else queryByFile();
+    queryByFile();
     return;
   }
   const params = mode === "port" ? {ports: queryPorts.value.split(/[\s,，、;；]+/).filter(Boolean)}

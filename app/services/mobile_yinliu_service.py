@@ -110,38 +110,52 @@ def _upload_summary(task: dict[str, str]) -> dict:
     }
 
 
+def _select_upload_task(
+    tasks: list[dict[str, str]], *, not_before: datetime | None = None,
+    before: datetime | None = None, closest: bool = False,
+) -> tuple[datetime, dict[str, str]] | None:
+    by_time = defaultdict(list)
+    for task in tasks:
+        stamp = _parse_time(task.get("操作时间", ""))
+        if stamp is not None and (not_before is None or stamp >= not_before) and (before is None or stamp < before):
+            by_time[stamp].append(task)
+    if not by_time:
+        if tasks and not_before is None:
+            raise portal.PortalError("无法读取上传中心的操作时间。")
+        return None
+
+    matched_time = min(by_time) if closest else max(by_time)
+    matched_tasks = by_time[matched_time]
+    if len(matched_tasks) != 1:
+        raise portal.PortalError("匹配到多个操作时间相同的同名任务，请在上传中心核对。")
+    return matched_time, matched_tasks[0]
+
+
 async def query_reports(
-    filename: str, originals: list[ReportRow], save_dir: Path, operation_time: str | None,
-    *, submitted_after: str | None = None,
+    filename: str, originals: list[ReportRow], save_dir: Path,
+    *, submitted_at: str | None = None, next_submission_at: str | None = None,
 ) -> dict:
     page = await portal.session.require_login()
     panel, tasks = await portal.upload_tasks(page, filename)
-    lower_bound = _parse_time(submitted_after) if submitted_after else None
-    if lower_bound is not None:
-        # 同名旧任务可能先出现，不能在本次上传任务尚未入表时使用旧结果。
-        tasks = [
-            task for task in tasks
-            if (operated := _parse_time(task.get("操作时间", ""))) is not None and operated >= lower_bound
-        ]
+    # 本机时间在点击提交前记录。同名归档只匹配本次提交之后、下一次提交之前的门户任务。
+    lower_bound = _parse_time(submitted_at) if submitted_at else None
+    upper_bound = _parse_time(next_submission_at) if next_submission_at else None
+    from_history = lower_bound is not None
     result = {"filename": filename, "rows": [], "messages": []}
-    if not tasks:
+    matched = _select_upload_task(tasks, not_before=lower_bound, before=upper_bound, closest=from_history)
+    if matched is None:
         return {**result, "stage": "not_found"}
-    if operation_time is None and len(tasks) > 1:
-        return {**result, "stage": "select_task", "tasks": [_upload_summary(task) for task in tasks]}
-    candidates = tasks if operation_time is None else [task for task in tasks if task.get("操作时间") == operation_time]
-    if len(candidates) != 1:
-        raise portal.PortalError("无法唯一确认这条上传任务，请在上传中心核对同名文件和操作时间。")
-    task = candidates[0]
+    operated_at, task = matched
     for _ in range(UPLOAD_RECHECKS):
         if task.get("状态") != "处理中":
             break
         await asyncio.sleep(UPLOAD_RECHECK_DELAY)
         panel, current = await portal.upload_tasks(page, filename)
-        matches = [item for item in current if item.get("操作时间") == task.get("操作时间")]
-        if len(matches) > 1:
-            raise portal.PortalError("处理中出现了同一时间的同名任务，请在上传中心核对。")
-        if matches:
-            task = matches[0]
+        matched = _select_upload_task(
+            current, not_before=lower_bound if from_history else operated_at, before=upper_bound, closest=from_history,
+        )
+        if matched is not None:
+            operated_at, task = matched
     summary = _upload_summary(task)
     result["task"] = summary
     state = summary["status"]
@@ -150,7 +164,7 @@ async def query_reports(
 
     messages = result["messages"]
     if summary["total"] not in {None, 0, len(originals)}:
-        messages.append("上传任务的总条数与原始报备表不一致，请核对文件或改选上传任务。")
+        messages.append("匹配到的上传任务与原始报备表总条数不一致，请核对对应批次的 Excel。")
         return {**result, "stage": "mismatch"}
 
     failures = {}
