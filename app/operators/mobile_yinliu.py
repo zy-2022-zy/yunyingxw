@@ -22,6 +22,7 @@ UPLOAD_PAGE = "子端口号关键信息报备"
 EXPORT_PAGE = "子端口号关键信息报备-导出"
 EXPORT_PREFIX = "关键信息报备表"
 TASK_WAIT_SECONDS = 105
+PORT_PLACEHOLDER = "请输入子端口号"
 
 
 class PortalError(Exception):
@@ -190,16 +191,25 @@ async def _rows(panel: Locator) -> list[dict[str, str]]:
         const table = [...panel.querySelectorAll('.el-table')].find(table => table.getClientRects().length);
         const root = table || panel;
         const header = root.querySelector('.el-table__header-wrapper thead, table thead');
-        const headers = [...(header?.querySelectorAll('tr:last-child th') || [])]
+        const headers = [...(header?.querySelectorAll('tr:last-child th:not(.gutter)') || [])]
             .map(cell => cell.innerText.trim());
         const body = root.querySelector('.el-table__body-wrapper tbody, table tbody');
-        return [...(body?.rows || [])].filter(row => row.cells.length === headers.length)
-            .map(row => Object.fromEntries(headers.map((name, i) => [name, row.cells[i].innerText.trim()])));
+        return [...(body?.rows || [])]
+            .map(row => [...row.cells].filter(cell => !cell.classList.contains('gutter')))
+            .filter(cells => cells.length === headers.length)
+            .map(cells => Object.fromEntries(headers.map((name, i) => [name, cells[i].innerText.trim()])));
     }""")
 
 
+def _report_filters(panel: Locator) -> Locator:
+    # 现网把查询表单渲染在「信息报备」的 tabpanel 外面。
+    return panel.locator("form:visible").filter(
+        has=panel.page.get_by_placeholder(PORT_PLACEHOLDER, exact=True)
+    )
+
+
 async def _select_audit_status(page: Page, panel: Locator, status: str) -> None:
-    field = panel.locator("#pane-first").get_by_placeholder("请选择审核状态", exact=True)
+    field = _report_filters(panel).get_by_placeholder("请选择审核状态", exact=True)
     await field.click()
     await page.locator(".el-select-dropdown:visible").get_by_text(status, exact=True).click()
     if await field.input_value() != status:
@@ -227,7 +237,7 @@ async def _pick_day(calendar: Locator, target: date) -> None:
 
 
 async def _select_dates(page: Page, panel: Locator, start: date | datetime, end: date | datetime) -> None:
-    filters = panel.locator("#pane-first")
+    filters = _report_filters(panel)
     start_input = filters.get_by_placeholder("开始日期", exact=True)
     end_input = filters.get_by_placeholder("结束日期", exact=True)
     start_at = start if isinstance(start, datetime) else datetime.combine(start, time.min)
@@ -347,11 +357,18 @@ async def download_failures(panel: Locator, task: dict[str, str], save_dir: Path
 
 async def search_audits(page: Page, ports: set[str]) -> list[dict[str, str]]:
     panel = await session.report(page)
-    field = panel.locator("#pane-first").get_by_placeholder(re.compile("子端口号"))
+    field = _report_filters(panel).get_by_placeholder(PORT_PLACEHOLDER, exact=True)
+    try:
+        await field.wait_for()
+    except BrowserTimeout as exc:
+        raise PortalError("门户关键信息报备页未找到「子端口号」查询框。") from exc
     records = []
     for port in sorted(ports):
-        await field.fill(port)
-        await _search(page, panel)
+        try:
+            await field.fill(port)
+            await _search(page, panel)
+        except BrowserTimeout as exc:
+            raise PortalError("门户子端口查询超时，请检查查询表单和结果加载情况。") from exc
         records.extend(row for row in await _rows(panel) if row.get("子端口号") == port)
     return records
 
