@@ -147,7 +147,7 @@ function renderResultPage() {
     const tr = document.createElement("tr");
     let audit = "—";
     if (row.upload_status === "上传成功") {
-      audit = row.audit_status || row.audit_source_status || (checked ? "未查到" : "待查询");
+      audit = row.audit_status || (checked ? "未查到" : "待查询");
     }
     const values = direct
       ? [row.port, row.signature, row.upload_status, audit, row.audit_time, row.note]
@@ -155,7 +155,6 @@ function renderResultPage() {
     values.forEach(value => {
       tr.insertCell().textContent = value || "—";
     });
-    if (row.audit_source_status) tr.cells[direct ? 3 : 5].title = row.audit_source_status;
     content.append(tr);
   }
   tbody.replaceChildren(content);
@@ -201,11 +200,11 @@ function renderQuery(data) {
     ["上传成功", task?.success ?? data.rows.filter(row => row.upload_status === "上传成功").length],
     ["上传失败", task?.failed ?? data.rows.filter(row => row.upload_status === "上传失败").length],
   ];
-  metrics.push(
-    ["审核中", data.rows.filter(row => row.audit_status === "审核中").length],
-    ["审核失败", data.rows.filter(row => row.audit_status === "失败").length],
-    ["审核成功", data.rows.filter(row => row.audit_status === "成功").length],
-  );
+  const auditCounts = new Map();
+  for (const row of data.rows) {
+    if (row.audit_status) auditCounts.set(row.audit_status, (auditCounts.get(row.audit_status) || 0) + 1);
+  }
+  metrics.push(...auditCounts);
   byId("my-query-summary").replaceChildren(...metrics.map(([name, value]) => {
     const metric = document.createElement("span");
     metric.className = "mini";
@@ -304,7 +303,7 @@ queryForm.addEventListener("submit", event => {
     return;
   }
   if (mode === "time" && (!params.start || !params.end || params.start > params.end)) {
-    notice("my-query-notice", "请填写完整的报备时间范围，结束时间不能早于开始时间。", "error");
+    notice("my-query-notice", "请填写完整的报备日期范围，结束日期不能早于开始日期。", "error");
     return;
   }
   const progress = mode === "port" ? "正在逐个查询子端口审核状态…" : "正在按时间过滤审核记录并等待导出…";

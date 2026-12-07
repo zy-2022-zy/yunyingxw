@@ -14,15 +14,6 @@ DIRECT_QUERY_LIMIT = 20
 UPLOAD_RECHECK_DELAY = 4
 UPLOAD_RECHECKS = 3
 UPLOAD_COMPLETE = {"处理完成", "部分成功", "处理失败"}
-AUDIT_LABELS = {
-    "审核中": {"审核中", "待审核", "待审批", "审批中", "待复核", "审核待处理"},
-    "失败": {"失败", "审核失败", "审核拒绝", "审核驳回", "审核不通过", "审核未通过", "不通过", "未通过", "已驳回", "驳回", "生效失败"},
-    "成功": {"成功", "已生效", "审核成功", "审核通过", "通过", "已通过"},
-}
-
-
-def _audit_label(label: str) -> str | None:
-    return next((name for name, values in AUDIT_LABELS.items() if label in values), None)
 
 
 def _count(task: dict[str, str], field: str) -> int | None:
@@ -64,7 +55,7 @@ def _match_failures(originals: list[ReportRow], evidence: list[ReportRow]) -> di
     return matches
 
 
-def _audit_results(originals: list[ReportRow], evidence: list[dict[str, str]], submitted: datetime) -> dict:
+def _audit_results(originals: list[ReportRow], evidence: list[dict[str, str]], submitted: datetime) -> dict[int, str]:
     by_port = defaultdict(list)
     for row in evidence:
         value = row.get("报备时间", "")
@@ -87,9 +78,7 @@ def _audit_results(originals: list[ReportRow], evidence: list[dict[str, str]], s
             continue
         best_score = max(score for score, _ in choices)
         labels = {label for score, label in choices if score == best_score}
-        statuses = {_audit_label(label) for label in labels}
-        status = statuses.pop() if len(statuses) == 1 else None
-        results[original.number] = (status, "、".join(sorted(labels)))
+        results[original.number] = "、".join(sorted(labels))
     return results
 
 
@@ -104,10 +93,9 @@ async def query_audit_ports(ports: list[str]) -> dict:
     for port in ports:
         records = by_port[port]
         for record in records or [{}]:
-            source_status = record.get(AUDIT, "")
             rows.append({
                 "port": port, "signature": record.get("签名", ""), "upload_status": "上传成功",
-                "audit_status": _audit_label(source_status), "audit_source_status": source_status,
+                "audit_status": record.get(AUDIT) or None,
                 "audit_time": record.get("报备时间", ""),
                 "note": "" if records else "请确认子端口号是否正确或上传是否成功。",
             })
@@ -212,7 +200,6 @@ async def query_reports(
 
     successful_numbers = {row.number for row in successful}
     for row in originals:
-        audit_status, source_status = audits.get(row.number, (None, ""))
         upload_status = "待确认"
         if row.number in failures or state == "处理失败":
             upload_status = "上传失败"
@@ -221,6 +208,6 @@ async def query_reports(
         result["rows"].append({
             "row": row.number, "port": row.port, "signature": row.values.get("签名", ""),
             "upload_status": upload_status, "upload_failure": failures.get(row.number, ""),
-            "audit_status": audit_status, "audit_source_status": source_status,
+            "audit_status": audits.get(row.number),
         })
     return {**result, "stage": "finished", "audit_method": method, "audit_checked": audit_checked}

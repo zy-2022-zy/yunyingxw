@@ -33,8 +33,8 @@ class ExportRequest(BaseModel):
 
 class DirectQueryRequest(BaseModel):
     ports: tuple[str, ...] = ()
-    start: datetime | None = None
-    end: datetime | None = None
+    start: date | None = None
+    end: date | None = None
 
 
 @asynccontextmanager
@@ -153,11 +153,6 @@ async def export_effective(request: ExportRequest):
     return await _export_file(request.start, request.end, effective_only=True)
 
 
-def _china_time(value: datetime) -> datetime:
-    local = value.astimezone(portal.CHINA_TIME) if value.tzinfo else value.replace(tzinfo=portal.CHINA_TIME)
-    return local.replace(microsecond=0)
-
-
 @router.post("/direct-query")
 async def direct_query(request: DirectQueryRequest, response: Response):
     ports = list(dict.fromkeys(port.strip() for port in request.ports if port.strip()))
@@ -169,8 +164,8 @@ async def direct_query(request: DirectQueryRequest, response: Response):
         async with _browser_operation():
             return await query_audit_ports(ports)
     if request.start is None or request.end is None:
-        raise HTTPException(422, "请填写完整的报备开始时间和结束时间。")
-    start, end = _china_time(request.start), _china_time(request.end)
+        raise HTTPException(422, "请填写完整的报备开始日期和结束日期。")
+    start, end = request.start, request.end
     if end < start:
-        raise HTTPException(422, "结束时间不能早于开始时间。")
+        raise HTTPException(422, "结束日期不能早于开始日期。")
     return await _export_file(start, end, effective_only=False)

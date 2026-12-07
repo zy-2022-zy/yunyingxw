@@ -216,22 +216,33 @@ async def _select_audit_status(page: Page, panel: Locator, status: str) -> None:
         raise PortalError(f"未能应用审核状态「{status}」。")
 
 
-async def _pick_day(calendar: Locator, target: date) -> None:
-    left = calendar.locator(".el-date-range-picker__content.is-left")
-    header = left.locator(".el-date-range-picker__header")
+async def _calendar_month(panel: Locator) -> int:
+    header = panel.locator(".el-date-range-picker__header")
     current = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月", await header.inner_text())
     if current is None:
         raise PortalError("无法识别门户日期面板的当前月份。")
-    offset = (target.year - int(current[1])) * 12 + target.month - int(current[2])
+    return int(current[1]) * 12 + int(current[2])
+
+
+async def _pick_day(calendar: Locator, target: date) -> None:
+    left = calendar.locator(".el-date-range-picker__content.is-left")
+    right = calendar.locator(".el-date-range-picker__content.is-right")
+    left_month, right_month = await _calendar_month(left), await _calendar_month(right)
+    month = target.year * 12 + target.month
+    offset = month - (left_month if month <= left_month else right_month)
     if abs(offset) > 240:
         raise PortalError("报备日期超出日历可选择的范围。")
+    direction = "left" if offset < 0 else "right"
+    months_left = abs(offset)
     for distance in (12, 1):
-        direction = "left" if offset < 0 else "right"
-        icon = f".el-icon-{'d-arrow' if distance == 12 else 'arrow'}-{direction}:visible"
-        for _ in range(abs(offset) // distance):
+        icon = f"button.el-picker-panel__icon-btn.el-icon-{'d-arrow' if distance == 12 else 'arrow'}-{direction}"
+        steps, months_left = divmod(months_left, distance)
+        for _ in range(steps):
             await calendar.locator(icon).click()
-        offset = (-1 if offset < 0 else 1) * (abs(offset) % distance)
-    await left.locator("td.available:not(.prev-month):not(.next-month)").get_by_text(
+    displayed = left if month == await _calendar_month(left) else right
+    if month != await _calendar_month(displayed):
+        raise PortalError("门户日历未切换到所选报备月份。")
+    await displayed.locator("td.available:not(.prev-month):not(.next-month)").get_by_text(
         str(target.day), exact=True
     ).click()
 
@@ -252,7 +263,7 @@ async def _select_dates(page: Page, panel: Locator, start: date | datetime, end:
         if await field.is_visible():
             await field.fill(target.strftime("%H:%M:%S"))
             await field.press("Tab")
-    confirm = _button(calendar, "确定")
+    confirm = _button(calendar.locator(".el-picker-panel__footer"), "确定")
     if await confirm.is_visible():
         await confirm.click()
     for field, target, original in ((start_input, start_at, start), (end_input, end_at, end)):
