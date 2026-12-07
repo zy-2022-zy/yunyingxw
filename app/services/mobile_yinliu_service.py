@@ -21,6 +21,10 @@ AUDIT_LABELS = {
 }
 
 
+def _audit_label(label: str) -> str | None:
+    return next((name for name, values in AUDIT_LABELS.items() if label in values), None)
+
+
 def _count(task: dict[str, str], field: str) -> int | None:
     value = task.get(field, "").replace(",", "").replace("，", "")
     return int(value) if value.isdecimal() else None
@@ -83,10 +87,31 @@ def _audit_results(originals: list[ReportRow], evidence: list[dict[str, str]], s
             continue
         best_score = max(score for score, _ in choices)
         labels = {label for score, label in choices if score == best_score}
-        statuses = {next((name for name, values in AUDIT_LABELS.items() if label in values), None) for label in labels}
+        statuses = {_audit_label(label) for label in labels}
         status = statuses.pop() if len(statuses) == 1 else None
         results[original.number] = (status, "、".join(sorted(labels)))
     return results
+
+
+async def query_audit_ports(ports: list[str]) -> dict:
+    page = await portal.session.require_login()
+    evidence = await portal.search_audits(page, set(ports))
+    by_port = defaultdict(list)
+    for record in evidence:
+        by_port[record[PORT]].append(record)
+
+    rows = []
+    for port in ports:
+        records = by_port[port]
+        for record in records or [{}]:
+            source_status = record.get(AUDIT, "")
+            rows.append({
+                "port": port, "signature": record.get("签名", ""), "upload_status": "上传成功",
+                "audit_status": _audit_label(source_status), "audit_source_status": source_status,
+                "audit_time": record.get("报备时间", ""),
+                "note": "" if records else "请确认子端口号是否正确或上传是否成功。",
+            })
+    return {"mode": "port", "stage": "finished", "audit_checked": True, "messages": [], "rows": rows, "port_count": len(ports)}
 
 
 def _upload_summary(task: dict[str, str]) -> dict:
@@ -170,9 +195,14 @@ async def query_reports(
                 if method == "port":
                     evidence = await portal.search_audits(page, ports)
                 else:
-                    path = await portal.export_audits(page, submitted.date(), datetime.now(portal.CHINA_TIME).date(), save_dir)
+                    checked_at = datetime.now(portal.CHINA_TIME).replace(microsecond=0)
+                    path = await portal.export_audits(page, submitted, checked_at, save_dir)
                     matched = await asyncio.to_thread(read_rows, path, AUDIT, ports=ports) if path else []
                     evidence = [row.values for row in matched]
+                    result["audit_range"] = {
+                        "start": submitted.strftime("%Y-%m-%d %H:%M:%S"),
+                        "end": checked_at.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
                 audits = _audit_results(successful, evidence, submitted)
                 audit_checked = True
             except portal.PortalError as exc:

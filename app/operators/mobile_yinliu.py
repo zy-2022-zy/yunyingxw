@@ -2,7 +2,7 @@
 
 import asyncio
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from time import monotonic
 from typing import Literal
@@ -226,26 +226,30 @@ async def _pick_day(calendar: Locator, target: date) -> None:
     ).click()
 
 
-async def _select_dates(page: Page, panel: Locator, start: date, end: date) -> None:
+async def _select_dates(page: Page, panel: Locator, start: date | datetime, end: date | datetime) -> None:
     filters = panel.locator("#pane-first")
     start_input = filters.get_by_placeholder("开始日期", exact=True)
     end_input = filters.get_by_placeholder("结束日期", exact=True)
+    start_at = start if isinstance(start, datetime) else datetime.combine(start, time.min)
+    end_at = end if isinstance(end, datetime) else datetime.combine(end, time(23, 59, 59))
     await start_input.click()
     calendar = page.locator(".el-date-range-picker:visible")
     await calendar.wait_for()
-    await _pick_day(calendar, start)
-    await _pick_day(calendar, end)
-    for label, value in (("开始时间", "00:00:00"), ("结束时间", "23:59:59")):
+    await _pick_day(calendar, start_at.date())
+    await _pick_day(calendar, end_at.date())
+    for label, target in (("结束时间", end_at), ("开始时间", start_at)):
         field = calendar.get_by_placeholder(label, exact=True)
         if await field.is_visible():
-            await field.fill(value)
+            await field.fill(target.strftime("%H:%M:%S"))
             await field.press("Tab")
     confirm = _button(calendar, "确定")
     if await confirm.is_visible():
         await confirm.click()
-    for field, target, clock in ((start_input, start, "00:00:00"), (end_input, end, "23:59:59")):
+    for field, target, original in ((start_input, start_at, start), (end_input, end_at, end)):
         selected = await field.input_value()
-        valid = {target.isoformat(), f"{target.isoformat()} {clock}"}
+        valid = {target.strftime("%Y-%m-%d %H:%M:%S")}
+        if not isinstance(original, datetime):
+            valid.add(target.date().isoformat())
         if selected not in valid:
             raise PortalError("报备时间范围未完整应用，请在门户中核对日期控件。")
 
@@ -352,16 +356,8 @@ async def search_audits(page: Page, ports: set[str]) -> list[dict[str, str]]:
     return records
 
 
-async def export_effective(start: date, end: date, save_dir: Path) -> Path:
-    page = await session.require_login()
-    path = await export_audits(page, start, end, save_dir, effective_only=True)
-    if path is None:
-        raise PortalError("所选报备时间内没有已生效记录。")
-    return path
-
-
 async def export_audits(
-    page: Page, start: date, end: date, save_dir: Path, *, effective_only: bool = False,
+    page: Page, start: date | datetime, end: date | datetime, save_dir: Path, *, effective_only: bool = False,
 ) -> Path | None:
     transfer = await session.transfer(page, "下载中心")
     before = {

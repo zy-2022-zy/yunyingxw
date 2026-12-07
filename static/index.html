@@ -22,6 +22,8 @@
 .operator-tabs button[aria-selected=true]{border-bottom-color:#347bd8;color:#2365ba}
 .operator-tabs button:focus-visible{outline:2px solid #6da1e9;outline-offset:3px}
 .nav[hidden],.top-actions[hidden]{display:none}
+#my-query [hidden]{display:none}
+#my-query-form > .actions:first-child{margin:0 0 16px}
 </style>
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
@@ -539,9 +541,26 @@
   <section class="panel" id="my-query" aria-labelledby="my-query-heading" hidden>
     <div class="panel-head"><h2 id="my-query-heading">报备状态查询</h2></div>
     <form id="my-query-form">
-      <div class="form-grid">
+      <div class="actions">
+        <label for="my-query-mode">查询方式</label>
+        <select class="btn" id="my-query-mode">
+          <option value="file">原始上传文件</option>
+          <option value="port">子端口号</option>
+          <option value="time">报备时间</option>
+        </select>
+      </div>
+      <div class="form-grid" id="my-file-fields">
         <div class="field"><label for="my-query-excel">原始上传文件</label><input id="my-query-excel" name="excel" type="file" accept=".xlsx" required></div>
         <div id="my-task-field" hidden><div class="field"><label for="my-task-time">同名上传任务</label><select class="btn" id="my-task-time" name="operation_time" disabled></select></div></div>
+      </div>
+      <div class="field" id="my-port-fields" hidden>
+        <label for="my-query-ports">子端口号</label>
+        <input id="my-query-ports" type="text" placeholder="多个子端口号用空格或逗号分隔" autocomplete="off" disabled>
+      </div>
+      <div class="form-grid" id="my-time-fields" hidden>
+        <div class="field"><label for="my-query-start">报备开始时间</label><input id="my-query-start" type="datetime-local" step="1" disabled></div>
+        <div class="field"><label for="my-query-end">报备结束时间</label><input id="my-query-end" type="datetime-local" step="1" disabled></div>
+        <span class="hint">北京时间。下载该时间范围内的全部审核记录。</span>
       </div>
       <div class="actions"><button class="btn primary" id="my-query-submit" type="submit" disabled>查询报备状态</button></div>
     </form>
@@ -550,7 +569,7 @@
       <div class="result-summary" id="my-query-summary"></div>
       <div class="table-wrap" role="region" aria-label="逐条报备结果" tabindex="0">
         <table aria-label="逐条报备结果">
-          <thead><tr><th scope="col">原表行号</th><th scope="col">子端口号</th><th scope="col">签名</th><th scope="col">上传状态</th><th scope="col">上传失败原因</th><th scope="col">审核状态</th></tr></thead>
+          <thead><tr id="my-query-columns"></tr></thead>
           <tbody id="my-query-rows"></tbody>
         </table>
       </div>
@@ -681,6 +700,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js"></script>
-<script type="module" src="/mobile-yinliu.js?v=report-status"></script>
+<script type="module" src="/mobile-yinliu.js?v=audit-query"></script>
 </body>
 </html>

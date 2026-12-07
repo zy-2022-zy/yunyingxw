@@ -4,7 +4,7 @@ import asyncio
 import shutil
 import tempfile
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path, PureWindowsPath
 from typing import Annotated
 
@@ -16,7 +16,7 @@ from starlette.background import BackgroundTask
 
 from app.operators import mobile_yinliu as portal
 from app.operators.mobile_yinliu_workbook import read_original, validate_proof
-from app.services.mobile_yinliu_service import query_reports
+from app.services.mobile_yinliu_service import query_audit_ports, query_reports
 
 router = APIRouter(prefix="/api/mobile-yinliu", tags=["移动集团引流"])
 MAX_FILE_BYTES = 50 * 1024 * 1024
@@ -29,6 +29,12 @@ class BrowserRequest(BaseModel):
 class ExportRequest(BaseModel):
     start: date
     end: date
+
+
+class DirectQueryRequest(BaseModel):
+    ports: tuple[str, ...] = ()
+    start: datetime | None = None
+    end: datetime | None = None
 
 
 @asynccontextmanager
@@ -116,14 +122,15 @@ async def query_upload(
             return await query_reports(excel_path.name, originals, downloads, operation_time)
 
 
-@router.post("/export")
-async def export_effective(request: ExportRequest):
-    if request.end < request.start:
-        raise HTTPException(422, "结束日期不能早于开始日期。")
+async def _export_file(start: date | datetime, end: date | datetime, *, effective_only: bool) -> FileResponse:
     async with _browser_operation():
         directory = Path(tempfile.mkdtemp(prefix="mobile-yinliu-export-"))
         try:
-            path = await portal.export_effective(request.start, request.end, directory)
+            page = await portal.session.require_login()
+            path = await portal.export_audits(page, start, end, directory, effective_only=effective_only)
+            if path is None:
+                message = "所选报备时间内没有已生效记录。" if effective_only else "所选报备时间内没有记录。"
+                raise portal.PortalError(message)
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
             raise
@@ -137,3 +144,33 @@ async def export_effective(request: ExportRequest):
         headers={"Cache-Control": "no-store"},
         background=BackgroundTask(shutil.rmtree, directory, ignore_errors=True),
     )
+
+
+@router.post("/export")
+async def export_effective(request: ExportRequest):
+    if request.end < request.start:
+        raise HTTPException(422, "结束日期不能早于开始日期。")
+    return await _export_file(request.start, request.end, effective_only=True)
+
+
+def _china_time(value: datetime) -> datetime:
+    local = value.astimezone(portal.CHINA_TIME) if value.tzinfo else value.replace(tzinfo=portal.CHINA_TIME)
+    return local.replace(microsecond=0)
+
+
+@router.post("/direct-query")
+async def direct_query(request: DirectQueryRequest, response: Response):
+    ports = list(dict.fromkeys(port.strip() for port in request.ports if port.strip()))
+    has_dates = request.start is not None or request.end is not None
+    if bool(ports) == has_dates:
+        raise HTTPException(422, "请选择子端口号或报备时间范围，两者须且只能填写一项。")
+    if ports:
+        response.headers["Cache-Control"] = "no-store"
+        async with _browser_operation():
+            return await query_audit_ports(ports)
+    if request.start is None or request.end is None:
+        raise HTTPException(422, "请填写完整的报备开始时间和结束时间。")
+    start, end = _china_time(request.start), _china_time(request.end)
+    if end < start:
+        raise HTTPException(422, "结束时间不能早于开始时间。")
+    return await _export_file(start, end, effective_only=False)

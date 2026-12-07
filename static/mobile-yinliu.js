@@ -8,6 +8,10 @@ const openButton = byId("my-open");
 const refreshButton = byId("my-refresh");
 const views = [...document.querySelectorAll("#mobile-yinliu-nav [data-my-view]")];
 const queryFile = byId("my-query-excel");
+const queryMode = byId("my-query-mode");
+const queryPorts = byId("my-query-ports");
+const queryStart = byId("my-query-start");
+const queryEnd = byId("my-query-end");
 const taskTime = byId("my-task-time");
 const rowsPerPage = 50;
 let busy = false;
@@ -27,6 +31,7 @@ function updateControls() {
   openButton.disabled = busy;
   refreshButton.disabled = busy;
   networkSelect.disabled = busy;
+  queryMode.disabled = busy;
   byId("my-upload-submit").disabled = busy || !connected;
   byId("my-query-submit").disabled = busy || !connected;
 }
@@ -133,7 +138,8 @@ function selectTasks(tasks) {
 
 function renderResultPage() {
   if (!queryResult) return;
-  const {rows, audit_checked: checked} = queryResult;
+  const {rows, audit_checked: checked, mode} = queryResult;
+  const direct = mode === "port";
   const tbody = byId("my-query-rows");
   const first = resultPage * rowsPerPage;
   const content = document.createDocumentFragment();
@@ -143,10 +149,13 @@ function renderResultPage() {
     if (row.upload_status === "上传成功") {
       audit = row.audit_status || row.audit_source_status || (checked ? "未查到" : "待查询");
     }
-    [row.row, row.port, row.signature, row.upload_status, row.upload_failure, audit].forEach(value => {
+    const values = direct
+      ? [row.port, row.signature, row.upload_status, audit, row.audit_time, row.note]
+      : [row.row, row.port, row.signature, row.upload_status, row.upload_failure, audit];
+    values.forEach(value => {
       tr.insertCell().textContent = value || "—";
     });
-    if (row.audit_source_status) tr.lastElementChild.title = row.audit_source_status;
+    if (row.audit_source_status) tr.cells[direct ? 3 : 5].title = row.audit_source_status;
     content.append(tr);
   }
   tbody.replaceChildren(content);
@@ -158,7 +167,9 @@ function renderResultPage() {
 
 function renderQuery(data) {
   const task = data.task;
-  const summary = task ? [data.filename, task.status, task.time].filter(Boolean).join(" · ") : data.filename;
+  const direct = data.mode === "port";
+  const summary = direct ? "已查询 " + data.port_count + " 个子端口。上传状态按成功显示。"
+    : task ? [data.filename, task.status, task.time].filter(Boolean).join(" · ") : data.filename;
   const stageMessage = {
     not_found: "上传中心暂未显示这份文件，可稍后再次查询。",
     select_task: "上传中心有多个同名任务，请选择本次上传的操作时间。",
@@ -167,20 +178,34 @@ function renderQuery(data) {
   }[data.stage];
   if (data.stage === "select_task") selectTasks(data.tasks);
   const detail = [stageMessage, ...data.messages].filter(Boolean);
+  const range = data.audit_range ? "报备时间 " + data.audit_range.start + " 至 " + data.audit_range.end : "";
   const kind = data.stage === "mismatch" || task?.status === "处理失败" ? "error"
     : data.stage === "finished" && !detail.length ? "success" : "info";
-  notice("my-query-notice", [summary, ...detail].join("\n"), kind);
+  notice("my-query-notice", [summary, range, ...detail].filter(Boolean).join("\n"), kind);
   if (!data.rows.length) return;
   queryResult = data;
   resultPage = 0;
-  const metrics = [
+  const headings = direct ? ["子端口号", "签名", "上传状态", "审核状态", "报备时间", "备注"]
+    : ["原表行号", "子端口号", "签名", "上传状态", "上传失败原因", "审核状态"];
+  byId("my-query-columns").replaceChildren(...headings.map(name => {
+    const heading = document.createElement("th");
+    heading.scope = "col";
+    heading.textContent = name;
+    return heading;
+  }));
+  const metrics = direct ? [
+    ["子端口", data.port_count],
+    ["未查到", data.rows.filter(row => row.note).length],
+  ] : [
     ["原表", data.rows.length],
-    ["上传成功", task.success ?? data.rows.filter(row => row.upload_status === "上传成功").length],
-    ["上传失败", task.failed ?? data.rows.filter(row => row.upload_status === "上传失败").length],
+    ["上传成功", task?.success ?? data.rows.filter(row => row.upload_status === "上传成功").length],
+    ["上传失败", task?.failed ?? data.rows.filter(row => row.upload_status === "上传失败").length],
+  ];
+  metrics.push(
     ["审核中", data.rows.filter(row => row.audit_status === "审核中").length],
     ["审核失败", data.rows.filter(row => row.audit_status === "失败").length],
     ["审核成功", data.rows.filter(row => row.audit_status === "成功").length],
-  ];
+  );
   byId("my-query-summary").replaceChildren(...metrics.map(([name, value]) => {
     const metric = document.createElement("span");
     metric.className = "mini";
@@ -207,8 +232,27 @@ byId("my-query-next").addEventListener("click", () => {
   renderResultPage();
 });
 
-queryForm.addEventListener("submit", event => {
-  event.preventDefault();
+function setQueryMode() {
+  const mode = queryMode.value;
+  for (const [value, id, fields] of [
+    ["file", "my-file-fields", [queryFile]],
+    ["port", "my-port-fields", [queryPorts]],
+    ["time", "my-time-fields", [queryStart, queryEnd]],
+  ]) {
+    const active = mode === value;
+    byId(id).hidden = !active;
+    for (const field of fields) {
+      field.disabled = !active;
+      field.required = active;
+    }
+  }
+  taskTime.disabled = mode !== "file" || byId("my-task-field").hidden;
+  byId("my-query-submit").textContent = mode === "time" ? "查询并下载 Excel" : "查询报备状态";
+  byId("my-query-result").hidden = true;
+  notice("my-query-notice", "");
+}
+
+function queryByFile() {
   const form = new FormData(queryForm);
   const file = form.get("excel");
   if (!file.size || file.size > 50 * 1024 * 1024) {
@@ -229,7 +273,53 @@ queryForm.addEventListener("submit", event => {
       if (!byId("my-task-field").hidden) taskTime.disabled = false;
     }
   });
+}
+
+async function downloadExcel(response) {
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  const filename = encoded ? decodeURIComponent(encoded[1])
+    : disposition.match(/filename="([^"]+)"/i)?.[1] || "关键信息报备表.xlsx";
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}
+
+queryMode.addEventListener("change", setQueryMode);
+queryForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const mode = queryMode.value;
+  if (mode === "file") {
+    queryByFile();
+    return;
+  }
+  const params = mode === "port" ? {ports: queryPorts.value.split(/[\s,，、;；]+/).filter(Boolean)}
+    : {start: queryStart.value, end: queryEnd.value};
+  if (mode === "port" && !params.ports.length) {
+    notice("my-query-notice", "请填写子端口号。", "error");
+    return;
+  }
+  if (mode === "time" && (!params.start || !params.end || params.start > params.end)) {
+    notice("my-query-notice", "请填写完整的报备时间范围，结束时间不能早于开始时间。", "error");
+    return;
+  }
+  const progress = mode === "port" ? "正在逐个查询子端口审核状态…" : "正在按时间过滤审核记录并等待导出…";
+  run("my-query-notice", progress, async () => {
+    byId("my-query-result").hidden = true;
+    const response = await request("/direct-query", jsonPost(params));
+    if (mode === "port") {
+      renderQuery(await response.json());
+    } else {
+      const filename = await downloadExcel(response);
+      notice("my-query-notice", "已开始下载 " + filename + "。", "success");
+    }
+  });
 });
 
+setQueryMode();
 page.addEventListener("mobile-yinliu-tab-shown", () => refresh(true));
 if (page.classList.contains("active")) refresh(true);
