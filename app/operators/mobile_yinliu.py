@@ -38,6 +38,7 @@ PORT_PLACEHOLDER = "请输入子端口号"
 IMPORT_PAUSE = (1.8, 2.2)
 FILE_SELECTION_TIMEOUT_SECONDS = 60
 FILE_CHUNK_BYTES = 512 * 1024
+SUBMISSION_TIMEOUT_SECONDS = 300
 
 
 class PortalError(Exception):
@@ -92,12 +93,15 @@ class PortalSession:
             self._attach(browser)
         alternate: Network = "vpn" if network == "public" else "public"
         self.page = self._existing_page(network) or self._existing_page(alternate)
-        self.network = network
         if self.page is None:
             pages = self.context.pages
             self.page = pages[0] if len(pages) == 1 and pages[0].url == "about:blank" else await self.context.new_page()
         self.page.set_default_timeout(settings.browser_timeout_ms)
-        if not self.page.url.startswith(ORIGINS[network] + "/"):
+        needs_navigation = not self.page.url.startswith(ORIGINS[network] + "/")
+        if needs_navigation:
+            await _require_import_idle(self.page)
+        self.network = network
+        if needs_navigation:
             await self.page.goto(self._url(ENTRANCES[network]), wait_until="domcontentloaded")
             await _require_navigation(self.page)
         await self.page.bring_to_front()
@@ -145,6 +149,7 @@ class PortalSession:
         return self.page
 
     async def report(self, page: Page) -> Locator:
+        await _require_import_idle(page)
         await page.goto(self._url(REPORT), wait_until="domcontentloaded")
         await _require_navigation(page)
         body = page.locator("body")
@@ -152,6 +157,7 @@ class PortalSession:
         return body
 
     async def transfer(self, page: Page, tab: str) -> Locator:
+        await _require_import_idle(page)
         await page.goto(self._url(TRANSFER), wait_until="domcontentloaded")
         await _require_navigation(page)
         await page.get_by_role("tab", name=tab, exact=True).click()
@@ -178,6 +184,13 @@ async def _require_navigation(page: Page) -> None:
 def _button(scope: Locator, label: str) -> Locator:
     # 门户部分按钮把图标字体字符一起暴露给无障碍名称。
     return scope.get_by_role("button", name=re.compile(rf"^[\ue000-\uf8ff\s]*{re.escape(label)}$"))
+
+
+async def _require_import_idle(page: Page) -> None:
+    dialog = page.get_by_role("dialog", name="批量导入", exact=True)
+    loading = dialog.locator("button.is-loading:visible, button:has(.el-icon-loading):visible").filter(has_text="提交")
+    if await loading.count():
+        raise PortalError("门户仍在提交这批报备，请等提交按钮停止加载后再操作。")
 
 
 async def _search(page: Page, panel: Locator) -> None:
@@ -396,14 +409,19 @@ async def import_reports(excel: Path, proof: Path | None) -> dict:
         await _select_import_file(page, dialog, "证明材料", proof)
 
     submitted = datetime.now(CHINA_TIME).replace(microsecond=0)
+    result = {"filename": excel.name, "status": "已提交", "time": submitted.isoformat(sep=" ")}
+    timeout_ms = SUBMISSION_TIMEOUT_SECONDS * 1000
     try:
-        async with page.expect_response(lambda response: _portal_response(page, response)) as submission:
-            await _button(dialog, "提交").click()
-        await _wait_response(await submission.value)
-        await dialog.wait_for(state="hidden")
-    except BrowserTimeout as exc:
-        raise PortalError("未能确认门户是否收到提交。请稍后使用原始报备表查询，再决定是否重新提交。") from exc
-    return {"filename": excel.name, "status": "已提交", "time": submitted.isoformat(sep=" ")}
+        async with asyncio.timeout(SUBMISSION_TIMEOUT_SECONDS):
+            async with page.expect_response(
+                lambda response: _portal_response(page, response), timeout=timeout_ms,
+            ) as submission:
+                await _button(dialog, "提交").click()
+            await _wait_response(await submission.value)
+            await dialog.wait_for(state="hidden", timeout=timeout_ms)
+    except (BrowserTimeout, TimeoutError):
+        result["status"] = "待确认"
+    return result
 
 
 async def upload_tasks(page: Page, filename: str) -> tuple[Locator, list[dict[str, str]]]:

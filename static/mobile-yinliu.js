@@ -135,13 +135,15 @@ uploadForm.addEventListener("submit", event => {
     notice("my-upload-notice", "请选择非空文件，每个文件最多 50 MB。", "error");
     return;
   }
-  run("my-upload-notice", "正在提交报备，请保持专用 Chrome 打开…", async () => {
+  run("my-upload-notice", "正在提交报备。较大的证明 ZIP 可能需要几分钟，请保持专用 Chrome 打开…", async () => {
     const response = await request("/import", {method: "POST", body: form});
     const data = await response.json();
-    const next = data.history_saved ? "可从「最近 10 次上传」直接查询审核结果。"
-      : "请保留原始 Excel，后续可手动选择文件查询。";
-    notice("my-upload-notice", data.filename + " 已提交。" + next, "success");
-    uploadForm.reset();
+    const pending = data.status === "待确认";
+    const next = data.history_saved ? "可从「最近 10 次上传」核对上传结果。"
+      : "可手动选择原始 Excel 核对上传结果。";
+    const detail = pending ? " 提交待确认。门户暂未返回回执，请稍后核对本次任务。" : " 已提交。";
+    notice("my-upload-notice", data.filename + detail + next, pending ? "info" : "success");
+    if (!pending) uploadForm.reset();
     if (data.history_saved) await refreshRecentImports();
   });
 });
@@ -169,7 +171,14 @@ async function refreshRecentImports() {
 
     for (const item of items) {
       const row = recentRows.insertRow();
-      row.insertCell().textContent = item.filename;
+      const fileCell = row.insertCell();
+      fileCell.textContent = item.filename;
+      if (item.status === "待确认") {
+        const pending = document.createElement("span");
+        pending.className = "tag orange";
+        pending.textContent = "待确认";
+        fileCell.append(" ", pending);
+      }
       row.insertCell().textContent = new Date(item.uploaded_at).toLocaleString("zh-CN", {
         hour12: false, timeZone: "Asia/Shanghai",
       });
@@ -356,6 +365,7 @@ function queryOriginal(path, options) {
     clearQueryResult();
     const data = await (await request(path, options)).json();
     renderQuery(data);
+    if (selectedUpload && data.task && data.stage !== "mismatch") await refreshRecentImports();
   });
 }
 

@@ -18,9 +18,13 @@ class UploadRecord:
     workbook: Path
     filename: str
     uploaded_at: str
+    status: str = "已提交"
 
     def public(self) -> dict[str, str]:
-        return {"upload_id": str(self.upload_id), "filename": self.filename, "uploaded_at": self.uploaded_at}
+        return {
+            "upload_id": str(self.upload_id), "filename": self.filename,
+            "uploaded_at": self.uploaded_at, "status": self.status,
+        }
 
 
 def account_directory(network: str, account: str) -> Path:
@@ -39,9 +43,9 @@ def prepare_upload(directory: Path, excel: Path) -> Path:
     return folder
 
 
-def confirm_upload(folder: Path, filename: str, uploaded_at: str) -> UploadRecord:
+def save_upload_receipt(folder: Path, filename: str, uploaded_at: str, status: str = "已提交") -> UploadRecord:
     workbook = folder / "original.xlsx"
-    record = UploadRecord(UUID(hex=folder.name), workbook, filename, uploaded_at)
+    record = UploadRecord(UUID(hex=folder.name), workbook, filename, uploaded_at, status)
     pending = folder / "receipt.tmp"
     pending.write_text(json.dumps(record.public(), ensure_ascii=False), encoding="utf-8")
     pending.replace(folder / "receipt.json")
@@ -58,27 +62,21 @@ def get_upload(directory: Path, upload_id: UUID) -> UploadRecord | None:
     try:
         data = json.loads((folder / "receipt.json").read_text(encoding="utf-8"))
         if workbook.is_file():
-            return UploadRecord(upload_id, workbook, data["filename"], data["uploaded_at"])
+            return UploadRecord(upload_id, workbook, data["filename"], data["uploaded_at"], data.get("status", "已提交"))
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return None
 
 
 def recent_uploads(directory: Path) -> list[dict[str, str]]:
-    receipts = sorted(
-        directory.glob("*/receipt.json"),
-        key=lambda path: path.stat().st_mtime_ns,
-        reverse=True,
-    )
     records = []
-    for receipt in receipts:
+    for receipt in directory.glob("*/receipt.json"):
         try:
             upload_id = UUID(hex=receipt.parent.name)
         except ValueError:
             continue
         record = get_upload(directory, upload_id)
         if record is not None:
-            records.append(record.public())
-            if len(records) == RECENT_LIMIT:
-                break
-    return records
+            records.append(record)
+    records.sort(key=lambda record: record.uploaded_at, reverse=True)
+    return [record.public() for record in records[:RECENT_LIMIT]]

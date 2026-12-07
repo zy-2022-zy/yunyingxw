@@ -140,7 +140,9 @@ async def import_reports(
             result["history_saved"] = False
             if staged is not None:
                 try:
-                    record = await asyncio.to_thread(history.confirm_upload, staged, excel_path.name, result["time"])
+                    record = await asyncio.to_thread(
+                        history.save_upload_receipt, staged, excel_path.name, result["time"], result["status"],
+                    )
                 except OSError:
                     await asyncio.to_thread(history.discard_upload, staged)
                 else:
@@ -172,9 +174,17 @@ async def query_saved_import(upload_id: UUID, request: SavedQueryRequest, respon
         if record is None:
             raise HTTPException(404, "当前账号中找不到这条上传记录。")
         with tempfile.TemporaryDirectory(prefix="mobile-yinliu-query-") as folder:
-            return await _query_original(
+            result = await _query_original(
                 record.workbook, record.filename, Path(folder), request.operation_time, submitted_after=record.uploaded_at,
             )
+        if record.status == "待确认" and result.get("task") and result["stage"] != "mismatch":
+            try:
+                await asyncio.to_thread(
+                    history.save_upload_receipt, record.workbook.parent, record.filename, record.uploaded_at,
+                )
+            except OSError:
+                pass
+        return result
 
 
 @router.post("/query")
