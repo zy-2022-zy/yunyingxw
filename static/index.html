@@ -26,6 +26,12 @@
 #my-query-form > .actions:first-child{margin:0 0 16px}
 #my-query-download{text-decoration:none}
 #my-query-result[data-mode=time] td{min-width:90px;max-width:280px;overflow-wrap:anywhere}
+#my-recent-uploads table{min-width:0}
+#my-recent-uploads td:first-child{overflow-wrap:anywhere}
+#my-recent-uploads :is(td,th):last-child{text-align:right}
+#my-manual-file{margin-top:14px}
+#my-manual-file summary{cursor:pointer;color:#2365ba;font-size:13px}
+#my-manual-file .field,#my-task-field{margin-top:12px}
 </style>
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
@@ -551,8 +557,21 @@
           <option value="time">报备时间</option>
         </select>
       </div>
-      <div class="form-grid" id="my-file-fields">
-        <div class="field"><label for="my-query-excel">原始上传文件</label><input id="my-query-excel" name="excel" type="file" accept=".xlsx" required></div>
+      <div id="my-file-fields">
+        <section aria-labelledby="my-recent-heading">
+          <div class="panel-head"><h2 id="my-recent-heading">最近 10 次上传</h2></div>
+          <p class="muted" id="my-recent-status" role="status">登录门户后可查看最近上传。</p>
+          <div class="table-wrap" id="my-recent-uploads" role="region" aria-labelledby="my-recent-heading" tabindex="0" hidden>
+            <table aria-labelledby="my-recent-heading">
+              <thead><tr><th scope="col">文件名</th><th scope="col">提交时间</th><th scope="col">操作</th></tr></thead>
+              <tbody id="my-recent-rows"></tbody>
+            </table>
+          </div>
+        </section>
+        <details id="my-manual-file">
+          <summary>手动选择原始 Excel</summary>
+          <div class="field"><label for="my-query-excel">原始上传文件</label><input id="my-query-excel" name="excel" type="file" accept=".xlsx"></div>
+        </details>
         <div id="my-task-field" hidden><div class="field"><label for="my-task-time">同名上传任务</label><select class="btn" id="my-task-time" name="operation_time" disabled></select></div></div>
       </div>
       <div class="field" id="my-port-fields" hidden>
@@ -705,6 +724,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js"></script>
-<script type="module" src="/mobile-yinliu.js?v=audit-preview"></script>
+<script type="module" src="/mobile-yinliu.js?v=recent-imports"></script>
 </body>
 </html>

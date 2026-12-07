@@ -112,9 +112,17 @@ def _upload_summary(task: dict[str, str]) -> dict:
 
 async def query_reports(
     filename: str, originals: list[ReportRow], save_dir: Path, operation_time: str | None,
+    *, submitted_after: str | None = None,
 ) -> dict:
     page = await portal.session.require_login()
     panel, tasks = await portal.upload_tasks(page, filename)
+    lower_bound = _parse_time(submitted_after) if submitted_after else None
+    if lower_bound is not None:
+        # 同名旧任务可能先出现，不能在本次上传任务尚未入表时使用旧结果。
+        tasks = [
+            task for task in tasks
+            if (operated := _parse_time(task.get("操作时间", ""))) is not None and operated >= lower_bound
+        ]
     result = {"filename": filename, "rows": [], "messages": []}
     if not tasks:
         return {**result, "stage": "not_found"}

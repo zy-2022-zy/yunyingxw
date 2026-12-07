@@ -8,16 +8,17 @@ from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path, PureWindowsPath
 from typing import Annotated
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from playwright.async_api import Error as BrowserError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from app.operators import mobile_yinliu as portal
 from app.operators.mobile_yinliu_workbook import AUDIT, PORT, read_original, read_rows, validate_proof
+from app.services import mobile_yinliu_upload_history as history
 from app.services.mobile_yinliu_service import query_audit_ports, query_reports
 
 router = APIRouter(prefix="/api/mobile-yinliu", tags=["移动集团引流"])
@@ -38,6 +39,10 @@ class DirectQueryRequest(BaseModel):
     start: date | None = None
     end: date | None = None
     include_preview: bool = False
+
+
+class SavedQueryRequest(BaseModel):
+    operation_time: str | None = Field(default=None, max_length=40)
 
 
 @asynccontextmanager
@@ -87,6 +92,22 @@ async def _save_input(upload: UploadFile, directory: Path, suffix: str) -> Path:
     return target
 
 
+async def _history_directory() -> Path | None:
+    session = await portal.session.status()
+    if session["authenticated"] and session["account"]:
+        return history.account_directory(session["network"], session["account"])
+    return None
+
+
+@router.get("/imports")
+async def recent_imports(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    async with _browser_operation():
+        directory = await _history_directory()
+        items = await asyncio.to_thread(history.recent_uploads, directory) if directory is not None else []
+        return {"items": items}
+
+
 @router.post("/import")
 async def import_reports(
     excel: Annotated[UploadFile, File()],
@@ -102,7 +123,58 @@ async def import_reports(
                     await asyncio.to_thread(validate_proof, proof_path)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
-            return await portal.import_reports(excel_path, proof_path)
+            directory = await _history_directory()
+            staged = None
+            if directory is not None:
+                try:
+                    staged = await asyncio.to_thread(history.prepare_upload, directory, excel_path)
+                except OSError:
+                    pass
+            try:
+                result = await portal.import_reports(excel_path, proof_path)
+            except BaseException:
+                if staged is not None:
+                    await asyncio.to_thread(history.discard_upload, staged)
+                raise
+
+            result["history_saved"] = False
+            if staged is not None:
+                try:
+                    record = await asyncio.to_thread(history.confirm_upload, staged, excel_path.name, result["time"])
+                except OSError:
+                    await asyncio.to_thread(history.discard_upload, staged)
+                else:
+                    result["history_saved"] = True
+                    result["upload_id"] = str(record.upload_id)
+            return result
+
+
+async def _query_original(
+    excel: Path, filename: str, work_dir: Path, operation_time: str | None, *, submitted_after: str | None = None,
+) -> dict:
+    try:
+        originals = await asyncio.to_thread(read_original, excel)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    downloads = work_dir / "downloads"
+    downloads.mkdir()
+    return await query_reports(filename, originals, downloads, operation_time, submitted_after=submitted_after)
+
+
+@router.post("/imports/{upload_id}/query")
+async def query_saved_import(upload_id: UUID, request: SavedQueryRequest, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    async with _browser_operation():
+        directory = await _history_directory()
+        if directory is None:
+            raise HTTPException(422, "请先在专用 Chrome 登录并选择上传文件时的地区账号。")
+        record = await asyncio.to_thread(history.get_upload, directory, upload_id)
+        if record is None:
+            raise HTTPException(404, "当前账号中找不到这条上传记录。")
+        with tempfile.TemporaryDirectory(prefix="mobile-yinliu-query-") as folder:
+            return await _query_original(
+                record.workbook, record.filename, Path(folder), request.operation_time, submitted_after=record.uploaded_at,
+            )
 
 
 @router.post("/query")
@@ -116,13 +188,7 @@ async def query_upload(
         with tempfile.TemporaryDirectory(prefix="mobile-yinliu-query-") as folder:
             directory = Path(folder)
             excel_path = await _save_input(excel, directory, ".xlsx")
-            try:
-                originals = await asyncio.to_thread(read_original, excel_path)
-            except ValueError as exc:
-                raise HTTPException(422, str(exc)) from exc
-            downloads = directory / "downloads"
-            downloads.mkdir()
-            return await query_reports(excel_path.name, originals, downloads, operation_time)
+            return await _query_original(excel_path, excel_path.name, directory, operation_time)
 
 
 def _audit_preview(path: Path) -> dict:

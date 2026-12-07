@@ -8,6 +8,8 @@ const openButton = byId("my-open");
 const refreshButton = byId("my-refresh");
 const views = [...document.querySelectorAll("#mobile-yinliu-nav [data-my-view]")];
 const queryFile = byId("my-query-excel");
+const manualFile = byId("my-manual-file");
+const recentRows = byId("my-recent-rows");
 const queryMode = byId("my-query-mode");
 const queryPorts = byId("my-query-ports");
 const queryStart = byId("my-query-start");
@@ -20,6 +22,8 @@ let authenticated = false;
 let connectedNetwork = null;
 let queryResult = null;
 let resultPage = 0;
+let recentLoad = 0;
+let selectedUpload = null;
 
 function notice(id, text, kind = "info") {
   const element = byId(id);
@@ -35,8 +39,16 @@ function updateControls() {
   queryMode.disabled = busy;
   queryStart.disabled = busy || queryMode.value !== "time";
   queryEnd.disabled = busy || queryMode.value !== "time";
+  const fileMode = queryMode.value === "file";
+  const choosingTask = !byId("my-task-field").hidden;
+  queryFile.disabled = busy || !fileMode;
+  queryFile.required = fileMode && manualFile.open && !selectedUpload;
+  taskTime.disabled = busy || !fileMode || !choosingTask;
+  for (const button of recentRows.querySelectorAll("button")) button.disabled = busy || !connected;
   byId("my-upload-submit").disabled = busy || !connected;
-  byId("my-query-submit").disabled = busy || !connected;
+  const submit = byId("my-query-submit");
+  submit.hidden = fileMode && !manualFile.open && !choosingTask;
+  submit.disabled = busy || !connected;
 }
 
 function showSession(data, followBrowser) {
@@ -50,6 +62,7 @@ function showSession(data, followBrowser) {
     const account = data.account ? "。当前账号 " + data.account : "";
     notice("my-session-notice", "自服务平台已登录" + account + "。提交或查询前请确认门户已选中目标地区。", "success");
   }
+  refreshRecentImports();
 }
 
 async function request(path, options = {}) {
@@ -95,6 +108,7 @@ networkSelect.addEventListener("change", () => {
   updateControls();
   if (connectedNetwork !== networkSelect.value) {
     notice("my-session-notice", "点击「打开门户 Chrome」进入所选入口。");
+    refreshRecentImports();
   } else {
     refresh();
   }
@@ -109,6 +123,7 @@ for (const button of views) {
       else item.removeAttribute("aria-current");
       byId(item.getAttribute("aria-controls")).hidden = !active;
     }
+    if (button.dataset.myView === "query" && queryMode.value === "file" && !busy) refreshRecentImports();
   });
 }
 
@@ -123,10 +138,62 @@ uploadForm.addEventListener("submit", event => {
   run("my-upload-notice", "正在提交报备，请保持专用 Chrome 打开…", async () => {
     const response = await request("/import", {method: "POST", body: form});
     const data = await response.json();
-    notice("my-upload-notice", data.filename + " 已提交。等门户处理后，用同一份原始文件查询上传和审核结果。", "success");
+    const next = data.history_saved ? "可从「最近 10 次上传」直接查询审核结果。"
+      : "请保留原始 Excel，后续可手动选择文件查询。";
+    notice("my-upload-notice", data.filename + " 已提交。" + next, "success");
     uploadForm.reset();
+    if (data.history_saved) await refreshRecentImports();
   });
 });
+
+async function refreshRecentImports() {
+  const load = ++recentLoad;
+  const table = byId("my-recent-uploads");
+  const status = byId("my-recent-status");
+  table.hidden = true;
+  recentRows.replaceChildren();
+  status.hidden = false;
+  if (!authenticated || connectedNetwork !== networkSelect.value) {
+    status.textContent = "登录门户后可查看最近上传。";
+    return;
+  }
+
+  status.textContent = "正在读取最近上传…";
+  try {
+    const {items} = await (await request("/imports")).json();
+    if (load !== recentLoad) return;
+    if (!items.length) {
+      status.textContent = "当前账号暂无通过本工具保存的上传记录。";
+      return;
+    }
+
+    for (const item of items) {
+      const row = recentRows.insertRow();
+      row.insertCell().textContent = item.filename;
+      row.insertCell().textContent = new Date(item.uploaded_at).toLocaleString("zh-CN", {
+        hour12: false, timeZone: "Asia/Shanghai",
+      });
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn";
+      button.textContent = "查询";
+      button.setAttribute("aria-label", "查询 " + item.filename);
+      button.addEventListener("click", () => {
+        if (busy) return;
+        selectedUpload = item.upload_id;
+        manualFile.open = false;
+        selectTasks([]);
+        queryBySavedUpload();
+      });
+      row.insertCell().append(button);
+    }
+    table.hidden = false;
+    status.hidden = true;
+    updateControls();
+  } catch (error) {
+    if (load === recentLoad) status.textContent = "最近上传读取失败。" + error.message;
+  }
+}
 
 function selectTasks(tasks) {
   taskTime.replaceChildren(new Option("请选择操作时间", ""));
@@ -135,8 +202,8 @@ function selectTasks(tasks) {
       .filter(Boolean).join(" · "), task.time));
   }
   byId("my-task-field").hidden = !tasks.length;
-  taskTime.disabled = !tasks.length;
   taskTime.required = Boolean(tasks.length);
+  updateControls();
 }
 
 function renderResultPage() {
@@ -226,9 +293,19 @@ function renderQuery(data) {
 }
 
 queryFile.addEventListener("change", () => {
+  selectedUpload = null;
   selectTasks([]);
-  byId("my-query-result").hidden = true;
+  clearQueryResult();
   notice("my-query-notice", "");
+});
+manualFile.addEventListener("toggle", () => {
+  if (manualFile.open && selectedUpload) {
+    selectedUpload = null;
+    selectTasks([]);
+    clearQueryResult();
+    notice("my-query-notice", "");
+  }
+  updateControls();
 });
 byId("my-query-prev").addEventListener("click", () => {
   resultPage -= 1;
@@ -242,7 +319,7 @@ byId("my-query-next").addEventListener("click", () => {
 function setQueryMode() {
   const mode = queryMode.value;
   for (const [value, id, fields] of [
-    ["file", "my-file-fields", [queryFile]],
+    ["file", "my-file-fields", []],
     ["port", "my-port-fields", [queryPorts]],
     ["time", "my-time-fields", [queryStart, queryEnd]],
   ]) {
@@ -253,7 +330,8 @@ function setQueryMode() {
       field.required = active;
     }
   }
-  taskTime.disabled = mode !== "file" || byId("my-task-field").hidden;
+  selectedUpload = null;
+  selectTasks([]);
   clearQueryResult();
   notice("my-query-notice", "");
 }
@@ -265,19 +343,19 @@ function queryByFile() {
     notice("my-query-notice", "请选择非空的原始文件，文件最多 50 MB。", "error");
     return;
   }
+  queryOriginal("/query", {method: "POST", body: form});
+}
+
+function queryBySavedUpload() {
+  const operationTime = taskTime.disabled ? null : taskTime.value || null;
+  queryOriginal("/imports/" + encodeURIComponent(selectedUpload) + "/query", jsonPost({operation_time: operationTime}));
+}
+
+function queryOriginal(path, options) {
   run("my-query-notice", "正在查询上传任务及审核状态…", async () => {
-    byId("my-query-result").hidden = true;
-    queryFile.disabled = true;
-    const timeWasDisabled = taskTime.disabled;
-    taskTime.disabled = true;
-    try {
-      const response = await request("/query", {method: "POST", body: form});
-      taskTime.disabled = timeWasDisabled;
-      renderQuery(await response.json());
-    } finally {
-      queryFile.disabled = false;
-      if (!byId("my-task-field").hidden) taskTime.disabled = false;
-    }
+    clearQueryResult();
+    const data = await (await request(path, options)).json();
+    renderQuery(data);
   });
 }
 
@@ -322,7 +400,8 @@ queryForm.addEventListener("submit", event => {
   event.preventDefault();
   const mode = queryMode.value;
   if (mode === "file") {
-    queryByFile();
+    if (selectedUpload) queryBySavedUpload();
+    else queryByFile();
     return;
   }
   const params = mode === "port" ? {ports: queryPorts.value.split(/[\s,，、;；]+/).filter(Boolean)}
