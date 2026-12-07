@@ -306,11 +306,11 @@ http://127.0.0.1:8000/
 
 本机入口为 `POST /api/hangzhou-telecom/query`，请求示例为 `{"kind":"ports","pport":"10690000","cport":"106900000001","page":1,"rows":10}`。`kind` 还支持 `failures`，`cport` 可省略。
 
-1. 在服务端 `.env` 中填入平台确认的接口基地址（至 `/zjpdtc/cportInfoByToken`）、APP_ID、APP_KEY、签名 secret、平台 SM2 公钥 PEM 路径和本方 SM2 私钥 PEM 路径。当前私钥文件须可由服务非交互读取，使用无口令 PEM，并限制文件权限。变量名见 `.env.example`。
+1. 在服务端 `.env` 中填入平台确认的接口基地址（至 `/zjpdtc/cportInfoByToken`）、APP_ID、APP_KEY、签名 secret 和 SM2 公私钥。密钥可填原始十六进制字符串（公钥以 `04` 开头）或本机 PEM 文件路径。私钥 PEM 须可由服务非交互读取。变量名见 `.env.example`。
 2. 服务端需要支持 SM2 的 OpenSSL 3。如果系统找不到 `openssl`，请用 `HANGZHOU_TELECOM_OPENSSL` 指定可执行文件路径。修改配置后重启服务。
 3. 默认按北京时间生成时间戳，采用带 `04` 前缀的十六进制 SM2 密文、`C1C3C2` 顺序和完整大写 SM3 值，签名覆盖密文字符串。协议示例未明确的密文顺序及签名取值可分别用 `HANGZHOU_TELECOM_SM2_ORDER` 和 `HANGZHOU_TELECOM_SIGN_DATA` 调整，联调以平台提供的完整报文为准。
 
-快速上报在页面中保留演示模式。运营商查询直接使用后台接口凭证，不经过浏览器自动化。
+后台取 Token 和查询均使用平台实测支持的 `application/x-www-form-urlencoded`，表单字段 `data` 为 SM2 加密后的字符串。本机查询接口接收 JSON。快速上报在页面中保留演示模式。
 
 ## 上海移动调用方式
 

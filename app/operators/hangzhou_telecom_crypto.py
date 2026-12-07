@@ -1,9 +1,14 @@
-"""Bridge OpenSSL's SM2 DER ciphertext and the platform's hexadecimal format."""
+"""Support platform SM2 keys and ciphertext using OpenSSL."""
 
+import base64
 import hashlib
 import os
 import re
 import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Iterator
 
 from pyasn1.codec.der.decoder import decode
 from pyasn1.codec.der.encoder import encode
@@ -24,11 +29,61 @@ class _Sm2Ciphertext(univ.Sequence):
     )
 
 
+def _sequence(*fields) -> univ.Sequence:
+    result = univ.Sequence()
+    for index, field in enumerate(fields):
+        result[index] = field
+    return result
+
+
+def _key_material(value: str, *, public: bool) -> str | bytes:
+    value = value.strip()
+    try:
+        if value and Path(value).is_file():
+            return value
+    except OSError:
+        pass
+
+    raw = value.removeprefix("0x").removeprefix("0X")
+    pattern = r"04[0-9A-Fa-f]{128}" if public else r"[0-9A-Fa-f]{64}"
+    if not re.fullmatch(pattern, raw) or int(raw, 16) == 0:
+        label = "公钥" if public else "私钥"
+        raise CryptoError(f"杭州电信 SM2 {label}配置无效，请填写平台发放的十六进制密钥或有效的 PEM 文件路径。")
+
+    algorithm = _sequence(
+        univ.ObjectIdentifier("1.2.840.10045.2.1"),  # id-ecPublicKey
+        univ.ObjectIdentifier("1.2.156.10197.1.301"),  # SM2 curve
+    )
+    key = bytes.fromhex(raw)
+    if public:
+        label = b"PUBLIC KEY"
+        entry = _sequence(algorithm, univ.BitString.fromOctetString(key))
+    else:
+        label = b"PRIVATE KEY"
+        ec_private_key = _sequence(univ.Integer(1), univ.OctetString(key))
+        entry = _sequence(univ.Integer(0), algorithm, univ.OctetString(encode(ec_private_key)))
+    return b"-----BEGIN " + label + b"-----\n" + base64.encodebytes(encode(entry)) + b"-----END " + label + b"-----\n"
+
+
+@contextmanager
+def _key_file(key: str | bytes) -> Iterator[str]:
+    if isinstance(key, str):
+        yield key
+        return
+    try:
+        with TemporaryDirectory(prefix="hz-telecom-key-") as directory:
+            path = Path(directory) / "key.pem"
+            path.write_bytes(key)
+            yield str(path)
+    except OSError as exc:
+        raise CryptoError("杭州电信 SM2 密钥临时文件处理失败。") from exc
+
+
 class PlatformCrypto:
     def __init__(self, executable: str, public_key: str, private_key: str, order: str):
         self.executable = executable
-        self.public_key = public_key
-        self.private_key = private_key
+        self.public_key = _key_material(public_key, public=True)
+        self.private_key = _key_material(private_key, public=False)
         self.digest_first = order == "c1c3c2"
 
     def _openssl(self, args: list[str], data: bytes) -> bytes:
@@ -47,7 +102,8 @@ class PlatformCrypto:
         return result.stdout
 
     def encrypt(self, plaintext: bytes) -> str:
-        der = self._openssl(["pkeyutl", "-encrypt", "-pubin", "-inkey", self.public_key], plaintext)
+        with _key_file(self.public_key) as path:
+            der = self._openssl(["pkeyutl", "-encrypt", "-pubin", "-inkey", path], plaintext)
         try:
             fields, remaining = decode(der, asn1Spec=_Sm2Ciphertext())
             if remaining:
@@ -76,10 +132,8 @@ class PlatformCrypto:
         fields["y"] = int.from_bytes(raw[33:65], "big")
         fields["digest"] = c3
         fields["ciphertext"] = c2
-        return self._openssl(
-            ["pkeyutl", "-decrypt", "-inkey", self.private_key, "-passin", "pass:"],
-            encode(fields),
-        )
+        with _key_file(self.private_key) as path:
+            return self._openssl(["pkeyutl", "-decrypt", "-inkey", path, "-passin", "pass:"], encode(fields))
 
     def sign(self, data: bytes) -> str:
         try:

@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     hangzhou_telecom_app_key: SecretStr = SecretStr("")
     hangzhou_telecom_secret: SecretStr = SecretStr("")
     hangzhou_telecom_platform_public_key: str = ""
-    hangzhou_telecom_client_private_key: str = ""
+    hangzhou_telecom_client_private_key: SecretStr = SecretStr("")
     hangzhou_telecom_openssl: str = "openssl"
     hangzhou_telecom_sm2_order: Literal["c1c3c2", "c1c2c3"] = "c1c3c2"
     hangzhou_telecom_sign_data: Literal["ciphertext", "plaintext"] = "ciphertext"

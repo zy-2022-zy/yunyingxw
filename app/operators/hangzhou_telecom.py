@@ -3,7 +3,6 @@
 import json
 import shutil
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from threading import Lock
 from time import monotonic
 
@@ -55,13 +54,15 @@ class HangzhouTelecomClient:
         )):
             raise PlatformError("杭州电信接口凭证未配置，请联系管理员。", 503)
         public_key = settings.hangzhou_telecom_platform_public_key
-        private_key = settings.hangzhou_telecom_client_private_key
-        if not public_key or not private_key or not Path(public_key).is_file() or not Path(private_key).is_file():
-            raise PlatformError("杭州电信 SM2 密钥文件未配置或不存在。", 503)
+        private_key = settings.hangzhou_telecom_client_private_key.get_secret_value()
         executable = shutil.which(settings.hangzhou_telecom_openssl)
         if not executable:
             raise PlatformError("杭州电信查询需要支持 SM2 的 OpenSSL，请联系管理员配置。", 503)
-        return base, PlatformCrypto(executable, public_key, private_key, settings.hangzhou_telecom_sm2_order)
+        try:
+            crypto = PlatformCrypto(executable, public_key, private_key, settings.hangzhou_telecom_sm2_order)
+        except CryptoError as exc:
+            raise PlatformError(str(exc), 503) from exc
+        return base, crypto
 
     def query(self, *, failures: bool, params: dict) -> list[dict]:
         with log_step("校验杭州电信接口配置", failures_only=failures):
@@ -126,7 +127,7 @@ class HangzhouTelecomClient:
                 body["accessToken"] = token
 
         with log_step("发送请求并检查平台响应") as step:
-            response = http.post(base + "/" + action, json=body)
+            response = http.post(base + "/" + action, data=body)
             step["status"] = response.status_code
             if response.status_code == 401:
                 raise _TokenExpired()
