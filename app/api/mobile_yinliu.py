@@ -1,21 +1,23 @@
 """移动集团引流上报、上传与审核查询及明细导出。"""
 
 import asyncio
+import json
 import shutil
 import tempfile
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path, PureWindowsPath
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from playwright.async_api import Error as BrowserError
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from app.operators import mobile_yinliu as portal
-from app.operators.mobile_yinliu_workbook import read_original, validate_proof
+from app.operators.mobile_yinliu_workbook import AUDIT, PORT, read_original, read_rows, validate_proof
 from app.services.mobile_yinliu_service import query_audit_ports, query_reports
 
 router = APIRouter(prefix="/api/mobile-yinliu", tags=["移动集团引流"])
@@ -35,6 +37,7 @@ class DirectQueryRequest(BaseModel):
     ports: tuple[str, ...] = ()
     start: date | None = None
     end: date | None = None
+    include_preview: bool = False
 
 
 @asynccontextmanager
@@ -122,27 +125,71 @@ async def query_upload(
             return await query_reports(excel_path.name, originals, downloads, operation_time)
 
 
-async def _export_file(start: date | datetime, end: date | datetime, *, effective_only: bool) -> FileResponse:
+def _audit_preview(path: Path) -> dict:
+    records = read_rows(path, AUDIT)
+    available = list(records[0].values) if records else []
+    primary = (PORT, "签名", AUDIT, "报备时间")
+    columns = [name for name in primary if name in available]
+    columns.extend(name for name in available if name not in primary)
+    return {"columns": columns, "rows": [[record.values[name] for name in columns] for record in records]}
+
+
+def _export_parts(path: Path, media_type: str, preview: dict, boundary: str):
+    payload = json.dumps(preview, ensure_ascii=False, separators=(",", ":")).encode()
+    yield (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="preview"\r\n'
+        "Content-Type: application/json; charset=utf-8\r\n\r\n"
+    ).encode()
+    yield payload
+    yield (
+        f"\r\n--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="excel"; filename="report{path.suffix.lower()}"\r\n'
+        f"Content-Type: {media_type}\r\n\r\n"
+    ).encode()
+    with path.open("rb") as workbook:
+        while chunk := workbook.read(64 * 1024):
+            yield chunk
+    yield f"\r\n--{boundary}--\r\n".encode()
+
+
+async def _export_file(
+    start: date, end: date, *, effective_only: bool, include_preview: bool = False,
+) -> Response:
+    headers = {"Cache-Control": "no-store"}
     async with _browser_operation():
         directory = Path(tempfile.mkdtemp(prefix="mobile-yinliu-export-"))
         try:
             page = await portal.session.require_login()
             path = await portal.export_audits(page, start, end, directory, effective_only=effective_only)
             if path is None:
+                if include_preview:
+                    shutil.rmtree(directory, ignore_errors=True)
+                    return JSONResponse({"columns": [], "rows": []}, headers=headers)
                 message = "所选报备时间内没有已生效记录。" if effective_only else "所选报备时间内没有记录。"
                 raise portal.PortalError(message)
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
             raise
-    return FileResponse(
-        path,
-        filename=path.name,
-        media_type=(
-            "application/vnd.ms-excel" if path.suffix.lower() == ".xls"
-            else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        ),
-        headers={"Cache-Control": "no-store"},
-        background=BackgroundTask(shutil.rmtree, directory, ignore_errors=True),
+    media_type = (
+        "application/vnd.ms-excel" if path.suffix.lower() == ".xls"
+        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    cleanup = BackgroundTask(shutil.rmtree, directory, ignore_errors=True)
+    if not include_preview:
+        return FileResponse(path, filename=path.name, media_type=media_type, headers=headers, background=cleanup)
+
+    try:
+        preview = await asyncio.to_thread(_audit_preview, path)
+    except ValueError as exc:
+        preview = {"columns": [], "rows": [], "error": f"页面明细读取失败。{exc}可下载门户 Excel。"}
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    boundary = uuid4().hex
+    return StreamingResponse(
+        _export_parts(path, media_type, {**preview, "filename": path.name}, boundary),
+        media_type=f"multipart/form-data; boundary={boundary}", headers=headers, background=cleanup,
     )
 
 
@@ -168,4 +215,4 @@ async def direct_query(request: DirectQueryRequest, response: Response):
     start, end = request.start, request.end
     if end < start:
         raise HTTPException(422, "结束日期不能早于开始日期。")
-    return await _export_file(start, end, effective_only=False)
+    return await _export_file(start, end, effective_only=False, include_preview=request.include_preview)

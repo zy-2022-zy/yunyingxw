@@ -24,6 +24,8 @@
 .nav[hidden],.top-actions[hidden]{display:none}
 #my-query [hidden]{display:none}
 #my-query-form > .actions:first-child{margin:0 0 16px}
+#my-query-download{text-decoration:none}
+#my-query-result[data-mode=time] td{min-width:90px;max-width:280px;overflow-wrap:anywhere}
 </style>
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
@@ -560,9 +562,12 @@
       <div class="form-grid" id="my-time-fields" hidden>
         <div class="field"><label for="my-query-start">报备开始日期</label><input id="my-query-start" type="date" disabled></div>
         <div class="field"><label for="my-query-end">报备结束日期</label><input id="my-query-end" type="date" disabled></div>
-        <span class="hint">按北京时间下载开始日 00:00:00 至结束日 23:59:59 的全部审核记录。</span>
+        <span class="hint">按北京时间查询开始日 00:00:00 至结束日 23:59:59 的全部审核记录。</span>
       </div>
-      <div class="actions"><button class="btn primary" id="my-query-submit" type="submit" disabled>查询报备状态</button></div>
+      <div class="actions">
+        <button class="btn primary" id="my-query-submit" type="submit" disabled>查询报备状态</button>
+        <a class="btn" id="my-query-download" download hidden>下载 Excel</a>
+      </div>
     </form>
     <div class="notice" id="my-query-notice" role="status"></div>
     <div id="my-query-result" hidden>
@@ -700,6 +705,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js"></script>
-<script type="module" src="/mobile-yinliu.js?v=audit-dates"></script>
+<script type="module" src="/mobile-yinliu.js?v=audit-preview"></script>
 </body>
 </html>
