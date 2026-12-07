@@ -177,7 +177,7 @@ async def query_saved_import(upload_id: UUID, response: Response):
                 record.workbook, record.filename, Path(folder),
                 submitted_at=record.uploaded_at, next_submission_at=next_submission_at,
             )
-        if record.status == "待确认" and result.get("task") and result["stage"] != "mismatch":
+        if record.status == "待确认" and result.get("task") and result.get("task_count_matches", True):
             try:
                 await asyncio.to_thread(
                     history.save_upload_receipt, record.workbook.parent, record.filename, record.uploaded_at,

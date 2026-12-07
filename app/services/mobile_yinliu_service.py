@@ -14,6 +14,7 @@ DIRECT_QUERY_LIMIT = 20
 UPLOAD_RECHECK_DELAY = 4
 UPLOAD_RECHECKS = 3
 UPLOAD_COMPLETE = {"处理完成", "部分成功", "处理失败"}
+PORT_NOT_FOUND_NOTE = "请确认子端口号是否正确或上传是否成功。"
 
 
 def _count(task: dict[str, str], field: str) -> int | None:
@@ -97,7 +98,7 @@ async def query_audit_ports(ports: list[str]) -> dict:
                 "port": port, "signature": record.get("签名", ""), "upload_status": "上传成功",
                 "audit_status": record.get(AUDIT) or None,
                 "audit_time": record.get("报备时间", ""),
-                "note": "" if records else "请确认子端口号是否正确或上传是否成功。",
+                "note": "" if records else PORT_NOT_FOUND_NOTE,
             })
     return {"mode": "port", "stage": "finished", "audit_checked": True, "messages": [], "rows": rows, "port_count": len(ports)}
 
@@ -131,6 +132,24 @@ def _select_upload_task(
     return matched_time, matched_tasks[0]
 
 
+def _older_audit_start(tasks: list[dict[str, str]], current: datetime, row_count: int) -> datetime | None:
+    dated = [
+        (stamp, _count(task, "总数据量"))
+        for task in tasks
+        if (stamp := _parse_time(task.get("操作时间", ""))) is not None and stamp < current
+    ]
+    matching_size = [stamp for stamp, count in dated if count == row_count]
+    return max(matching_size or [stamp for stamp, _ in dated], default=None)
+
+
+async def _export_audit_evidence(
+    page, ports: set[str], start: datetime, end: datetime, save_dir: Path,
+) -> list[dict[str, str]]:
+    path = await portal.export_audits(page, start, end, save_dir)
+    matched = await asyncio.to_thread(read_rows, path, AUDIT, ports=ports) if path else []
+    return [row.values for row in matched]
+
+
 async def query_reports(
     filename: str, originals: list[ReportRow], save_dir: Path,
     *, submitted_at: str | None = None, next_submission_at: str | None = None,
@@ -151,6 +170,7 @@ async def query_reports(
             break
         await asyncio.sleep(UPLOAD_RECHECK_DELAY)
         panel, current = await portal.upload_tasks(page, filename)
+        tasks = current or tasks
         matched = _select_upload_task(
             current, not_before=lower_bound if from_history else operated_at, before=upper_bound, closest=from_history,
         )
@@ -163,73 +183,81 @@ async def query_reports(
         return {**result, "stage": "processing" if state == "处理中" else "unknown"}
 
     messages = result["messages"]
-    if summary["total"] not in {None, 0, len(originals)}:
-        messages.append("匹配到的上传任务与原始报备表总条数不一致，请核对对应批次的 Excel。")
-        return {**result, "stage": "mismatch"}
+    counts_match = summary["total"] in {None, 0, len(originals)}
+    result["task_count_matches"] = counts_match
+    if not counts_match:
+        messages.append(f"上传中心本批共 {summary['total']} 条，原表共 {len(originals)} 条。审核仍按原表子端口核对。")
 
     failures = {}
     failure_evidence = []
+    no_failure_file = False
     if state in {"部分成功", "处理失败"}:
         try:
             path = await portal.download_failures(panel, task, save_dir)
-            if path is not None:
+            if path is None:
+                no_failure_file = True
+            else:
                 failure_evidence = await asyncio.to_thread(read_rows, path, FAILURE)
                 failures = _match_failures(originals, failure_evidence)
         except (portal.PortalError, BrowserError, ValueError):
-            messages.append("上传失败明细暂时无法读取，可稍后刷新查询。")
-        if not failures:
-            messages.append("本次任务暂未匹配到原始表中的失败明细。")
+            messages.append("上传失败明细暂时无法读取。其余记录继续核对审核状态。")
 
     all_failures_matched = (
-        state == "部分成功" and bool(failure_evidence)
+        state == "部分成功" and counts_match and bool(failure_evidence)
         and len(failure_evidence) == len(failures) == summary["failed"]
         and summary["success"] in {None, len(originals) - len(failures)}
     )
-    if state == "部分成功" and not all_failures_matched:
-        messages.append("失败明细与上传中心的数量或原始行未完全对应，其余行的上传结果待确认。")
-    successful = [
-        row for row in originals
-        if state == "处理完成" or (all_failures_matched and row.number not in failures)
-    ]
+    all_failed = state == "处理失败" and counts_match and no_failure_file and (from_history or len(tasks) == 1)
+    candidates = [] if all_failed else [row for row in originals if row.number not in failures]
+    upload_confirmed = (state == "处理完成" and counts_match) or all_failures_matched
+    if candidates and state in {"部分成功", "处理失败"} and not all_failures_matched:
+        messages.append("失败明细未完全对应原表。未匹配的行继续查审核，上传状态显示为待确认。")
+
     audits = {}
     method = None
     audit_checked = False
-    if successful:
-        submitted = _parse_time(summary["time"])
-        if submitted is None:
-            messages.append("上传任务的操作时间无法识别，暂未核对审核状态。")
-        else:
-            method = "port" if len(originals) <= DIRECT_QUERY_LIMIT else "export"
-            ports = {row.port for row in successful if row.port}
-            try:
-                if method == "port":
-                    evidence = await portal.search_audits(page, ports)
-                else:
-                    checked_at = datetime.now(portal.CHINA_TIME).replace(microsecond=0)
-                    path = await portal.export_audits(page, submitted, checked_at, save_dir)
-                    matched = await asyncio.to_thread(read_rows, path, AUDIT, ports=ports) if path else []
-                    evidence = [row.values for row in matched]
-                    result["audit_range"] = {
-                        "start": submitted.strftime("%Y-%m-%d %H:%M:%S"),
-                        "end": checked_at.strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-                audits = _audit_results(successful, evidence, submitted)
-                audit_checked = True
-            except portal.PortalError as exc:
-                messages.append(str(exc))
-            except (BrowserError, ValueError):
-                messages.append("审核状态暂时无法读取，可稍后刷新查询。")
+    if candidates:
+        method = "port" if len(originals) <= DIRECT_QUERY_LIMIT else "export"
+        older = _older_audit_start(tasks, operated_at, len(originals)) if not from_history else None
+        ports = {row.port for row in candidates if row.port}
+        # 条数不一致时直接覆盖相关历史区间，避免再单独发起一次大批量导出。
+        start = older if older is not None and not counts_match else operated_at
+        checked_at = datetime.now(portal.CHINA_TIME).replace(microsecond=0)
+        try:
+            if method == "port":
+                evidence = await portal.search_audits(page, ports)
+            else:
+                evidence = await _export_audit_evidence(page, ports, start, checked_at, save_dir)
+                result["audit_range"] = {
+                    "start": start.strftime("%Y-%m-%d %H:%M:%S"),
+                    "end": checked_at.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            audits = _audit_results(candidates, evidence, operated_at)
+            audit_checked = True
 
-    successful_numbers = {row.number for row in successful}
+            missing = [row for row in candidates if row.port and row.number not in audits]
+            if missing and older is not None:
+                if method == "export" and start == operated_at:
+                    missing_ports = {row.port for row in missing}
+                    if len(missing_ports) <= DIRECT_QUERY_LIMIT:
+                        evidence = await portal.search_audits(page, missing_ports)
+                    else:
+                        evidence = await _export_audit_evidence(page, missing_ports, older, operated_at, save_dir)
+                    result["audit_range"]["start"] = older.strftime("%Y-%m-%d %H:%M:%S")
+                audits.update(_audit_results(missing, evidence, older))
+        except portal.PortalError as exc:
+            messages.append(str(exc))
+        except (BrowserError, ValueError):
+            messages.append("部分审核结果暂时无法读取，可稍后刷新查询。")
+
     for row in originals:
-        upload_status = "待确认"
-        if row.number in failures or state == "处理失败":
-            upload_status = "上传失败"
-        elif row.number in successful_numbers:
-            upload_status = "上传成功"
+        failed = row.number in failures or all_failed
+        upload_status = "上传失败" if failed else "上传成功" if upload_confirmed else "待确认"
+        audit_status = audits.get(row.number)
         result["rows"].append({
             "row": row.number, "port": row.port, "signature": row.values.get("签名", ""),
             "upload_status": upload_status, "upload_failure": failures.get(row.number, ""),
-            "audit_status": audits.get(row.number),
+            "audit_status": audit_status,
+            "note": PORT_NOT_FOUND_NOTE if not failed and audit_checked and not audit_status else "",
         })
     return {**result, "stage": "finished", "audit_method": method, "audit_checked": audit_checked}

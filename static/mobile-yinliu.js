@@ -209,9 +209,9 @@ function renderResultPage() {
     const tr = document.createElement("tr");
     let values = row;
     if (mode !== "time") {
-      const audit = row.upload_status === "上传成功" ? row.audit_status || (checked ? "未查到" : "待查询") : "—";
+      const audit = row.upload_status === "上传失败" ? "—" : row.audit_status || (checked ? "未查到" : "待查询");
       values = direct ? [row.port, row.signature, row.upload_status, audit, row.audit_time, row.note]
-        : [row.row, row.port, row.signature, row.upload_status, row.upload_failure, audit];
+        : [row.row, row.port, row.signature, row.upload_status, row.upload_failure, audit, row.note];
     }
     values.forEach(value => {
       tr.insertCell().textContent = value || "—";
@@ -239,14 +239,14 @@ function renderQuery(data) {
   }[data.stage];
   const detail = [stageMessage, ...data.messages].filter(Boolean);
   const range = data.audit_range ? "报备时间 " + data.audit_range.start + " 至 " + data.audit_range.end : "";
-  const kind = data.stage === "mismatch" || task?.status === "处理失败" ? "error"
+  const kind = task?.status === "处理失败" && !data.audit_checked && !detail.length ? "error"
     : data.stage === "finished" && !detail.length ? "success" : "info";
   notice("my-query-notice", [summary, range, ...detail].filter(Boolean).join("\n"), kind);
   if (!data.rows.length) return;
   queryResult = data;
   resultPage = 0;
   const headings = byTime ? data.columns : direct ? ["子端口号", "签名", "上传状态", "审核状态", "报备时间", "备注"]
-    : ["原表行号", "子端口号", "签名", "上传状态", "上传失败原因", "审核状态"];
+    : ["原表行号", "子端口号", "签名", "上传状态", "上传失败原因", "审核状态", "备注"];
   byId("my-query-columns").replaceChildren(...headings.map(name => {
     const heading = document.createElement("th");
     heading.scope = "col";
@@ -258,9 +258,13 @@ function renderQuery(data) {
     ["未查到", data.rows.filter(row => row.note).length],
   ] : [
     ["原表", data.rows.length],
-    ["上传成功", task?.success ?? data.rows.filter(row => row.upload_status === "上传成功").length],
-    ["上传失败", task?.failed ?? data.rows.filter(row => row.upload_status === "上传失败").length],
+    ["上传成功", data.rows.filter(row => row.upload_status === "上传成功").length],
+    ["上传失败", data.rows.filter(row => row.upload_status === "上传失败").length],
   ];
+  if (!byTime && !direct) {
+    const pending = data.rows.filter(row => row.upload_status === "待确认").length;
+    if (pending) metrics.push(["上传待确认", pending]);
+  }
   const auditCounts = new Map();
   const auditIndex = byTime ? headings.indexOf("审核状态") : -1;
   for (const row of data.rows) {
@@ -330,7 +334,7 @@ function queryOriginal(path, options, fromHistory = false) {
     clearQueryResult();
     const data = await (await request(path, options)).json();
     renderQuery(data);
-    if (fromHistory && data.task && data.stage !== "mismatch") await refreshRecentImports();
+    if (fromHistory && data.task && data.task_count_matches !== false) await refreshRecentImports();
   });
 }
 
