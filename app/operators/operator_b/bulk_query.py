@@ -16,24 +16,25 @@
 注意：**必须先查询再导出**。没查询直接点导出，弹框条数为 0，
 导出的文件只有表头没有数据。
 
-单次导出有量上限，超了就静默卡死
---------------------------------
-同一档（渠道管理部）实测：
+单次导出量：其实没有上限，但有「看起来没有」的坑
+--------------------------------------------------
+实测（渠道管理部，导入失败档）：整档 6372 条，主端口 10693689 之下 4754 条，
+单独导 4754 条 **28 秒**就拿到 1.2MB 文件、4751 行数据；5685 条也能导。
+所以站点本身没有 2909 条这种上限，早期结论是误判：
 
-  · 1 条 / 2909 条 → 出文件（2909 条约 18 秒）
-  · 4754 条 / 5685 条 → 既不生成文件也不报错，页面毫无提示
+**只要在导出期间另有一个 Playwright 客户端接入同一个 Chrome（哪怕只是读一眼
+页面再 browser.close()），`Browser.setDownloadBehavior` 就会被重置**，文件
+落到 Chrome 默认下载目录（`%USERPROFILE%\\Downloads`），而我们的轮询还盯着
+自己那个临时目录 → 判「等了 N 秒没有文件」→ 误以为「数据量大导不出来」。
+现在改成两处目录都扫（见 download_search_dirs），这个坑就填上了。
 
-导出弹框里只有「全部导出」，没有区间输入框、没有下拉，
-不能自定义分段（实测弹框文字：「导出 | 条数 | 1 ~ 4754 | 导出」）。
-所以只能靠**收窄筛选条件**把数据量降下来，可用的条件就是
-主端口号、子端口号这两级。于是导出走三级下探：
+不过导出仍然按三级下探，作为兜底：
 
     整档 → 主端口 → 子端口（叶子）
 
-每一级都是「先查条数、再试着导」，导不出来才往下一级走。
-关键一点：**静默超时只等一轮，不重试**。站点既然连文件都没生成，
-再等一遍还是同样的结果，重试只会把 2 分钟拖成 15 分钟——
-用户那次看到的超时就是这么来的。
+每一级都是「先查条数、再试着导」，导不出来才往下一级走。条数在
+SAFE_EXPORT_ROWS 以内直接整档导；超了才拆。静默超时只再试
+SILENT_RETRIES 次就降级，不再像早先那样等满 3 轮把 2 分钟拖成 15 分钟。
 """
 
 from __future__ import annotations
@@ -58,12 +59,12 @@ QUERY_TIMEOUT = 300
 #: 才用这个值，多等一会总比直接判死好。
 EXPORT_TIMEOUT = 600
 #: 分层导出时**每一次尝试**的超时（还有下一级可下探时用这个）。
-#: 实测 2909 条 18 秒就下来，给 120 秒已有 6 倍余量；
-#: 超过这个时间还不给文件，就是站点不打算生成了，早降级比干等有用。
-SCOPE_TIMEOUT = 120
-#: 单次导出的安全条数。实测 2909 条能导、4754 条起导不出来，
-#: 取 2500 留余量：这以内整档一次导完，超了才按主端口分批。
-SAFE_EXPORT_ROWS = 2500
+#: 实测 4754 条整批导出 28 秒就下来，给 150 秒已有 5 倍余量。
+SCOPE_TIMEOUT = 150
+#: 单次导出的安全条数。实测 4754 条（1.2MB）28 秒、5685 条（1.9MB）也能导，
+#: 所以按 6372 这种整档条数直接一次导，不必先拆主端口——拆一次要多查好几轮页面。
+#: 真遇到更大的档，导不出来还有主端口 / 子端口两级兜底。
+SAFE_EXPORT_ROWS = 7000
 #: 轮询间隔。
 POLL_INTERVAL = 1.5
 #: 点「查询」后的起点轮询间隔（秒）。查询走缓存时加载遮罩只闪几百毫秒，
@@ -72,8 +73,11 @@ START_POLL = 0.15
 #: 点「查询」后等「这一轮查询真的生效」的上限（秒）。
 START_TIMEOUT = 30
 #: 导出失败后的重试次数（不含首次）。只对「站点明确报下载失败」这种偶发失败重试；
-#: 静默超时不重试（见 export_current 里的说明）。
+#: 静默超时最多再试 SILENT_RETRIES 次（多半是环境抖动，比如同时有别的
+#: 自动化工具接入浏览器），还不行就降级。
 EXPORT_RETRIES = 2
+#: 静默超时（没文件也没提示）的重试次数。
+SILENT_RETRIES = 1
 #: 子端口逐个导的总时间预算（秒）。25 个端口若个个卡满超时会把任务拖到小时级，
 #: 超预算就停手，没导到的记录保持原状态，下次查询再补。
 SUBPORT_BUDGET = 900
@@ -364,22 +368,84 @@ async def _wait_dialog_ready(page: Page, timeout: int = 60):
     raise RuntimeError("导出对话框没有出现（或内容为空）。")
 
 
-async def _wait_new_file(page: Page, directory: Path, before: set[str],
+def download_search_dirs(primary: Path) -> list[Path]:
+    """找导出文件时要扫的目录：先我们指定的，再兜底浏览器默认下载目录。
+
+    为什么必须多看一个目录
+    ----------------------
+    `Browser.setDownloadBehavior` 是**浏览器级**的设置。只要有第二个 Playwright
+    客户端接入过同一个 Chrome（哪怕只是打开页面读一眼，然后 browser.close()），
+    它就会把这个设置重置掉，之后导出成功的文件会落到 Chrome 默认下载目录
+    （`%USERPROFILE%\\Downloads`）里，而我们的轮询还盯着自己那个临时目录。
+
+    结果就是：导出其实成功了，代码却判「等了 N 秒没有文件」，然后降级重试、
+    白等十几分钟——早期「站点单次导出超过 2909 条就导不出来」的错误结论，
+    就是这么来的（实测 4754 条 28 秒、5685 条也能正常导出）。
+
+    所以两边都扫：正常情况下文件在自己目录里；有别的客户端插过手时在默认目录里。
+    """
+    dirs = [primary]
+    home = Path(os.environ.get("USERPROFILE") or Path.home())
+    for name in ("Downloads", "下载"):
+        candidate = home / name
+        try:
+            if candidate.is_dir() and candidate.resolve() != primary.resolve():
+                dirs.append(candidate)
+        except OSError:
+            continue
+    return dirs
+
+
+def snapshot_dirs(dirs: list[Path]) -> dict[Path, set[str]]:
+    """记下各目录里已有哪些文件，用来分辨「这次新出现的」。"""
+    out: dict[Path, set[str]] = {}
+    for directory in dirs:
+        try:
+            out[directory] = {p.name for p in directory.iterdir()}
+        except OSError:
+            out[directory] = set()
+    return out
+
+
+def new_files(dirs: list[Path], before: dict[Path, set[str]]) -> list[Path]:
+    """各目录里新出现的、已经下载完的文件（跳过 .crdownload 半成品）。"""
+    found: list[Path] = []
+    for directory in dirs:
+        try:
+            names = {p.name for p in directory.iterdir()}
+        except OSError:
+            continue
+        for name in sorted(names - before.get(directory, set())):
+            if name.endswith(".crdownload"):
+                continue
+            path = directory / name
+            try:
+                if path.is_file():
+                    found.append(path)
+            except OSError:
+                continue
+    return found
+
+
+async def _wait_new_file(page: Page, directories: list[Path],
+                         before: dict[Path, set[str]],
                          timeout: int = EXPORT_TIMEOUT) -> Path | None:
-    """等下载目录里出现新文件，并等它大小稳定。
+    """等导出文件出现，并等它大小稳定。
+
+    directories 里每个目录都会扫（见 download_search_dirs 的说明）。
 
     等待期间同步盯着页面提示：站点导出失败时不会留下任何文件，
     只在页面上弹一条「下载失败」就结束了。只等文件的话，
     这种失败要白等到超时才暴露——用户早就看见提示了，代码却看不见。
     """
-    deadline = asyncio.get_event_loop().time() + timeout
+    started_at = asyncio.get_event_loop().time()
+    deadline = started_at + timeout
     target: Path | None = None
     while asyncio.get_event_loop().time() < deadline:
         await asyncio.sleep(POLL_INTERVAL)
-        files = [p for p in directory.iterdir()
-                 if p.name not in before and not p.name.endswith(".crdownload")]
+        files = new_files(directories, before)
         if files:
-            target = files[0]
+            target = max(files, key=lambda p: p.stat().st_mtime)
             break
         failure = await _page_failure(page)
         if failure:
@@ -452,7 +518,8 @@ async def _trigger_export(
     timeout: int = EXPORT_TIMEOUT,
 ) -> Path | None:
     """点「导出」→ 弹框里再点「导出」→ 等文件落地。"""
-    before = {p.name for p in download_dir.iterdir()}
+    dirs = download_search_dirs(download_dir)
+    before = snapshot_dirs(dirs)
     await page.get_by_role("button", name="导出", exact=True).click()
     await _wait_dialog_ready(page)
     if trace is not None:
@@ -461,7 +528,7 @@ async def _trigger_export(
             trace.append(f"弹框条数={count}")
     dialog = page.locator(".el-dialog:visible").filter(has_text="条数").first
     await dialog.locator("button.btn_exp").click()
-    return await _wait_new_file(page, download_dir, before, timeout=timeout)
+    return await _wait_new_file(page, dirs, before, timeout=timeout)
 
 
 async def _fill_ports(page: Page, main_port: str = "", sub_port: str = "") -> None:
@@ -520,18 +587,19 @@ async def export_current(
     path: Path | None = None
     last_error = ""
     timed_out = False
+    silent_tries = 0
     for attempt in range(1, EXPORT_RETRIES + 2):
         timed_out = False
         try:
             path = await _trigger_export(page, download_dir, trace, timeout=timeout)
             if path is not None:
                 break
-            # 没等到文件，页面也没弹任何提示：站点点完「导出」就直接不管了，
-            # 数据量超上限时就是这样。这种情况**不重试**——站点连文件都没生成，
-            # 再等一轮还是同样的结果，只会把等待时间翻倍。
-            # 用户看到「一直卡着」就是被这里的三轮超时叠出来的。
+            # 没等到文件，页面也没弹任何提示。多半不是「数据量大到导不出来」，
+            # 而是环境抖了一下（比如同时有别的自动化工具接入浏览器，把下载
+            # 目录重置了）。先按 SILENT_RETRIES 再试一次，别急着降级。
             last_error = f"等了 {timeout} 秒没有文件，页面也没有失败提示"
             timed_out = True
+            silent_tries += 1
         except ExportFailed as exc:
             # 站点明确报「下载失败」：偶发抖动，重试有机会成功。
             last_error = str(exc)
@@ -540,7 +608,7 @@ async def export_current(
         if trace is not None:
             trace.append(f"第{attempt}次导出失败：{last_error[:60]}")
         await _close_export_dialog(page)
-        if timed_out:
+        if timed_out and silent_tries > SILENT_RETRIES:
             break
         if attempt <= EXPORT_RETRIES:
             await asyncio.sleep(2)
@@ -556,7 +624,8 @@ async def export_current(
         )
 
     rows = parse_export_xls(path)
-    # 用过的文件删掉，避免下次 before 集合判断失误。
+    # 用过的文件删掉：留在用户「下载」目录里会越堆越多
+    # （行业端口信息列表 (1).xls、(2).xls ……），也免得下一轮误判新文件。
     try:
         os.remove(path)
     except OSError:
@@ -678,23 +747,17 @@ async def export_bucket(
 
     三级下探：整档 → 主端口 → 子端口
     ---------------------------------
-    站点单次导出有量上限，实测同一档：
+    站点单次导出其实**没有条数上限**（实测 4754 条 28 秒、5685 条也能导）。
+    早先「2909 条以上导不出来」是误判：导出期间只要有第二个 Playwright 客户端
+    接入过浏览器，下载目录就被重置，文件落到默认下载目录里而我们没找到。
 
-      · 待审批    1 条    → 直接导，秒回
-      · 完成同步  2909 条 → 18 秒成功
-      · 完成同步  5685 条 → 站点既不生成文件也不报错，卡到超时
-      · 导入失败  4754 条 → 同 5685 条，且 4754 条全在一个主端口下
+    所以现在的策略是「先整档导，导不出来才拆」：
 
-    所以不按档位写死，按**实际条数**和**导出结果**决定：
-
-      1. 条数在安全线内（或没有主端口线索可拆）→ 整档导一次；
+      1. 条数在 SAFE_EXPORT_ROWS 以内（或没有主端口线索可拆）→ 整档导一次；
       2. 超了 → 按主端口分批，每批再查再导；
       3. 某批还是导不出来 → 退到该主端口下的子端口逐个导。
 
-    注意「先试再降」而不是「超线就降」：2909 条这种是能导的，
-    提前降到子端口会白查几十次；而 4754 条这一批试一次只花
-    SCOPE_TIMEOUT（120 秒）就转降级，比原先 300 秒×3 轮省下十几分钟。
-
+    三级都是兜底：正常情况下第一级就结束，一次查询一轮导出，几十秒的事。
     子端口层用 SUBPORT_BUDGET / SUBPORT_FAIL_LIMIT 兜住最坏情况。
     """
     download_dir.mkdir(parents=True, exist_ok=True)
