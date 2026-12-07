@@ -7,10 +7,10 @@ from pathlib import Path
 from time import monotonic
 from typing import Literal
 
-from playwright.async_api import BrowserContext, Locator, Page, Response, TimeoutError as BrowserTimeout
+from playwright.async_api import Browser, BrowserContext, Locator, Page, Response, TimeoutError as BrowserTimeout
 
 from app.config import settings
-from app.core.browser import browser_manager
+from app.core import detached_chrome
 
 Network = Literal["public", "vpn"]
 ORIGINS = {"public": "http://36.212.255.248:8112", "vpn": "http://10.30.251.9:8112"}
@@ -31,6 +31,7 @@ class PortalError(Exception):
 class PortalSession:
     def __init__(self) -> None:
         self.lock = asyncio.Lock()
+        self.browser: Browser | None = None
         self.context: BrowserContext | None = None
         self.page: Page | None = None
         self.network: Network = "public"
@@ -38,37 +39,78 @@ class PortalSession:
     def _url(self, path: str) -> str:
         return ORIGINS[self.network] + path
 
-    async def open(self, network: Network) -> dict:
+    def _profile(self) -> Path:
+        profile = settings.mobile_yinliu_browser_user_data_dir.expanduser().resolve()
+        other_profiles = (settings.browser_user_data_dir, settings.beijing_mobile_browser_user_data_dir)
+        if any(profile == Path(path).expanduser().resolve() for path in other_profiles):
+            raise PortalError("移动集团引流需要使用独立的 Chrome 配置目录。")
+        return profile
+
+    def _attach(self, browser: Browser) -> None:
+        if not browser.contexts:
+            raise PortalError("移动集团引流专用 Chrome 没有可用的页面会话。")
+        self.browser = browser
+        self.context = browser.contexts[0]
+        browser.on("disconnected", self._disconnected)
+
+    async def _restore(self) -> None:
+        if self.browser and self.browser.is_connected():
+            return
+        browser = await detached_chrome.reconnect_browser(self._profile())
+        if browser is not None:
+            self._attach(browser)
+
+    def _existing_page(self, network: Network) -> Page | None:
         if self.context is None:
-            profile = settings.mobile_yinliu_browser_user_data_dir.expanduser().resolve()
-            other_profiles = (settings.browser_user_data_dir, settings.beijing_mobile_browser_user_data_dir)
-            if any(profile == Path(path).expanduser().resolve() for path in other_profiles):
-                raise PortalError("移动集团引流需要使用独立的 Chrome 配置目录。")
-            self.context = await browser_manager.launch_persistent_context(profile)
-            self.context.on("close", self._closed)
-        if self.page is None or self.page.is_closed():
-            self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
-            self.page.set_default_timeout(settings.browser_timeout_ms)
-        if self.network != network or not self.page.url.startswith(ORIGINS[network] + "/"):
-            self.network = network
+            return None
+        prefix = ORIGINS[network] + "/"
+        return next((page for page in self.context.pages if page.url.startswith(prefix)), None)
+
+    async def open(self, network: Network) -> dict:
+        await self._restore()
+        if self.context is None:
+            try:
+                browser, _ = await detached_chrome.launch_browser(self._profile(), "移动集团引流专用 Chrome")
+            except RuntimeError as exc:
+                raise PortalError(str(exc)) from exc
+            self._attach(browser)
+        alternate: Network = "vpn" if network == "public" else "public"
+        self.page = self._existing_page(network) or self._existing_page(alternate)
+        self.network = network
+        if self.page is None:
+            pages = self.context.pages
+            self.page = pages[0] if len(pages) == 1 and pages[0].url == "about:blank" else await self.context.new_page()
+        self.page.set_default_timeout(settings.browser_timeout_ms)
+        if not self.page.url.startswith(ORIGINS[network] + "/"):
             await self.page.goto(self._url(ENTRANCES[network]), wait_until="domcontentloaded")
             await _require_navigation(self.page)
         await self.page.bring_to_front()
         return await self.status()
 
-    def _closed(self, context: BrowserContext) -> None:
-        if self.context is context:
-            self.context = None
-            self.page = None
+    def _disconnected(self, browser: Browser) -> None:
+        if self.browser is browser:
+            self.detach()
 
-    async def close(self) -> None:
-        if self.context:
-            await self.context.close()
+    def detach(self) -> None:
+        """释放服务端引用，停用 Playwright 时由 CDP 断开连接。"""
+        self.browser = None
+        self.context = None
+        self.page = None
 
     async def status(self) -> dict:
         page = self.page
         if page is None or page.is_closed():
+            await self._restore()
+            other: Network = "vpn" if self.network == "public" else "public"
+            for network in (self.network, other):
+                page = self._existing_page(network)
+                if page is not None:
+                    self.page = page
+                    self.network = network
+                    break
+        if page is None or page.is_closed():
             return {"open": False, "authenticated": False, "account": "", "network": self.network}
+        page.set_default_timeout(settings.browser_timeout_ms)
         authenticated = (
             page.url.startswith(ORIGINS[self.network] + "/")
             and await page.locator(f'a[href="{TRANSFER}"]').count() > 0

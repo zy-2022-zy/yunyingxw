@@ -166,14 +166,6 @@ class BrowserManager:
             self._playwright = await async_playwright().start()
         return await self._playwright.chromium.connect_over_cdp(endpoint, timeout=2500)
 
-    async def launch_persistent_context(self, profile: Path) -> BrowserContext:
-        if self._playwright is None:
-            self._playwright = await async_playwright().start()
-        return await self._playwright.chromium.launch_persistent_context(
-            profile, executable_path=self._find_chrome(), headless=False,
-            accept_downloads=True, timezone_id="Asia/Shanghai", no_viewport=True,
-        )
-
     def status(self) -> dict:
         connected = bool(
             self._browser
@@ -216,7 +208,7 @@ class BrowserManager:
         await self._stop_owned_chrome()
 
     async def close(self) -> None:
-        """服务停止时断开 Playwright；任务级浏览器关闭由 close_browser 负责。"""
+        """关闭广东移动自动化 Chrome，再停止共享的 Playwright 驱动。"""
         await self.close_browser()
         if self._playwright:
             await self._playwright.stop()

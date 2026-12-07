@@ -42,10 +42,8 @@ async def lifespan(app: FastAPI):
             try:
                 await beijing_mobile_task_service.close()
             finally:
-                try:
-                    await mobile_yinliu_session.close()
-                finally:
-                    await browser_manager.close()
+                mobile_yinliu_session.detach()
+                await browser_manager.close()
 
 
 app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=lifespan)
