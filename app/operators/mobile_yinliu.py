@@ -2,12 +2,23 @@
 
 import asyncio
 import re
+from base64 import b64encode
+from contextlib import suppress
 from datetime import date, datetime, time, timedelta, timezone
+from mimetypes import guess_type
 from pathlib import Path
 from time import monotonic
-from typing import Literal
+from typing import BinaryIO, Literal
 
-from playwright.async_api import Browser, BrowserContext, Locator, Page, Response, TimeoutError as BrowserTimeout
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Error as BrowserError,
+    Locator,
+    Page,
+    Response,
+    TimeoutError as BrowserTimeout,
+)
 
 from app.config import settings
 from app.core import detached_chrome
@@ -25,6 +36,8 @@ EXPORT_PREFIX = "关键信息报备表"
 TASK_WAIT_SECONDS = 105
 PORT_PLACEHOLDER = "请输入子端口号"
 IMPORT_PAUSE = (1.8, 2.2)
+FILE_SELECTION_TIMEOUT_SECONDS = 60
+FILE_CHUNK_BYTES = 512 * 1024
 
 
 class PortalError(Exception):
@@ -307,12 +320,44 @@ async def _wait_transfer(
     raise PortalError("本次导出仍未取得结果，请在数据传输中心的下载中心查看任务。")
 
 
+async def _set_import_file(input_field: Locator, source: BinaryIO, filename: str) -> None:
+    # 分块传入内容，让浏览器组装文件而无需访问来源文件系统。
+    chunks = await input_field.page.evaluate_handle("[]")
+    try:
+        while chunk := await asyncio.to_thread(source.read, FILE_CHUNK_BYTES):
+            await chunks.evaluate(
+                """(parts, encoded) => {
+                    const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
+                    parts.push(bytes);
+                }""",
+                b64encode(chunk).decode("ascii"),
+            )
+        await input_field.evaluate(
+            """(input, {parts, name, mimeType}) => {
+                const selection = new DataTransfer();
+                selection.items.add(new File(parts, name, {type: mimeType}));
+                input.files = selection.files;
+                input.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+                input.dispatchEvent(new Event('change', {bubbles: true}));
+            }""",
+            {"parts": chunks, "name": filename, "mimeType": guess_type(filename)[0] or "application/octet-stream"},
+        )
+    finally:
+        with suppress(BrowserError):
+            await chunks.dispose()
+
+
 async def _select_import_file(page: Page, dialog: Locator, label: str, path: Path) -> None:
     try:
         field = dialog.locator(".el-form-item").filter(has=page.get_by_text(label, exact=True))
-        async with page.expect_file_chooser() as selection:
-            await _button(field, "选取文件").click()
-        await (await selection.value).set_files(path)
+        input_field = field.locator('input[type="file"]')
+        await input_field.wait_for(state="attached")
+        try:
+            async with asyncio.timeout(max(settings.browser_timeout_ms / 1000, FILE_SELECTION_TIMEOUT_SECONDS)):
+                with path.open("rb") as source:
+                    await _set_import_file(input_field, source, path.name)
+        except (BrowserTimeout, TimeoutError) as exc:
+            raise PortalError(f"向 Chrome 传入「{label}」超时，门户尚未确认选中文件。") from exc
         filename = field.get_by_text(path.name, exact=True)
         await filename.wait_for()
         uploading = field.locator(".el-upload-list__item.is-uploading:visible").first
