@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     browser_cdp_url: str = "http://127.0.0.1:9222"
     browser_user_data_dir: str = _default_profile
     beijing_mobile_browser_user_data_dir: Path = Path(_default_profile).with_name("ChromeAutomationBeijingMobile")
+    mobile_yinliu_browser_user_data_dir: Path = Path(_default_profile).with_name("ChromeAutomationMobileYinliu")
     hangzhou_telecom_base_url: str = ""
     hangzhou_telecom_app_id: SecretStr = SecretStr("")
     hangzhou_telecom_app_key: SecretStr = SecretStr("")

@@ -18,7 +18,9 @@ from app.api.debug import router as debug_router
 from app.api.query import router as query_router
 from app.api.beijing_mobile import router as beijing_mobile_router
 from app.api.hangzhou_telecom import router as hangzhou_telecom_router
+from app.api.mobile_yinliu import router as mobile_yinliu_router
 from app.api.operator_b import router as operator_b_router
+from app.operators.mobile_yinliu import session as mobile_yinliu_session
 from app.operators.operator_b.browser import browser_session as shanghai_browser_session
 from app.services.beijing_mobile_service import beijing_mobile_task_service
 
@@ -40,7 +42,10 @@ async def lifespan(app: FastAPI):
             try:
                 await beijing_mobile_task_service.close()
             finally:
-                await browser_manager.close()
+                try:
+                    await mobile_yinliu_session.close()
+                finally:
+                    await browser_manager.close()
 
 
 app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=lifespan)
@@ -67,6 +72,7 @@ app.include_router(query_router)
 app.include_router(beijing_mobile_router)
 app.include_router(hangzhou_telecom_router)
 app.include_router(operator_b_router)
+app.include_router(mobile_yinliu_router)
 
 @app.get("/beijing-mobile", include_in_schema=False)
 @app.get("/beijing_mobile.html", include_in_schema=False)

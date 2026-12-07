@@ -166,6 +166,14 @@ class BrowserManager:
             self._playwright = await async_playwright().start()
         return await self._playwright.chromium.connect_over_cdp(endpoint, timeout=2500)
 
+    async def launch_persistent_context(self, profile: Path) -> BrowserContext:
+        if self._playwright is None:
+            self._playwright = await async_playwright().start()
+        return await self._playwright.chromium.launch_persistent_context(
+            profile, executable_path=self._find_chrome(), headless=False,
+            accept_downloads=True, timezone_id="Asia/Shanghai", no_viewport=True,
+        )
+
     def status(self) -> dict:
         connected = bool(
             self._browser

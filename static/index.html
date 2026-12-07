@@ -48,6 +48,10 @@
     <button type="button" data-sh-view="upload" aria-controls="sh-upload"><span class="ico" aria-hidden="true">↑</span>上报</button>
     <button type="button" data-sh-view="query" aria-controls="sh-query"><span class="ico" aria-hidden="true">⌕</span>状态查询</button>
     <button type="button" data-sh-view="ledger" aria-controls="sh-ledger"><span class="ico" aria-hidden="true">▤</span>报备台账</button>
+  </nav>
+  <nav class="nav" id="mobile-yinliu-nav" aria-label="移动集团引流功能" hidden>
+    <button type="button" class="active" data-my-view="upload" aria-controls="my-upload" aria-current="page"><span class="ico" aria-hidden="true">↑</span>批量上报</button>
+    <button type="button" data-my-view="query" aria-controls="my-query"><span class="ico" aria-hidden="true">⌕</span>已生效查询</button>
   </nav></div>
   <div class="side-foot">运营商报备自动化助手<br>本机服务 · 数据来自当前浏览器会话</div>
 </aside>
@@ -59,6 +63,7 @@
   <button type="button" id="tab-beijing" role="tab" aria-selected="false" aria-controls="page-beijing" data-operator-hash="#beijing-mobile" tabindex="-1">北京移动</button>
   <button type="button" id="tab-hangzhou" role="tab" aria-selected="false" aria-controls="page-hangzhou" data-operator-hash="#hangzhou-telecom" tabindex="-1">杭州电信</button>
   <button type="button" id="tab-shanghai" role="tab" aria-selected="false" aria-controls="page-shanghai" data-operator-hash="#shanghai-mobile" tabindex="-1">上海移动</button>
+  <button type="button" id="tab-mobile-yinliu" role="tab" aria-selected="false" aria-controls="page-mobile-yinliu" data-operator-hash="#mobile-yinliu" tabindex="-1">移动集团引流</button>
 </div>
 <div id="operator-a-panel" role="tabpanel" aria-labelledby="tab-operator-a" tabindex="0">
 <section class="page" id="page-upload" aria-labelledby="gdUploadHeading">
@@ -508,13 +513,48 @@
     </div>
   </section>
 </section>
+<section class="page" id="page-mobile-yinliu" role="tabpanel" aria-labelledby="tab-mobile-yinliu" tabindex="0">
+  <header class="report-page-head"><h1>移动集团引流</h1></header>
+  <section class="panel" aria-labelledby="my-session-heading">
+    <div class="panel-head"><h2 id="my-session-heading">短彩自服务平台</h2></div>
+    <p class="muted">在专用 Chrome 完成短信验证并选好地区账号，返回这里刷新登录状态。</p>
+    <div class="toolbar">
+      <div class="field"><label for="my-network">访问入口</label><select class="btn" id="my-network"><option value="public">公网</option><option value="vpn">VPN</option></select></div>
+      <button class="btn" id="my-open" type="button">打开门户 Chrome</button>
+      <button class="btn" id="my-refresh" type="button">刷新登录状态</button>
+    </div>
+    <div class="notice show info" id="my-session-notice" role="status">请打开门户 Chrome。</div>
+  </section>
+  <section class="panel" id="my-upload" aria-labelledby="my-upload-heading">
+    <div class="panel-head"><h2 id="my-upload-heading">批量上报</h2><span class="muted">每批最多 1 万条，每个文件最多 50 MB</span></div>
+    <form id="my-upload-form">
+      <div class="form-grid">
+        <div class="field"><label for="my-excel">关键信息报备表</label><input id="my-excel" name="excel" type="file" accept=".xlsx" required></div>
+        <div class="field"><label for="my-proof">证明材料</label><input id="my-proof" name="proof" type="file" accept=".zip" required><span class="hint">ZIP 内支持 PNG、JPG、JPEG</span></div>
+      </div>
+      <div class="actions"><button class="btn primary" id="my-upload-submit" type="submit" disabled>提交报备</button></div>
+    </form>
+    <div class="notice" id="my-upload-notice" role="status"></div>
+  </section>
+  <section class="panel" id="my-query" aria-labelledby="my-query-heading" hidden>
+    <div class="panel-head"><h2 id="my-query-heading">已生效查询</h2></div>
+    <form id="my-query-form">
+      <div class="form-grid">
+        <div class="field"><label for="my-start">报备开始日期</label><input id="my-start" type="date" required></div>
+        <div class="field"><label for="my-end">报备结束日期</label><input id="my-end" type="date" required></div>
+      </div>
+      <div class="actions"><button class="btn primary" id="my-query-submit" type="submit" disabled>查询并下载 Excel</button></div>
+    </form>
+    <div class="notice" id="my-query-notice" role="status"></div>
+  </section>
+</section>
 </div>
 </main>
 </div>
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台"};
+const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台", "mobile-yinliu":"移动集团引流"};
 const operatorTabs = [...document.querySelectorAll(".operator-tabs [role='tab']")];
 let operatorAPage = "query";
 
@@ -532,6 +572,7 @@ function go(name) {
   $("crumb").textContent = labels[name];
   if (name === "beijing") $("page-beijing").dispatchEvent(new Event("beijing-tab-shown"));
   if (name === "shanghai") $("page-shanghai").dispatchEvent(new Event("shanghai-tab-shown"));
+  if (name === "mobile-yinliu") $("page-mobile-yinliu").dispatchEvent(new Event("mobile-yinliu-tab-shown"));
 }
 
 function syncOperator() {
@@ -543,6 +584,7 @@ function syncOperator() {
   $("beijing-nav").hidden = selectedTab.id !== "tab-beijing";
   $("hangzhou-nav").hidden = selectedTab.id !== "tab-hangzhou";
   $("shanghai-nav").hidden = selectedTab.id !== "tab-shanghai";
+  $("mobile-yinliu-nav").hidden = selectedTab.id !== "tab-mobile-yinliu";
   for (const tab of operatorTabs) {
     const selected = tab === selectedTab;
     tab.setAttribute("aria-selected", String(selected));
@@ -625,5 +667,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js"></script>
+<script type="module" src="/mobile-yinliu.js"></script>
 </body>
 </html>
