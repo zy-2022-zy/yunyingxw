@@ -91,6 +91,8 @@ def _audit_fields(record: dict[str, str]) -> dict:
         "report_link": record.get("报备链接", ""),
         "example_link": record.get("示例链接", ""),
         "audit_time": record.get("报备时间", ""),
+        "message_type": record.get("消息类型", ""),
+        "reporter": record.get("报备人", ""),
     }
 
 

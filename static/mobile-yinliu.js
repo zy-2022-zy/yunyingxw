@@ -4,6 +4,8 @@ const page = byId("page-mobile-yinliu");
 const uploadForm = byId("my-upload-form");
 const queryForm = byId("my-query-form");
 const networkSelect = byId("my-network");
+const workspaceSelect = byId("my-workspace");
+const workspaceOpen = byId("my-workspace-open");
 const openButton = byId("my-open");
 const refreshButton = byId("my-refresh");
 const views = [...document.querySelectorAll("#mobile-yinliu-nav [data-my-view]")];
@@ -15,13 +17,19 @@ const queryPorts = byId("my-query-ports");
 const queryStart = byId("my-query-start");
 const queryEnd = byId("my-query-end");
 const queryDownload = byId("my-query-download");
+const historyRows = byId("my-query-history-rows");
+const statusFilters = [...document.querySelectorAll("#my-query-result [data-my-audit-filter]")];
+const selectedStatuses = new Set();
 const rowsPerPage = 50;
 let busy = false;
 let authenticated = false;
+let portalOpen = false;
 let connectedNetwork = null;
+let activeAccount = "";
 let queryResult = null;
 let resultPage = 0;
 let recentLoad = 0;
+let historyLoad = 0;
 
 function notice(id, text, kind = "info") {
   const element = byId(id);
@@ -29,36 +37,65 @@ function notice(id, text, kind = "info") {
   element.className = text ? "notice show " + kind : "notice";
 }
 
+function isConnected() {
+  return authenticated && activeAccount && connectedNetwork === networkSelect.value;
+}
+
 function updateControls() {
-  const connected = authenticated && connectedNetwork === networkSelect.value;
+  const connected = isConnected();
   openButton.disabled = busy;
   refreshButton.disabled = busy;
   networkSelect.disabled = busy;
+  workspaceSelect.disabled = busy || connectedNetwork !== networkSelect.value || !workspaceSelect.querySelector("option[value]:not([value=''])");
+  workspaceOpen.disabled = busy || !portalOpen || connectedNetwork !== networkSelect.value;
   queryMode.disabled = busy;
   queryStart.disabled = busy || queryMode.value !== "time";
   queryEnd.disabled = busy || queryMode.value !== "time";
+  queryPorts.disabled = busy || queryMode.value !== "port";
   const fileMode = queryMode.value === "file";
   queryFile.disabled = busy || !fileMode;
   queryFile.required = fileMode && manualFile.open;
   for (const button of recentRows.querySelectorAll("button")) button.disabled = busy || !connected;
+  for (const button of historyRows.querySelectorAll("button")) button.disabled = busy || !connected;
+  queryDownload.disabled = busy || !connected || !queryResult?.query_id;
+  for (const button of statusFilters) button.disabled = busy;
   byId("my-upload-submit").disabled = busy || !connected;
   const submit = byId("my-query-submit");
   submit.hidden = fileMode && !manualFile.open;
   submit.disabled = busy || !connected;
 }
 
-function showSession(data, followBrowser) {
+async function showSession(data, followBrowser) {
+  const changed = connectedNetwork !== data.network || activeAccount !== data.account;
+  portalOpen = data.open;
   authenticated = data.authenticated;
   connectedNetwork = data.network;
+  activeAccount = data.account || "";
   if (followBrowser && data.open) networkSelect.value = connectedNetwork;
+  const options = (data.workspaces || []).slice();
+  if (activeAccount && !options.includes(activeAccount)) options.unshift(activeAccount);
+  workspaceSelect.replaceChildren(...(activeAccount ? [] : [new Option("请选择工作区域", "")]),
+    ...options.map(account => new Option(account, account)));
+  workspaceSelect.value = activeAccount;
+  if (changed) {
+    uploadForm.reset();
+    queryFile.value = "";
+    queryPorts.value = "";
+    queryStart.value = "";
+    queryEnd.value = "";
+    clearQueryResult();
+    notice("my-upload-notice", "");
+    notice("my-query-notice", "");
+  }
   if (!data.open) notice("my-session-notice", "请打开门户 Chrome。");
   else if (!data.authenticated) notice("my-session-notice", "请在专用 Chrome 中完成登录并选择地区账号。");
   else if (connectedNetwork !== networkSelect.value) notice("my-session-notice", "点击「打开门户 Chrome」切换访问入口。");
   else {
     const account = data.account ? "。当前账号 " + data.account : "";
-    notice("my-session-notice", "自服务平台已登录" + account + "。提交或查询前请确认门户已选中目标地区。", "success");
+    notice("my-session-notice", "自服务平台已登录" + account + "。", "success");
   }
-  refreshRecentImports();
+  await refreshRecentImports();
+  await refreshRecentQueries();
 }
 
 async function request(path, options = {}) {
@@ -91,20 +128,35 @@ async function run(id, message, callback) {
 
 function refresh(followBrowser = false) {
   return run("my-session-notice", "正在检查登录状态…", async () => {
-    showSession(await (await request("/session")).json(), followBrowser);
+    await showSession(await (await request("/session")).json(), followBrowser);
   });
 }
 
 openButton.addEventListener("click", () => run("my-session-notice", "正在打开门户 Chrome…", async () => {
   const response = await request("/session", jsonPost({network: networkSelect.value}));
-  showSession(await response.json(), true);
+  await showSession(await response.json(), true);
 }));
 refreshButton.addEventListener("click", () => refresh());
+workspaceSelect.addEventListener("change", () => {
+  const account = workspaceSelect.value;
+  workspaceSelect.value = activeAccount;
+  if (!account || account === activeAccount) return;
+  run("my-session-notice", "正在切换工作区域…", async () => {
+    await showSession(await (await request("/workspace", jsonPost({account}))).json());
+  });
+});
+workspaceOpen.addEventListener("click", () => run("my-session-notice", "正在打开其他区域的登录页面…", async () => {
+  await showSession(await (await request("/workspace", jsonPost({}))).json());
+  notice("my-session-notice", "请在新门户标签页登录并选择地区。完成后点击「刷新登录状态」，再从「工作区域」选择。");
+}));
 networkSelect.addEventListener("change", () => {
   updateControls();
   if (connectedNetwork !== networkSelect.value) {
     notice("my-session-notice", "点击「打开门户 Chrome」进入所选入口。");
     refreshRecentImports();
+    refreshRecentQueries();
+    clearQueryResult();
+    notice("my-query-notice", "");
   } else {
     refresh();
   }
@@ -119,7 +171,6 @@ for (const button of views) {
       else item.removeAttribute("aria-current");
       byId(item.getAttribute("aria-controls")).hidden = !active;
     }
-    if (button.dataset.myView === "query" && queryMode.value === "file" && !busy) refreshRecentImports();
   });
 }
 
@@ -151,7 +202,7 @@ async function refreshRecentImports() {
   table.hidden = true;
   recentRows.replaceChildren();
   status.hidden = false;
-  if (!authenticated || connectedNetwork !== networkSelect.value) {
+  if (!isConnected()) {
     status.textContent = "登录门户后可查看最近上传。";
     return;
   }
@@ -161,7 +212,7 @@ async function refreshRecentImports() {
     const {items} = await (await request("/imports")).json();
     if (load !== recentLoad) return;
     if (!items.length) {
-      status.textContent = "当前账号暂无通过本工具保存的上传记录。";
+      status.textContent = "当前工作区域暂无通过本工具保存的上传记录。";
       return;
     }
 
@@ -186,7 +237,7 @@ async function refreshRecentImports() {
       button.addEventListener("click", () => {
         if (busy) return;
         manualFile.open = false;
-        queryOriginal("/imports/" + encodeURIComponent(item.upload_id) + "/query", {method: "POST"}, true);
+        queryOriginal("/imports/" + encodeURIComponent(item.upload_id) + "/query?result_view=true", {method: "POST"}, true);
       });
       row.insertCell().append(button);
     }
@@ -198,100 +249,138 @@ async function refreshRecentImports() {
   }
 }
 
+async function refreshRecentQueries() {
+  const load = ++historyLoad;
+  const status = byId("my-query-history-status");
+  const table = byId("my-query-history-table");
+  table.hidden = true;
+  historyRows.replaceChildren();
+  status.hidden = false;
+  if (!isConnected()) {
+    status.textContent = "登录门户后可查看查询历史。";
+    return;
+  }
+
+  status.textContent = "正在读取查询历史…";
+  try {
+    const {items} = await (await request("/query-history")).json();
+    if (load !== historyLoad) return;
+    if (!items.length) {
+      status.textContent = "当前工作区域暂无查询记录。";
+      return;
+    }
+    for (const item of items) {
+      const row = historyRows.insertRow();
+      const time = new Date(item.queried_at).toLocaleString("zh-CN", {hour12: false, timeZone: "Asia/Shanghai"});
+      for (const value of [time, item.mode_name, item.condition, item.row_count]) row.insertCell().textContent = value;
+      const button = document.createElement("button");
+      button.className = "btn";
+      button.type = "button";
+      button.textContent = "查看结果";
+      button.setAttribute("aria-label", "查看结果 " + item.condition);
+      button.addEventListener("click", () => run("my-query-notice", "正在读取查询结果…", async () => {
+        const data = await (await request("/query-history/" + encodeURIComponent(item.query_id))).json();
+        renderQuery(data, time);
+        byId("my-query-result").scrollIntoView({block: "nearest"});
+      }));
+      row.insertCell().append(button);
+    }
+    table.hidden = false;
+    status.hidden = true;
+    updateControls();
+  } catch (error) {
+    if (load === historyLoad) status.textContent = "查询历史读取失败。" + error.message;
+  }
+}
+
 function renderResultPage() {
   if (!queryResult) return;
-  const {rows, audit_checked: checked, mode} = queryResult;
-  const direct = mode === "port";
+  const {columns, rows} = queryResult;
+  const auditIndex = columns.indexOf("审核状态");
+  const filtered = selectedStatuses.size ? rows.filter(row => selectedStatuses.has(row[auditIndex])) : rows;
   const tbody = byId("my-query-rows");
-  const headings = [...byId("my-query-columns").children].map(cell => cell.textContent);
   const first = resultPage * rowsPerPage;
   const content = document.createDocumentFragment();
-  for (const row of rows.slice(first, first + rowsPerPage)) {
+  for (const row of filtered.slice(first, first + rowsPerPage)) {
     const tr = document.createElement("tr");
-    let values = row;
-    if (mode !== "time") {
-      const audit = row.upload_status === "上传失败" ? "—" : row.audit_status || (checked ? "未查到" : "待查询");
-      const report = [row.report_link, row.example_link, row.audit_time, row.audit_reason, row.note];
-      values = direct ? [row.port, row.signature, row.upload_status, audit, ...report]
-        : [row.row, row.port, row.signature, row.upload_status, row.upload_failure, audit, ...report];
-    }
-    values.forEach((value, index) => {
+    row.forEach((value, index) => {
       const cell = tr.insertCell();
-      if (headings[index] === "驳回原因") cell.className = "my-rejection-reason";
-      if (headings[index] === "报备链接" || headings[index] === "示例链接") cell.className = "my-report-link";
+      switch (columns[index]) {
+      case "驳回原因": cell.className = "my-rejection-reason"; break;
+      case "报备链接":
+      case "示例链接": cell.className = "my-report-link"; break;
+      case "子端口号": cell.className = "my-port"; break;
+      case "报备时间": cell.className = "my-report-time"; break;
+      }
       cell.textContent = value || "—";
     });
     content.append(tr);
   }
+  if (!filtered.length) {
+    const empty = document.createElement("tr");
+    const cell = empty.insertCell();
+    cell.colSpan = columns.length;
+    cell.className = "empty";
+    cell.textContent = selectedStatuses.size ? "没有符合当前筛选的记录。" : "没有查询结果。";
+    content.append(empty);
+  }
   tbody.replaceChildren(content);
-  byId("my-query-pagination").hidden = rows.length <= rowsPerPage;
+  byId("my-query-count").textContent = "显示 " + filtered.length + " / " + rows.length + " 条";
+  byId("my-query-pagination").hidden = filtered.length <= rowsPerPage;
   byId("my-query-prev").disabled = resultPage === 0;
-  byId("my-query-next").disabled = first + rowsPerPage >= rows.length;
-  byId("my-query-page").textContent = "第 " + (resultPage + 1) + " 页，共 " + Math.ceil(rows.length / rowsPerPage) + " 页";
+  byId("my-query-next").disabled = first + rowsPerPage >= filtered.length;
+  byId("my-query-page").textContent = "第 " + (resultPage + 1) + " 页，共 " + Math.ceil(filtered.length / rowsPerPage) + " 页";
 }
 
-function renderQuery(data) {
-  const task = data.task;
-  const direct = data.mode === "port";
-  const byTime = data.mode === "time";
-  const summary = byTime ? (data.rows.length ? "查到 " + data.rows.length + " 条审核记录。" : "")
-    : direct ? "已查询 " + data.port_count + " 个子端口。上传状态按成功显示。"
-    : task ? [data.filename, task.status, task.time].filter(Boolean).join(" · ") : data.filename;
-  const stageMessage = {
-    not_found: "上传中心暂未显示对应批次，可稍后再次查询。",
-    processing: "文件仍在处理中，完成后可再次查询。",
-    unknown: "门户状态暂未进入审核查询阶段，可稍后刷新。",
-  }[data.stage];
-  const detail = [stageMessage, ...data.messages].filter(Boolean);
-  const range = data.audit_range ? "报备时间 " + data.audit_range.start + " 至 " + data.audit_range.end : "";
-  const kind = task?.status === "处理失败" && !data.audit_checked && !detail.length ? "error"
-    : data.stage === "finished" && !detail.length ? "success" : "info";
-  notice("my-query-notice", [summary, range, ...detail].filter(Boolean).join("\n"), kind);
-  if (!data.rows.length) return;
+function renderQuery(data, historyTime = "") {
   queryResult = data;
   resultPage = 0;
-  const reportColumns = ["报备链接", "示例链接", "报备时间", "驳回原因", "备注"];
-  const headings = byTime ? data.columns
-    : direct ? ["子端口号", "签名", "上传状态", "审核状态", ...reportColumns]
-    : ["原表行号", "子端口号", "签名", "上传状态", "上传失败原因", "审核状态", ...reportColumns];
-  byId("my-query-columns").replaceChildren(...headings.map(name => {
+  selectedStatuses.clear();
+  const condition = [data.mode_name, data.condition, historyTime].filter(Boolean).join(" · ");
+  notice("my-query-notice", [condition, ...data.messages].join("\n"));
+  notice("my-query-export-notice", "");
+  byId("my-query-columns").replaceChildren(...data.columns.map(name => {
     const heading = document.createElement("th");
     heading.scope = "col";
     heading.textContent = name;
     return heading;
   }));
-  const metrics = byTime ? [] : direct ? [
-    ["子端口", data.port_count],
-    ["未查到", data.rows.filter(row => row.note).length],
-  ] : [
-    ["原表", data.rows.length],
-    ["上传成功", data.rows.filter(row => row.upload_status === "上传成功").length],
-    ["上传失败", data.rows.filter(row => row.upload_status === "上传失败").length],
-  ];
-  if (!byTime && !direct) {
-    const pending = data.rows.filter(row => row.upload_status === "待确认").length;
-    if (pending) metrics.push(["上传待确认", pending]);
+  const statusColumn = data.columns.indexOf("审核状态");
+  for (const button of statusFilters) {
+    const status = button.dataset.myAuditFilter;
+    const count = data.rows.filter(row => row[statusColumn] === status).length;
+    button.textContent = count + " " + status;
+    button.setAttribute("aria-pressed", "false");
   }
-  const auditCounts = new Map();
-  const auditIndex = byTime ? headings.indexOf("审核状态") : -1;
-  for (const row of data.rows) {
-    const audit = byTime ? row[auditIndex] : row.audit_status;
-    if (audit) auditCounts.set(audit, (auditCounts.get(audit) || 0) + 1);
-  }
-  metrics.push(...auditCounts);
-  byId("my-query-summary").replaceChildren(...metrics.map(([name, value]) => {
-    const metric = document.createElement("span");
-    metric.className = "mini";
-    const count = document.createElement("b");
-    count.textContent = value;
-    metric.append(count, name);
-    return metric;
-  }));
-  const result = byId("my-query-result");
-  result.dataset.mode = data.mode || "file";
-  result.hidden = false;
+  byId("my-query-result").hidden = false;
   renderResultPage();
+  updateControls();
 }
+
+for (const button of statusFilters) {
+  button.addEventListener("click", () => {
+    const status = button.dataset.myAuditFilter;
+    if (selectedStatuses.has(status)) selectedStatuses.delete(status);
+    else selectedStatuses.add(status);
+    button.setAttribute("aria-pressed", String(selectedStatuses.has(status)));
+    resultPage = 0;
+    renderResultPage();
+  });
+}
+
+queryDownload.addEventListener("click", () => run("my-query-export-notice", "正在生成 Excel…", async () => {
+  const filters = new URLSearchParams();
+  for (const status of selectedStatuses) filters.append("status", status);
+  const response = await request("/query-history/" + encodeURIComponent(queryResult.query_id) + "/excel?" + filters);
+  const download = document.createElement("a");
+  download.href = URL.createObjectURL(await response.blob());
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const filename = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  download.download = filename ? decodeURIComponent(filename[1]) : "移动集团引流查询结果.xlsx";
+  download.click();
+  setTimeout(() => URL.revokeObjectURL(download.href), 1000);
+  notice("my-query-export-notice", "");
+}));
 
 queryFile.addEventListener("change", () => {
   clearQueryResult();
@@ -333,7 +422,7 @@ function queryByFile() {
     notice("my-query-notice", "请选择非空的原始文件，文件最多 50 MB。", "error");
     return;
   }
-  queryOriginal("/query", {method: "POST", body: form});
+  queryOriginal("/query?result_view=true", {method: "POST", body: form});
 }
 
 function queryOriginal(path, options, fromHistory = false) {
@@ -341,38 +430,15 @@ function queryOriginal(path, options, fromHistory = false) {
     clearQueryResult();
     const data = await (await request(path, options)).json();
     renderQuery(data);
-    if (fromHistory && data.task && data.task_count_matches !== false) await refreshRecentImports();
+    if (fromHistory) await refreshRecentImports();
+    await refreshRecentQueries();
   });
 }
 
 function clearQueryResult() {
-  const previous = queryDownload.getAttribute("href");
-  if (previous) URL.revokeObjectURL(previous);
-  queryDownload.removeAttribute("href");
-  queryDownload.hidden = true;
   queryResult = null;
   byId("my-query-result").hidden = true;
-}
-
-async function renderTimeQuery(response, params) {
-  const type = response.headers.get("Content-Type") || "";
-  let data;
-  if (type.startsWith("multipart/form-data")) {
-    const parts = await response.formData();
-    data = JSON.parse(parts.get("preview"));
-    queryDownload.href = URL.createObjectURL(parts.get("excel"));
-    queryDownload.download = data.filename;
-    queryDownload.hidden = false;
-  } else if (type.startsWith("application/json")) {
-    data = await response.json();
-  } else {
-    throw new Error("当前服务尚未提供日期查询列表，请重启报备程序后再试。");
-  }
-  const message = data.error || (data.rows.length ? "" : "所选报备日期内没有审核记录。");
-  renderQuery({
-    ...data, mode: "time", stage: "finished", messages: message ? [message] : [],
-    audit_range: {start: params.start + " 00:00:00", end: params.end + " 23:59:59"},
-  });
+  updateControls();
 }
 
 queryMode.addEventListener("change", setQueryMode);
@@ -390,7 +456,7 @@ queryForm.addEventListener("submit", event => {
     return;
   }
   const params = mode === "port" ? {ports: queryPorts.value.split(/[\s,，、;；]+/).filter(Boolean)}
-    : {start: queryStart.value, end: queryEnd.value, include_preview: true};
+    : {start: queryStart.value, end: queryEnd.value};
   if (mode === "port" && !params.ports.length) {
     notice("my-query-notice", "请填写子端口号。", "error");
     return;
@@ -403,12 +469,9 @@ queryForm.addEventListener("submit", event => {
     : "正在按时间查询审核记录、导出 Excel 并读取驳回原因…";
   run("my-query-notice", progress, async () => {
     clearQueryResult();
-    const response = await request("/direct-query", jsonPost(params));
-    if (mode === "port") {
-      renderQuery(await response.json());
-    } else {
-      await renderTimeQuery(response, params);
-    }
+    const response = await request("/direct-query?result_view=true", jsonPost(params));
+    renderQuery(await response.json());
+    await refreshRecentQueries();
   });
 });
 

@@ -3,14 +3,16 @@
 import asyncio
 import json
 import shutil
+import sqlite3
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path, PureWindowsPath
-from typing import Annotated
+from typing import Annotated, Literal
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from playwright.async_api import Error as BrowserError
 from pydantic import BaseModel
@@ -18,6 +20,7 @@ from starlette.background import BackgroundTask
 
 from app.operators import mobile_yinliu as portal
 from app.operators.mobile_yinliu_workbook import AUDIT, PORT, read_original, read_rows, validate_proof
+from app.services import mobile_yinliu_query_history as queries
 from app.services import mobile_yinliu_upload_history as history
 from app.services.mobile_yinliu_service import query_audit_ports, query_reports
 
@@ -27,6 +30,10 @@ MAX_FILE_BYTES = 50 * 1024 * 1024
 
 class BrowserRequest(BaseModel):
     network: portal.Network = "public"
+
+
+class WorkspaceRequest(BaseModel):
+    account: str = ""
 
 
 class ExportRequest(BaseModel):
@@ -60,13 +67,19 @@ async def _browser_operation():
 async def browser_status(response: Response):
     response.headers["Cache-Control"] = "no-store"
     async with _browser_operation():
-        return await portal.session.status()
+        return await portal.session.workspace_status()
 
 
 @router.post("/session")
 async def open_browser(request: BrowserRequest):
     async with _browser_operation():
         return await portal.session.open(request.network)
+
+
+@router.post("/workspace")
+async def switch_workspace(request: WorkspaceRequest):
+    async with _browser_operation():
+        return await portal.session.switch_workspace(request.account)
 
 
 async def _save_input(upload: UploadFile, directory: Path, suffix: str) -> Path:
@@ -93,6 +106,65 @@ async def _history_directory() -> Path | None:
     if session["authenticated"] and session["account"]:
         return history.account_directory(session["network"], session["account"])
     return None
+
+
+async def _require_history_directory() -> Path:
+    directory = await _history_directory()
+    if directory is None:
+        raise HTTPException(422, "请先登录门户并选择工作区域。")
+    return directory
+
+
+async def _save_query_result(directory: Path, mode: str, condition: str, result: dict) -> dict:
+    view = queries.snapshot(mode, condition, result)
+    try:
+        await asyncio.to_thread(queries.save, directory, view)
+    except (OSError, sqlite3.Error):
+        view["query_id"] = None
+        view["messages"].append("查询历史保存失败，当前结果暂时无法导出。")
+    return view
+
+
+@router.get("/query-history")
+async def recent_queries(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    async with _browser_operation():
+        directory = await _history_directory()
+        items = await asyncio.to_thread(queries.recent, directory) if directory is not None else []
+    return {"items": items}
+
+
+async def _saved_query(query_id: UUID) -> dict:
+    async with _browser_operation():
+        directory = await _require_history_directory()
+        result = await asyncio.to_thread(queries.get, directory, query_id)
+    if result is None:
+        raise HTTPException(404, "当前工作区域的最近查询中找不到这条结果。")
+    return result
+
+
+@router.get("/query-history/{query_id}")
+async def load_query_result(query_id: UUID, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return await _saved_query(query_id)
+
+
+@router.get("/query-history/{query_id}/excel")
+async def download_query_result(
+    query_id: UUID, status: Annotated[list[Literal["已生效", "已驳回"]] | None, Query()] = None,
+):
+    view = await _saved_query(query_id)
+    workbook = await asyncio.to_thread(queries.excel, view, status or [])
+    stamp = view["queried_at"][:19].replace(":", "").replace("T", "-")
+    filename = quote(f"移动集团引流-{stamp}.xlsx")
+    return Response(
+        workbook,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+        },
+    )
 
 
 @router.get("/imports")
@@ -162,7 +234,7 @@ async def _query_original(
 
 
 @router.post("/imports/{upload_id}/query")
-async def query_saved_import(upload_id: UUID, response: Response):
+async def query_saved_import(upload_id: UUID, response: Response, result_view: bool = False):
     response.headers["Cache-Control"] = "no-store"
     async with _browser_operation():
         directory = await _history_directory()
@@ -184,27 +256,32 @@ async def query_saved_import(upload_id: UUID, response: Response):
                 )
             except OSError:
                 pass
-        return result
+        return await _save_query_result(directory, "file", record.filename, result) if result_view else result
 
 
 @router.post("/query")
 async def query_upload(
     response: Response,
     excel: Annotated[UploadFile, File()],
+    result_view: bool = False,
 ):
     response.headers["Cache-Control"] = "no-store"
     async with _browser_operation():
+        history_dir = await _require_history_directory() if result_view else None
         with tempfile.TemporaryDirectory(prefix="mobile-yinliu-query-") as folder:
             directory = Path(folder)
             excel_path = await _save_input(excel, directory, ".xlsx")
-            return await _query_original(excel_path, excel_path.name, directory)
+            result = await _query_original(excel_path, excel_path.name, directory)
+        if history_dir is not None:
+            return await _save_query_result(history_dir, "file", excel_path.name, result)
+        return result
 
 
 async def _audit_preview(page, path: Path) -> dict:
     try:
         records = [row.values for row in await asyncio.to_thread(read_rows, path, AUDIT)]
     except ValueError as exc:
-        return {"columns": [], "rows": [], "error": f"页面明细读取失败。{exc}可下载门户 Excel。"}
+        return {"columns": [], "rows": [], "error": f"页面明细读取失败。{exc}"}
     available = list(records[0]) if records else []
     await portal.add_rejection_reasons(page, records)
     if records and portal.REJECTION_COLUMN not in available:
@@ -235,14 +312,20 @@ def _export_parts(path: Path, media_type: str, preview: dict, boundary: str):
 
 
 async def _export_file(
-    start: date, end: date, *, effective_only: bool, include_preview: bool = False,
+    start: date, end: date, *, effective_only: bool, include_preview: bool = False, result_view: bool = False,
 ) -> Response:
     headers = {"Cache-Control": "no-store"}
     async with _browser_operation():
+        history_dir = await _require_history_directory() if result_view else None
         directory = Path(tempfile.mkdtemp(prefix="mobile-yinliu-export-"))
         try:
             page = await portal.session.require_login()
             path = await portal.export_audits(page, start, end, directory, effective_only=effective_only)
+            if history_dir is not None:
+                result = await _audit_preview(page, path) if path else {"columns": [], "rows": []}
+                view = await _save_query_result(history_dir, "time", f"{start} 至 {end}", result)
+                shutil.rmtree(directory, ignore_errors=True)
+                return JSONResponse(view, headers=headers)
             if path is None:
                 if include_preview:
                     shutil.rmtree(directory, ignore_errors=True)
@@ -277,7 +360,7 @@ async def export_effective(request: ExportRequest):
 
 
 @router.post("/direct-query")
-async def direct_query(request: DirectQueryRequest, response: Response):
+async def direct_query(request: DirectQueryRequest, response: Response, result_view: bool = False):
     ports = list(dict.fromkeys(port.strip() for port in request.ports if port.strip()))
     has_dates = request.start is not None or request.end is not None
     if bool(ports) == has_dates:
@@ -285,10 +368,14 @@ async def direct_query(request: DirectQueryRequest, response: Response):
     if ports:
         response.headers["Cache-Control"] = "no-store"
         async with _browser_operation():
-            return await query_audit_ports(ports)
+            directory = await _require_history_directory() if result_view else None
+            result = await query_audit_ports(ports)
+            return await _save_query_result(directory, "port", "、".join(ports), result) if directory else result
     if request.start is None or request.end is None:
         raise HTTPException(422, "请填写完整的报备开始日期和结束日期。")
     start, end = request.start, request.end
     if end < start:
         raise HTTPException(422, "结束日期不能早于开始日期。")
-    return await _export_file(start, end, effective_only=False, include_preview=request.include_preview)
+    return await _export_file(
+        start, end, effective_only=False, include_preview=request.include_preview, result_view=result_view,
+    )

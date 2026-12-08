@@ -24,8 +24,11 @@
 .nav[hidden],.top-actions[hidden]{display:none}
 #my-query [hidden]{display:none}
 #my-query-form > .actions:first-child{margin:0 0 16px}
-#my-query-download{text-decoration:none}
-#my-query-result[data-mode=time] td{min-width:90px;max-width:280px;overflow-wrap:anywhere}
+#my-workspace{max-width:min(380px,75vw)}
+#my-query-result .actions{margin:14px 0}
+#my-query-result td{overflow-wrap:anywhere}
+#my-query-result td.my-port,#my-query-result td.my-report-time{white-space:nowrap}
+#my-query-result button[aria-pressed=true]{background:#edf4ff;border-color:#82aee7;color:#2365ba}
 #my-query-result td.my-rejection-reason{min-width:240px;max-width:480px;white-space:pre-wrap;overflow-wrap:anywhere}
 #my-query-result td.my-report-link{min-width:130px;max-width:240px;overflow-wrap:anywhere}
 #my-recent-uploads table{min-width:0}
@@ -34,6 +37,9 @@
 #my-manual-file{margin-top:14px}
 #my-manual-file summary{cursor:pointer;color:#2365ba;font-size:13px}
 #my-manual-file .field{margin-top:12px}
+#my-query-history{margin-top:18px}
+#my-query-history summary{cursor:pointer;color:#2365ba;font-size:13px}
+#my-query-history .table-wrap{margin-top:10px}
 </style>
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
@@ -534,6 +540,8 @@
       <div class="field"><label for="my-network">访问入口</label><select class="btn" id="my-network"><option value="public">公网</option><option value="vpn">VPN</option></select></div>
       <button class="btn" id="my-open" type="button">打开门户 Chrome</button>
       <button class="btn" id="my-refresh" type="button">刷新登录状态</button>
+      <div class="field"><label for="my-workspace">工作区域</label><select class="btn" id="my-workspace" disabled><option value="">请先登录</option></select></div>
+      <button class="btn" id="my-workspace-open" type="button" disabled>登录其他区域</button>
     </div>
     <div class="notice show info" id="my-session-notice" role="status">请打开门户 Chrome。</div>
   </section>
@@ -586,12 +594,17 @@
       </div>
       <div class="actions">
         <button class="btn primary" id="my-query-submit" type="submit" disabled>查询报备状态</button>
-        <a class="btn" id="my-query-download" download hidden>下载 Excel</a>
       </div>
     </form>
     <div class="notice" id="my-query-notice" role="status"></div>
     <div id="my-query-result" hidden>
-      <div class="result-summary" id="my-query-summary"></div>
+      <div class="actions" role="group" aria-label="审核状态筛选">
+        <button class="btn" type="button" data-my-audit-filter="已生效" aria-pressed="false">已生效</button>
+        <button class="btn" type="button" data-my-audit-filter="已驳回" aria-pressed="false">已驳回</button>
+        <span class="muted" id="my-query-count" aria-live="polite"></span>
+        <button class="btn" id="my-query-download" type="button">下载 Excel</button>
+      </div>
+      <div class="notice" id="my-query-export-notice" role="status"></div>
       <div class="table-wrap" role="region" aria-label="逐条报备结果" tabindex="0">
         <table aria-label="逐条报备结果">
           <thead><tr id="my-query-columns"></tr></thead>
@@ -604,6 +617,16 @@
         <button class="btn" id="my-query-next" type="button">下一页</button>
       </div>
     </div>
+    <details id="my-query-history">
+      <summary>最近 10 次查询</summary>
+      <p class="muted" id="my-query-history-status" role="status">登录门户后可查看查询历史。</p>
+      <div class="table-wrap" id="my-query-history-table" hidden>
+        <table aria-label="最近 10 次查询">
+          <thead><tr><th scope="col">查询时间</th><th scope="col">查询方式</th><th scope="col">查询条件</th><th scope="col">结果数</th><th scope="col">操作</th></tr></thead>
+          <tbody id="my-query-history-rows"></tbody>
+        </table>
+      </div>
+    </details>
   </section>
 </section>
 </div>
@@ -725,6 +748,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js"></script>
-<script type="module" src="/mobile-yinliu.js?v=exact-port-lookup"></script>
+<script type="module" src="/mobile-yinliu.js?v=query-workspaces"></script>
 </body>
 </html>

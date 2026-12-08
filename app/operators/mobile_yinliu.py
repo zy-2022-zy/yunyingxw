@@ -84,11 +84,54 @@ class PortalSession:
         if browser is not None:
             self._attach(browser)
 
-    def _existing_page(self, network: Network) -> Page | None:
+    def _portal_pages(self, network: Network) -> list[Page]:
         if self.context is None:
-            return None
+            return []
         prefix = ORIGINS[network] + "/"
-        return next((page for page in self.context.pages if page.url.startswith(prefix)), None)
+        return [page for page in self.context.pages if not page.is_closed() and page.url.startswith(prefix)]
+
+    def _existing_page(self, network: Network) -> Page | None:
+        pages = self._portal_pages(network)
+        return self.page if self.page in pages else next(iter(pages), None)
+
+    async def _workspaces(self) -> dict[str, Page]:
+        pages = self._portal_pages(self.network)
+        active = self.page
+        if active is not None and active in pages:
+            pages.remove(active)
+            pages.insert(0, active)
+        workspaces = {}
+        for page in pages:
+            with suppress(BrowserError):
+                if await _is_authenticated(page):
+                    if account := await _account(page):
+                        workspaces.setdefault(account, page)
+        return workspaces
+
+    async def workspace_status(self) -> dict:
+        current = await self.status()
+        return {**current, "workspaces": list(await self._workspaces())}
+
+    async def switch_workspace(self, account: str) -> dict:
+        current = await self.status()
+        if self.context is None or not current["open"]:
+            raise PortalError("请先打开门户 Chrome。")
+        if account:
+            selected = (await self._workspaces()).get(account)
+            if selected is None:
+                raise PortalError("这个工作区域的门户会话已关闭或已退出，请重新登录。")
+            self.page = selected
+        else:
+            for page in self._portal_pages(self.network):
+                if await page.get_by_placeholder("短信验证码").first.is_visible():
+                    await page.bring_to_front()
+                    break
+            else:
+                page = await self.context.new_page()
+                page.set_default_timeout(settings.browser_timeout_ms)
+                await page.goto(self._url(ENTRANCES[self.network]), wait_until="domcontentloaded")
+                await page.bring_to_front()
+        return await self.workspace_status()
 
     async def open(self, network: Network) -> dict:
         await self._restore()
@@ -98,8 +141,7 @@ class PortalSession:
             except RuntimeError as exc:
                 raise PortalError(str(exc)) from exc
             self._attach(browser)
-        alternate: Network = "vpn" if network == "public" else "public"
-        self.page = self._existing_page(network) or self._existing_page(alternate)
+        self.page = self._existing_page(network)
         if self.page is None:
             pages = self.context.pages
             self.page = pages[0] if len(pages) == 1 and pages[0].url == "about:blank" else await self.context.new_page()
@@ -112,7 +154,7 @@ class PortalSession:
             await self.page.goto(self._url(ENTRANCES[network]), wait_until="domcontentloaded")
             await _require_navigation(self.page)
         await self.page.bring_to_front()
-        return await self.status()
+        return await self.workspace_status()
 
     def _disconnected(self, browser: Browser) -> None:
         if self.browser is browser:
@@ -138,11 +180,7 @@ class PortalSession:
         if page is None or page.is_closed():
             return {"open": False, "authenticated": False, "account": "", "network": self.network}
         page.set_default_timeout(settings.browser_timeout_ms)
-        authenticated = (
-            page.url.startswith(ORIGINS[self.network] + "/")
-            and await page.locator(f'a[href="{TRANSFER}"]').count() > 0
-            and not await page.get_by_placeholder("短信验证码").first.is_visible()
-        )
+        authenticated = page in self._portal_pages(self.network) and await _is_authenticated(page)
         return {
             "open": True,
             "authenticated": authenticated,
@@ -181,6 +219,13 @@ async def _account(page: Page) -> str:
     triggers = page.locator(".el-dropdown [role=button][aria-haspopup]:visible")
     text = await triggers.all_inner_texts()
     return next((name.strip() for name in text if name.strip()), "")
+
+
+async def _is_authenticated(page: Page) -> bool:
+    return (
+        await page.locator(f'a[href="{TRANSFER}"]').count() > 0
+        and not await page.get_by_placeholder("短信验证码").first.is_visible()
+    )
 
 
 async def _require_navigation(page: Page) -> None:
