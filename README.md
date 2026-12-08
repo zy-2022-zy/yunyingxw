@@ -316,13 +316,18 @@ http://127.0.0.1:8000/
 
 在「杭州电信 → 子端口导入」提交平台模板 Excel 或包含 Excel 的 ZIP。Excel 内填写所属主端口和子端口。提交回执只表示平台已受理，在「导入日志」按 Excel 文件名或北京日期找批次。
 
+操作日期默认留空，可以只按文件名查。页面只选一个日期时，查询当天的批次。
+
 | 本机接口 | 入参 | 返回 |
 | --- | --- | --- |
 | `POST /api/hangzhou-telecom/imports` | `multipart/form-data` 的 `file`，支持 `.xls`、`.xlsx`、`.zip` | `status=submitted`、`archive_name`、`excel_files`、`submitted_at` |
 | `POST /api/hangzhou-telecom/imports/query` | JSON，选填 `file_name`、成对的 `start_at`/`end_at`（北京时间）、`page`、`rows` | 批次和分页信息、两级状态、逐条处理结果、可下载的 CSV 文件名 |
 | `POST /api/hangzhou-telecom/imports/download` | JSON，`file_name` 和 `operated_at` 对应查询结果，`stage` 取 `province` 或 `group` | 该批次的原始 CSV |
+| `POST /api/hangzhou-telecom/imports/export` | JSON，当前查询结果中的一个批次对象 | 与页面明细对应的 XLSX，端口号按文本保存 |
 
 省侧日志中的「录入成功」表示已进入后续处理。集团处理完成后，省侧送审的记录结合集团失败日志核对，省侧失败仍按省侧原因展示。上传异常时可先按文件名查日志，确认平台是否收单后再重试。
+
+「导入日志」在当前浏览器保留最近 10 次成功查询的条件及当时的结果。点击历史项直接查看该页快照，原始 CSV 下载仍从平台读取对应批次。
 
 ## 上海移动调用方式
 

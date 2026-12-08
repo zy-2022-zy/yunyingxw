@@ -68,6 +68,8 @@
 .hz-live-table { min-width: 0; }
 .hz-batch-table { min-width: 680px; }
 .hz-record-table { min-width: 590px; }
+.hz-record-table th:last-child { width: 48%; }
+.hz-record-table td:last-child { white-space: pre-wrap; }
 :is(.hz-live-table, .hz-batch-table, .hz-record-table) td { overflow-wrap: anywhere; }
 :is(.hz-live-table, .hz-batch-table, .hz-record-table) small { display: block; color: var(--hz-text); }
 .hz-live-table strong { display: block; }
@@ -77,6 +79,12 @@
 .hz-dialog::backdrop { background: #142c4a70; }
 .hz-dialog .table-wrap { max-height: 58vh; }
 .hz-dialog .hz-form-feedback { margin-bottom: 12px; }
+.hz-history { margin-top: 20px; border-top: 1px solid var(--hz-line); padding-top: 14px; }
+.hz-history summary { cursor: pointer; font-size: 13px; font-weight: 650; }
+.hz-history ul { display: grid; gap: 6px; list-style-type: none; padding: 0; margin: 8px 0 0; }
+.hz-history .btn { width: 100%; display: flex; justify-content: space-between; text-align: left; flex-wrap: wrap; gap: 5px 14px; }
+.hz-history .btn span { overflow-wrap: anywhere; }
+.hz-history .btn small { color: var(--hz-text); }
 
 @media (max-width: 820px) {
   .hz-live-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }

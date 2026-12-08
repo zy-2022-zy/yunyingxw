@@ -164,6 +164,9 @@ class HangzhouTelecomClient:
                 raise PlatformError("杭州电信平台响应格式异常。")
             success = envelope.get("success")
             if success is not True and not (isinstance(success, str) and success.lower() == "true"):
+                message = envelope.get("msg")
+                if action != TOKEN and isinstance(message, str) and message.strip().rstrip("！!。") == "accessToken不存在或已过期":
+                    raise _TokenExpired()
                 code = envelope.get("errorCode")
                 step["operator_error_code"] = code
                 suffix = f"（错误码 {code}）" if type(code) is int else ""

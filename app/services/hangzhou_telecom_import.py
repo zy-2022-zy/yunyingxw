@@ -4,13 +4,18 @@ import base64
 import binascii
 import csv
 import io
+import re
 import stat
 import zipfile
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal
 
-from pydantic import BaseModel
+from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from pydantic import BaseModel, computed_field
 
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -22,6 +27,13 @@ LOG_FIELDS = {
 }
 PORT_HEADERS = ("主端口号", "所属主端口", "所属主端口号")
 CHILD_HEADERS = ("子端口号", "子端口")
+PORT_RESULT_LABELS = {
+    "province_failed": "省侧失败",
+    "awaiting_group": "待集团审核",
+    "group_failed": "集团侧失败",
+    "group_passed": "集团通过",
+    "unknown": "待核对",
+}
 
 
 class ImportFileError(ValueError):
@@ -30,6 +42,13 @@ class ImportFileError(ValueError):
 
 def platform_basename(value: str) -> str:
     return PurePosixPath(value.strip().replace("\\", "/")).name
+
+
+def is_port_import_log(row: dict) -> bool:
+    # The SP response omits task type. The platform-generated Excel suffix
+    # identifies it when present (__3 for port imports, __13 for traffic links).
+    match = re.search(r"__([0-9]+)\.xlsx?$", _text(row.get("fileName")), re.IGNORECASE)
+    return match is None or match[1] == "3"
 
 
 def prepare_import(filename: str, content: bytes) -> tuple[str, bytes, list[str]]:
@@ -172,6 +191,21 @@ class ImportPortResult(BaseModel):
     group_field: str = ""
     group_reason: str = ""
 
+    @computed_field
+    @property
+    def failure_stage(self) -> LogStage | None:
+        return {"province_failed": "province", "group_failed": "group"}.get(self.status)
+
+    @computed_field
+    @property
+    def failure_reason(self) -> str:
+        return {"province_failed": self.province_reason, "group_failed": self.group_reason}.get(self.status, "")
+
+    @computed_field
+    @property
+    def failure_field(self) -> str:
+        return {"province_failed": self.province_field, "group_failed": self.group_field}.get(self.status, "")
+
 
 class ImportLog(BaseModel):
     file_name: str
@@ -198,6 +232,8 @@ def _stage_entries(row: dict, stage: LogStage, warnings: list[str]) -> tuple[str
         warnings.append(title + "文件：" + str(exc))
         return None, [], False
     if not data:
+        if filename:
+            warnings.append(title + "文件：平台未返回文件内容。")
         return None, [], not (filename or row.get(content_key))
     filename = filename or title + "处理日志.csv"
     try:
@@ -217,7 +253,7 @@ def build_import_log(row: dict) -> ImportLog:
     for entry in group:
         if entry.port_key:
             group_by_port.setdefault(entry.port_key, []).append(entry)
-    group_readable = group_readable and all(entry.port_key and entry.reason for entry in group)
+    group_readable = group_readable and all(entry.port_key for entry in group)
 
     records: list[ImportPortResult] = []
     matched: set[tuple[str, str]] = set()
@@ -225,14 +261,14 @@ def build_import_log(row: dict) -> ImportLog:
         values = dict(row_number=entry.row_number, pport=entry.pport, cport=entry.cport,
                       province_field=entry.field, province_reason=entry.reason)
         if "录入成功" not in entry.reason:
-            records.append(ImportPortResult(status="province_failed" if entry.reason else "unknown", **values))
+            records.append(ImportPortResult(status="province_failed" if entry.reason or entry.field else "unknown", **values))
             continue
         failures = group_by_port.get(entry.port_key, [])
         if failures:
             matched.add(entry.port_key)
             reasons = "；".join(dict.fromkeys(item.reason for item in failures if item.reason))
             fields = "；".join(dict.fromkeys(item.field for item in failures if item.field))
-            records.append(ImportPortResult(status="group_failed" if reasons else "unknown",
+            records.append(ImportPortResult(status="group_failed",
                                             group_field=fields, group_reason=reasons, **values))
         elif group_state == 3:
             records.append(ImportPortResult(status="group_passed" if group_readable and entry.port_key else "unknown", **values))
@@ -241,7 +277,7 @@ def build_import_log(row: dict) -> ImportLog:
     for entry in group:
         if entry.port_key not in matched:
             records.append(ImportPortResult(row_number=entry.row_number, pport=entry.pport, cport=entry.cport,
-                                            status="group_failed" if entry.reason else "unknown",
+                                            status="group_failed" if entry.cport or entry.reason else "unknown",
                                             group_field=entry.field, group_reason=entry.reason))
 
     status = "unknown"
@@ -263,3 +299,40 @@ def build_import_log(row: dict) -> ImportLog:
         group_status=_text(row.get("groupProcessStateName")) or {1: "未发送集团", 2: "集团处理中", 3: "集团处理完成"}.get(group_state, "—"),
         status=status, province_file=province_file, group_file=group_file, records=records, warnings=warnings,
     )
+
+
+def export_import_details(batch: ImportLog) -> bytes:
+    if not batch.records:
+        raise ImportFileError("该批次没有可导出的逐条明细。")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "子端口报备明细"
+    sheet.append(["导入文件", "操作时间", "原表行号", "主端口号", "子端口号", "处理结果", "失败原因",
+                  "错误字段", "省侧回执", "集团回执"])
+    for cell in sheet[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="235FB1")
+    for row_index, record in enumerate(batch.records, start=2):
+        values = (
+            batch.file_name, batch.operated_at, record.row_number, record.pport, record.cport,
+            PORT_RESULT_LABELS[record.status],
+            record.failure_reason or ("平台未提供具体原因" if record.failure_stage else ""),
+            record.failure_field, record.province_reason, record.group_reason,
+        )
+        for index, value in enumerate(values, start=1):
+            if isinstance(value, str):
+                value = ILLEGAL_CHARACTERS_RE.sub("", value)
+            cell = sheet.cell(row=row_index, column=index, value=value)
+            if isinstance(value, str):
+                cell.data_type = "s"
+            if index in (4, 5):
+                cell.number_format = "@"
+            if index in (1, 7, 9, 10):
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+    for index, width in enumerate((52, 22, 12, 17, 23, 16, 64, 18, 42, 56), start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()

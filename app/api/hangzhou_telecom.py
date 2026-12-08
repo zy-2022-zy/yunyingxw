@@ -2,6 +2,7 @@
 
 import base64
 from datetime import datetime, timedelta
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 from urllib.parse import quote
 
@@ -18,6 +19,8 @@ from app.services.hangzhou_telecom_import import (
     ImportLog,
     LogStage,
     build_import_log,
+    export_import_details,
+    is_port_import_log,
     platform_basename,
     prepare_import,
     read_log_file,
@@ -176,7 +179,7 @@ def query_imports(request: ImportLogRequest, response: Response) -> ImportLogRes
     try:
         with log_step("查询杭州电信导入日志", page=request.page, page_size=request.rows):
             rows = client.import_logs(params)
-        records = [build_import_log(row) for row in rows]
+        records = [build_import_log(row) for row in rows if is_port_import_log(row)]
     except PlatformError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
     response.headers["Cache-Control"] = "no-store"
@@ -195,7 +198,8 @@ def download_import_log(request: ImportDownloadRequest) -> Response:
         })
         matches = [
             row for row in rows
-            if _text(row, "fileName") == request.file_name and _text(row, "operateTime") == key.strftime(TIME_FORMAT)
+            if is_port_import_log(row) and _text(row, "fileName") == request.file_name
+            and _text(row, "operateTime") == key.strftime(TIME_FORMAT)
         ]
         if len(matches) > 1:
             raise HTTPException(status_code=409, detail="有多批记录使用同一文件名和操作时间，无法确定要下载的日志。")
@@ -210,5 +214,19 @@ def download_import_log(request: ImportDownloadRequest) -> Response:
     return Response(raw, media_type="application/octet-stream", headers={
         "Cache-Control": "no-store",
         "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
+@router.post("/imports/export")
+def export_import_result(batch: ImportLog) -> Response:
+    try:
+        content = export_import_details(batch)
+    except ImportFileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    name = PurePosixPath(platform_basename(batch.file_name)).stem or "杭州电信"
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
+        "Cache-Control": "no-store",
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name + "_加工明细.xlsx", safe=""),
         "X-Content-Type-Options": "nosniff",
     })

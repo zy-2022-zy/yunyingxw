@@ -339,11 +339,11 @@
   </form>
 
   <section class="panel hz-results-panel" id="hz-query-view" aria-labelledby="hz-batch-heading" hidden>
-    <div class="hz-panel-head"><div><h2 id="hz-batch-heading">导入批次</h2><p>按原 Excel 文件名或操作日期查找批次，支持查看逐条结果。</p></div></div>
+    <div class="hz-panel-head"><div><h2 id="hz-batch-heading">子端口导入批次</h2><p>可按 Excel 文件名查询，操作日期选填。只选一天时，查询该日的批次。</p></div></div>
     <form class="hz-live-filters" id="hz-batch-form">
       <div class="field"><label for="hz-batch-name">导入文件名</label><input id="hz-batch-name" maxlength="512" placeholder="输入 Excel 文件名关键字"></div>
-      <div class="field"><label for="hz-batch-start">操作开始日期</label><input id="hz-batch-start" type="date"></div>
-      <div class="field"><label for="hz-batch-end">操作结束日期</label><input id="hz-batch-end" type="date"></div>
+      <div class="field"><label for="hz-batch-start">操作开始日期（选填）</label><input id="hz-batch-start" type="date"></div>
+      <div class="field"><label for="hz-batch-end">操作结束日期（选填）</label><input id="hz-batch-end" type="date"></div>
       <button class="btn primary" type="submit">查询日志</button>
     </form>
     <div class="hz-query-feedback" id="hz-batch-feedback" role="status" hidden></div>
@@ -357,6 +357,11 @@
         <button class="btn" id="hz-batch-next" type="button">下一页</button>
       </div>
     </div>
+    <details class="hz-history">
+      <summary id="hz-history-title">最近 10 次查询</summary>
+      <p id="hz-history-feedback" class="hz-help" role="status"></p>
+      <ul id="hz-history-list"></ul>
+    </details>
   </section>
   <section class="panel hz-results-panel" id="hz-live-view" aria-labelledby="hz-live-heading" hidden>
     <div class="hz-panel-head">
@@ -386,9 +391,10 @@
     <div class="hz-form-feedback" id="hz-record-message" role="status" hidden></div>
     <p class="hz-help" id="hz-record-empty" hidden>平台没有返回可逐条核对的明细。</p>
     <div class="table-wrap" id="hz-record-table" tabindex="0" aria-label="逐条处理结果表">
-      <table class="hz-record-table"><thead><tr><th scope="col">行号</th><th scope="col">子端口 / 主端口</th><th scope="col">处理结果</th><th scope="col">省侧结果</th><th scope="col">集团失败原因</th></tr></thead><tbody id="hz-record-rows"></tbody></table>
+      <table class="hz-record-table"><thead><tr><th scope="col">原表行号</th><th scope="col">子端口 / 主端口</th><th scope="col">处理节点</th><th scope="col">失败原因</th></tr></thead><tbody id="hz-record-rows"></tbody></table>
     </div>
     <div class="hz-actions">
+      <button class="btn primary" id="hz-export-processed" type="button">导出加工明细 XLSX</button>
       <button class="btn" id="hz-download-province" type="button">下载省侧 CSV</button>
       <button class="btn" id="hz-download-group" type="button">下载集团 CSV</button>
     </div>
