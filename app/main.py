@@ -1,5 +1,7 @@
 """FastAPI 应用入口：负责生命周期、路由注册和静态前端挂载。"""
 
+import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -25,6 +27,14 @@ from app.services.beijing_mobile_service import beijing_mobile_task_service
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 打开应用日志。默认情况下 sh_mobile.* 这些 logger 没有 handler，
+    # INFO 级别的过程信息（查了多少条、第几片、导了几行）会被直接丢弃，
+    # 出问题只能靠翻数据库和猜。级别可用 YUNYINGXW_LOG_LEVEL 覆盖。
+    level = logging.getLevelName(os.environ.get("YUNYINGXW_LOG_LEVEL", "INFO").upper())
+    logging.basicConfig(
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logging.getLogger("sh_mobile").setLevel(level if isinstance(level, int) else logging.INFO)
     configure_operation_log(settings.operation_log_dir)
     # 服务启动时只初始化 Playwright，不主动启动或弹出 Chrome。
     await browser_manager.start(

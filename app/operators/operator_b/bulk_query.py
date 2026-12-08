@@ -33,22 +33,18 @@ Chrome 默认下载目录（`%USERPROFILE%\\Downloads`），而我们的轮询�
 那个临时目录 → 判「等了 N 秒没有文件」→ 误以为数据量大导不出来。
 现在改成两处目录都扫（见 download_search_dirs），这个坑填上了。
 
-导出弹框里只有「全部导出」，没有区间输入框、没有下拉，不能自定义分段
-（实测弹框文字：「导出 | 条数 | 1 ~ 4754 | 导出」），所以拆批只能靠收窄筛选条件，
-可用的就是主端口号、子端口号这两级。于是导出走三级下探：
-
-    整档 → 主端口 → 子端口（叶子）
-
-每一级都是「先查条数、再试着导」，导不出来才往下一级走。条数在
-SAFE_EXPORT_ROWS 以内直接整档导；超了才拆。静默超时按 SILENT_RETRIES
-再试一次就降级，不再像早先那样等满 3 轮把 2 分钟拖成 15 分钟。
+优先调用门户导出方法按行分片，每一片落盘后校验条数。分片不通时，
+沿用导出弹框，并根据条数与台账可用的端口条件选择整档、主端口或子端口导出。
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
+import shutil
+import tempfile
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -60,6 +56,8 @@ from app.operators.operator_b.flow import click_button
 from app.operators.operator_b.ledger import REUSE_WINDOW_DAYS, _parse_time
 from app.operators.operator_b.query import DEFAULT_CITY
 
+logger = logging.getLogger("sh_mobile.export")
+
 #: 点「查询」后最多等多久（秒）。待审批档可能几千条，给宽一点。
 QUERY_TIMEOUT = 300
 #: 兜底导出超时：这一层**没有下探余地**时（比如台账缺主端口、或已经是最细的子端口）
@@ -68,13 +66,31 @@ EXPORT_TIMEOUT = 600
 #: 分层导出时**每一次尝试**的超时（还有下一级可下探时用这个）。
 #: 实测 4754 条整批导出 28 秒就下来，给 150 秒已有 5 倍余量。
 SCOPE_TIMEOUT = 150
-#: 单次导出的安全条数。实测（渠道管理部，2026-12-07）：
+#: 单次导出的安全条数（老的三级下探判据，保留给兜底路径用）。
+#: 实测（渠道管理部，2026-12-07）：
 #:   · 4751 条（1.2MB）→ 28 秒成功，反复成功
 #:   · 5685 条（1.9MB）→ 成功（磁盘上那份 1885696 字节的文件解析出 5685 行）
-#:   · 6372 条          → 连续两次各等 300 秒，弹框条数正确但不出文件、无提示
-#: 所以阈值落在 5685 与 6372 之间，取 6000：这以内整档一次导完；
-#: 超过就拆主端口分两批（各 230 / 4754 条，都是已验证能导的尺寸）。
+#:   · 6372 条          → 连续两次各等 300 秒，不出文件
+#: 站点确实在 5685~6372 之间卡壳，但每次卡多少没有规律，靠猜阈值不靠谱，
+#: 所以主路径改成按行分片（见 EXPORT_SLICE_ROWS），这里只作兜底。
 SAFE_EXPORT_ROWS = 6000
+#: 分片导出：每次只让站点导出这么多行。
+#:
+#: 站点自己的导出弹框就是分块的（agentIndustrySMSPort.html 第 1748~1759 行）：
+#:     <el-row v-for="index of indexCount">
+#:       条数 {{(index-1)*10000+1}} ~ {{index===indexCount ? total : index*10000}}
+#:       <button @click="exportAgentExcelData(index, index===indexCount?remainder:10000)">
+#: 即它把结果按 10000 行一块、每块一个「导出」按钮。也就是说 page/pageSize
+#: 就是分页参数（page 从 1 开始），我们完全可以直接按自己的节奏切。
+#:
+#: 取 3000 而不是 10000：单批越小，站点生成文件越快、越不容易触发那个
+#: 说不清的卡死；3000 也远低于 5685 这个已验证成功的尺寸。
+EXPORT_SLICE_ROWS = 3000
+#: 单片等待超时（秒）。站点对 isOpen=1 的账号会先加盲水印、每 3 秒轮询一次
+#: 最多 20 次（60 秒）才给下载，所以不能给太紧。
+SLICE_TIMEOUT = 240
+#: 单片失败后的重试次数（不含首次）。
+SLICE_RETRIES = 2
 #: 轮询间隔。
 POLL_INTERVAL = 1.5
 #: 点「查询」后的起点轮询间隔（秒）。查询走缓存时加载遮罩只闪几百毫秒，
@@ -674,6 +690,136 @@ def _secs(start: float) -> str:
     return f"{asyncio.get_event_loop().time() - start:.1f}s"
 
 
+async def _call_export_method(page: Page, page_index: int, page_size: int) -> None:
+    """直接调站点自己的导出方法，只把 page/pageSize 换成我们的切片参数。
+
+    为什么不用「点弹框里那个导出按钮」：
+    按钮的点击参数写死在模板里——`exportAgentExcelData(index, 这块行数)`，
+    一块就是 10000 行，我们没法让它只导 3000 行。但方法本身接受任意
+    page/pageSize，直接调等价于点按钮，还顺带复用了站点自己的分支逻辑
+    （isOpen=1 时先加水印再下载、isOpen=0 时直接下载 iframe）。
+    """
+    await page.evaluate(
+        """([index, size]) => {
+            const root = document.querySelector('#app');
+            const vm = root && root.__vue__;
+            if (!vm || typeof vm.exportAgentExcelData !== 'function') {
+                throw new Error('页面上找不到导出方法 exportAgentExcelData');
+            }
+            vm.exportAgentExcelData(index, size);
+        }""",
+        [page_index, page_size],
+    )
+
+
+async def export_sliced(
+    page: Page,
+    download_dir: Path,
+    total: int,
+    trace: list[str] | None = None,
+    slice_rows: int | None = None,
+) -> list[dict[str, str]]:
+    """按行把整个结果集切成若干片，一片一个文件，最后合并。
+
+    站点单批导出会莫名其妙卡死（5685 能导、6372 导不出，且没有提示），
+    与其猜阈值，不如自己切：`page` 是页号（1 基），`pageSize` 是每页行数，
+    实测 page=1&pageSize=100 拿回正好 100 行、page=2&pageSize=100 接着往下，
+    说明它就是普通分页，可以按任意粒度取。
+
+    关键细节
+    --------
+    · **每片都用同一个 pageSize**。分页偏移是按 pageSize 算的
+      （offset = (page-1) * pageSize），最后一片如果传「剩余行数」，
+      偏移就会算错、抓回错行。传固定值，让服务端自己截断即可。
+    · 每片下载到的文件**先落到 chunk_dir 留着**，再解析合并。
+      这样某一片失败重试时，前面已经拿下来的片不用重导。
+    · 合并时按整行去重（子端口号会复用，同一端口多条历史是正常的，
+      所以不能按端口去重，只能去完全相同的行）。
+    """
+    if total <= 0:
+        return []
+    if slice_rows is None:
+        slice_rows = int(os.environ.get("SH_MOBILE_EXPORT_SLICE", str(EXPORT_SLICE_ROWS)))
+    if slice_rows < 1:
+        raise ValueError("分片导出的每片行数必须大于零。")
+
+    download_dir.mkdir(parents=True, exist_ok=True)
+    chunk_dir = Path(tempfile.mkdtemp(prefix="chunks-", dir=download_dir))
+    dirs = download_search_dirs(download_dir)
+
+    # 下载目录必须显式指定：CDP 接管的浏览器默认把文件丢到系统下载目录。
+    cdp = await page.context.new_cdp_session(page)
+    await cdp.send("Browser.setDownloadBehavior",
+                   {"behavior": "allow", "downloadPath": str(download_dir)})
+
+    pages = -(-total // slice_rows)  # 向上取整
+    merged: list[dict[str, str]] = []
+    seen: set[tuple] = set()
+    logger.info("分片导出开始：整档 %s 行，每片 %s 行，共 %s 片",
+                total, slice_rows, pages)
+
+    for index in range(1, pages + 1):
+        started = asyncio.get_event_loop().time()
+        expected_rows = min(slice_rows, total - (index - 1) * slice_rows)
+        last_error = ""
+        chunk_rows = None
+
+        for attempt in range(1, SLICE_RETRIES + 2):
+            try:
+                before = snapshot_dirs(dirs)
+                await _call_export_method(page, index, slice_rows)
+                path = await _wait_new_file(page, dirs, before, timeout=SLICE_TIMEOUT)
+                if path is None:
+                    raise ExportTimeout(f"等了 {SLICE_TIMEOUT} 秒没有文件")
+                saved = chunk_dir / f"切片{index:02d}-尝试{attempt}.xls"
+                if path.parent == download_dir:
+                    path.replace(saved)
+                else:
+                    # 系统下载目录可能由其他浏览器共用，保留其中的原文件。
+                    shutil.copy2(path, saved)
+                rows = parse_export_xls(saved)
+                if len(rows) != expected_rows:
+                    raise ExportFailed(f"预计 {expected_rows} 行，实际导出 {len(rows)} 行")
+                chunk_rows = rows
+                break
+            except ExportFailed as exc:
+                last_error = str(exc)
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+            logger.warning("第 %s/%s 片第 %s 次失败：%s", index, pages, attempt, last_error)
+            if trace is not None:
+                trace.append(f"第{index}片第{attempt}次失败：{last_error[:50]}")
+            await asyncio.sleep(2)
+
+        if chunk_rows is None:
+            raise ExportTimeout(
+                f"第 {index}/{pages} 片（每片{slice_rows}行）导不出来：{last_error}"
+            )
+
+        added = 0
+        for row in chunk_rows:
+            key = tuple(sorted(row.items()))
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(row)
+            added += 1
+
+        logger.info("第 %s/%s 片完成：%s 行（去重后新增 %s），累计 %s 行，耗时 %s",
+                    index, pages, len(chunk_rows), added, len(merged), _secs(started))
+        if trace is not None:
+            trace.append(
+                f"第{index}/{pages}片:{len(chunk_rows)}行（新增{added}）{_secs(started)}"
+            )
+
+    logger.info("分片导出结束：整档 %s 行，合并后 %s 行，切片文件在 %s",
+                total, len(merged), chunk_dir)
+
+    if trace is not None:
+        trace.append(f"分片合并后{len(merged)}行（整档{total}行，{pages}片）")
+    return merged
+
+
 async def _export_by_sub_ports(
     page: Page,
     status: str,
@@ -757,21 +903,22 @@ async def export_bucket(
 ) -> list[dict[str, str]]:
     """按审批状态导出结果，返回解析后的行。
 
-    三级下探：整档 → 主端口 → 子端口
-    ---------------------------------
-    站点单次导出有个说不清的阈值：实测 4751 条 28 秒成功、5685 条成功，
-    6372 条连等两次各 300 秒都没文件（弹框条数是对的，页面也没报错）。
-    早先「2909 条以上导不出来」是误判——真因是并发客户端把下载目录重置了，
-    文件落到默认下载目录里而我们没找到（见 download_search_dirs）。
+    主路径：按行分片导出（整档 → 每片 EXPORT_SLICE_ROWS 行 → 合并）
+    ---------------------------------------------------------------
+    站点单批导出的成败很飘：实测 4751 条 28 秒成功、5685 条成功、
+    6372 条连等两次各 300 秒都没文件，页面连提示都没有。既有「数据量大」
+    的影子，也不完全由条数决定，猜阈值猜不准。
 
-    所以策略是「安全线内整档导，超了拆」：
+    后来翻了业务页源码才确认：**站点自己就是按块导出的**，弹框里
+    `条数 1 ~ 10000` / `10001 ~ 20000` 每块一个按钮，接口参数就是
+    page/pageSize。所以正确的做法不是去猜它能导多少，而是我们主动切小：
+    每次只让它导 EXPORT_SLICE_ROWS（默认 3000）行，一片一个文件落盘，
+    全部拿到再合并。任何一片失败只重试那一片，前面的成果不丢。
 
-      1. 条数在 SAFE_EXPORT_ROWS 以内（或没有主端口线索可拆）→ 整档导一次；
-      2. 超了 → 按主端口分批，每批再查再导；
-      3. 某批还是导不出来 → 退到该主端口下的子端口逐个导。
-
-    正常情况下第一级就结束，一次查询一轮导出，几十秒的事。
-    提过安全线也只是多一轮主端口分批，代价可控。
+    兜底：主端口 → 子端口
+    --------------------
+    万一分片这条路整个不通（比如站点改版把方法名换了），仍退回原来的
+    三级下探：按主端口分批，还不行就退到子端口逐个导。
     子端口层用 SUBPORT_BUDGET / SUBPORT_FAIL_LIMIT 兜住最坏情况。
     """
     download_dir.mkdir(parents=True, exist_ok=True)
@@ -780,17 +927,31 @@ async def export_bucket(
 
     # 第一步：整档查一次，拿到本档总量。
     total = await query_total(page, status, city=city)
+    logger.info("%s 档整档查询条数=%s", status, total)
     if trace is not None:
         trace.append("整档查询条数=" + str(total))
     if total == 0:
         return []
 
-    # 第二步：条数不大、或没有主端口线索可拆 → 整档一次导完。
+    # 第二步（主路径）：按行分片导出。
+    #
+    # 早先是「条数在 SAFE_EXPORT_ROWS 以内就整档导一次」，问题是站点卡不卡
+    # 并不完全看总条数，5685 能导、6372 就静悄悄不给文件，而且同一个尺寸
+    # 今天行明天不行。与其猜，不如自己切——反正站点接口本身就支持分页。
+    # 3000 行一片，一片一个文件落在 chunks/ 里，导完再合并。
+    try:
+        sliced = await export_sliced(page, download_dir, total, trace=trace)
+        if trace is not None:
+            trace.append(f"{status}/分片导出完成:{len(sliced)}行")
+        return sliced
+    except Exception as exc:
+        if trace is not None:
+            trace.append(f"{status}/分片导出失败，回退门户导出：{str(exc)[:60]}")
+
     if total <= SAFE_EXPORT_ROWS or not main_ports:
         try:
             whole = await export_current(
                 page, download_dir, trace=trace,
-                # 有主端口可下探时不必死等，留给下一级去拆。
                 timeout=SCOPE_TIMEOUT if main_ports else EXPORT_TIMEOUT,
             )
             if trace is not None:
@@ -800,9 +961,9 @@ async def export_bucket(
             if not main_ports:
                 raise
             if trace is not None:
-                trace.append(f"{status}/整档导出失败，转分批：{str(exc)[:60]}")
+                trace.append(f"{status}/整档导出失败，转主端口：{str(exc)[:60]}")
 
-    # 第三步：量大（或整档导不出来）→ 按主端口分批。
+    # 第三步（兜底）：按主端口分批，还不行就退到子端口逐个导。
     rows: list[dict[str, str]] = []
     for main_port in main_ports:
         sub_ports = [p for p in ports_by_main.get(main_port, []) if p]

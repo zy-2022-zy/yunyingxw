@@ -24,7 +24,11 @@ import logging
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
-from app.operators.operator_b.browser import browser_session, unpin_chrome_window
+from app.operators.operator_b.browser import (
+    browser_session,
+    find_business_page,
+    unpin_chrome_window,
+)
 from app.operators.operator_b.config import (
     ENTRY_MENU_TEXT,
     LOGIN_WAIT_SECONDS,
@@ -63,6 +67,13 @@ async def _wait_first_segment(context, timeout_seconds: int) -> None:
     deadline = asyncio.get_event_loop().time() + timeout_seconds
     last_note = ""
     while asyncio.get_event_loop().time() < deadline:
+        # 业务页已经在了就立刻收工：用户可能自己点入口把业务页开出来了，
+        # 此时再要求登录毫无意义。实测有人登录完顺手把业务页点开，
+        # 服务却仍死等入口菜单，一直挂到 900 秒超时（第一条请求正好 906 秒）。
+        business = await _business_page_ready(context)
+        if business is not None:
+            logger.info("第一段登录：业务页已打开，跳过登录等待")
+            return
         # 每轮重新找页面：页面可能被替换，旧句柄会失效。
         page = _find_page(context, "/powerNew/service/index.html")
         if page is None:
@@ -114,6 +125,10 @@ async def _wait_second_segment(context, timeout_seconds: int) -> None:
     deadline = asyncio.get_event_loop().time() + timeout_seconds
     last_note = ""
     while asyncio.get_event_loop().time() < deadline:
+        business = await _business_page_ready(context)
+        if business is not None:
+            logger.info("第二段登录：业务页已打开，跳过登录等待")
+            return
         page = _find_page(context, "/partner/")
         if page is None:
             if last_note != "找不到合作伙伴页":
@@ -151,6 +166,23 @@ def _find_page(context, marker: str):
     return None
 
 
+async def _business_page_ready(context):
+    """业务页是否已经打开；开着就返回它，否则 None。
+
+    登录等待的每一轮都要先问一句：业务页在不在？
+    在就没必要继续等登录——用户已经把入口点开了，
+    或者上一次会话留下的页签还带着有效令牌。
+
+    只读 ``page.url``，不碰 DOM，因此每 2 秒调一次也没有额外开销。
+    """
+    try:
+        return await find_business_page(context)
+    except PlaywrightError:
+        # 上下文正在切换（页面被替换/关闭）时可能抛错，
+        # 这不是失败，当作"暂时还没有"处理，下一轮再看。
+        return None
+
+
 async def _find_logged_in_partner_page(context):
     """找已登录的合作伙伴系统页签。
 
@@ -172,7 +204,7 @@ async def run_two_stage_login(
     context,
     timeout_seconds: int = LOGIN_WAIT_SECONDS,
 ) -> Page:
-    """完成两段登录，返回承载入口菜单的页面。
+    """完成两段登录，返回入口菜单或用户已打开的业务页。
 
     两段严格串行：第一段登录确认成功后，才打开第二段页面。
     第二段依赖第一段建立的会话，提前打开只会拿到未登录的登录页。
@@ -190,6 +222,10 @@ async def run_two_stage_login(
     # 传 context 而不是 page：等待期间页面可能被替换，
     # 每轮都要重新取最新页面（详见 _wait_first_segment 的说明）。
     await _wait_first_segment(context, timeout_seconds)
+    business = await _business_page_ready(context)
+    if business is not None:
+        _finish_login()
+        return business
 
     # 第一段已登录，此时再开第二段。
     # 已有已登录的合作伙伴页签就直接复用——新开页签会拿到未登录的登录表单。
@@ -204,6 +240,12 @@ async def run_two_stage_login(
     browser_session.set_stage("等待第二段登录（合作伙伴自维护系统）")
     # 同样传 context：第二段页面也可能在登录过程中被替换。
     await _wait_second_segment(context, timeout_seconds)
+    _finish_login()
+    # 等待期间页签可能变化，优先复用用户已经打开的业务页。
+    return await _business_page_ready(context) or await _find_logged_in_partner_page(context) or stage2
+
+
+def _finish_login() -> None:
     browser_session.set_stage("两段登录完成")
     # 登录完成了，撤掉置顶——不然这个窗口会一直压着用户自己的浏览器。
     # 置顶是为了让用户在登录时能顺利切过去。
@@ -211,9 +253,6 @@ async def run_two_stage_login(
         unpin_chrome_window()
     except Exception:
         pass
-    # 第二段等待期间页面可能换过，返回当前真正带入口菜单的那个页签。
-    stage2 = await _find_logged_in_partner_page(context) or stage2
-    return stage2
 
 
 async def open_agent_port_page(
@@ -232,4 +271,14 @@ async def open_agent_port_page(
         return existing[0]
 
     stage2 = await run_two_stage_login(context)
+
+    # 登录等待期间用户可能自己把业务页点开了（``_wait_*_segment`` 识别到
+    # 业务页就会提前返回）。这时再去点入口会多开一个标签页，
+    # 而且入口用的 JKToken 是一次性的，多点一次又多一次被拒的机会。
+    # 所以点入口前再确认一遍。
+    existing = await _business_page_ready(context)
+    if existing is not None:
+        logger.info("登录结束后业务页已存在，直接复用")
+        return existing
+
     return await open_business_page(stage2, timeout_ms)
