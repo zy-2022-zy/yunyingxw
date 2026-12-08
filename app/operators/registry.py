@@ -143,6 +143,12 @@ _SH_UPLOAD_FIELDS = (
                        ("true", "仅登记台账"))),
 )
 
+_GX_UPLOAD_FIELDS = (
+    FormField("excel_file", "集团实名报备文件 *", "file", True, full=True,
+              accept=".xls,.xlsx",
+              hint="站点「集团实名导入模板」格式，.xls / .xlsx"),
+)
+
 OPERATORS: dict[str, OperatorInfo] = {
     "gd_mobile": OperatorInfo(
         id="gd_mobile",
@@ -217,6 +223,48 @@ OPERATORS: dict[str, OperatorInfo] = {
             ("upload", "1. 点「开始上传」后系统会<b>自动唤起浏览器</b>，无需事先手动启动。<br>2. 上海移动需连续完成两段登录（政企网厅 → 合作伙伴自维护系统），均由人工在浏览器中完成短信验证码；系统会等待并自动继续。<br>3. 任务不会关闭浏览器，登录态会保留；业务页若被关闭需重新登录才能再次打开。<br>4. 上传结果会写入报备台账，后续「状态查询」据此复查。"),
             ("records", "查看报备台账：按文件分组，逐条展示真实发送端口号、状态、集团回执与网关回执两栏的取值及状态变更历史。"),
             ("uploadSub", "上传待报备数据 Excel 与授权书 ZIP，系统将调用本机 Chrome 完成导入，并把明细写入报备台账。审批与同步状态可在「状态查询」核对。"),
+        ),
+    ),
+    "gx_telecom": OperatorInfo(
+        id="gx_telecom",
+        name="广西电信",
+        upload_path="/api/gx/port/batch-import",
+        query_path="/api/gx/port/sync-status",
+        query_method="GET",
+        manual_login=True,
+        capabilities=("batch_import", "verify_status", "ledger"),
+        upload_fields=_GX_UPLOAD_FIELDS,
+        query_fields=(
+            FormField("filename", "指定文件（可选）", "text", False, full=True,
+                      placeholder="留空则查询台账中全部待校验的记录",
+                      hint="按文件上传那天的入库时间整档筛选，"
+                           "再用「入库时间 + 子端口号」双键匹配回填"),
+        ),
+        result_columns=(
+            ("序号", "序号"),
+            ("所属主端口", "所属主端口"),
+            ("用途", "用途"),
+            ("子端口号", "子端口号"),
+            ("授权书开始时间", "授权书开始时间"),
+            ("授权书结束时间", "授权书结束时间"),
+            ("企业名称", "企业名称"),
+            ("子端口签名", "子端口签名"),
+            ("入网时间", "入网时间"),
+            ("校验状态", "校验状态"),
+            ("入库时间", "入库时间"),
+            ("失败原因", "失败原因"),
+        ),
+        stat_cards=(
+            StatCard("sTotal", "台账记录总数", "所有文件累计的明细条数"),
+            StatCard("sSuccess", "校验通过", "站点校验已通过"),
+            StatCard("sFailed", "校验不通过", "站点校验未通过，见失败原因"),
+            StatCard("sPending", "待校验", "站点还没跑校验"),
+        ),
+        notes=(
+            ("upload", "1. 点「开始上传」前请先点「打开广西电信 Chrome」并完成登录（需短信验证码）。<br>2. 上传后系统自动在站点「领航接口 → 集团实名」页面完成导入，并按入库时间筛出本批数据写入台账。<br>3. 同名文件会被直接拒绝，避免同一批数据重复报备。<br>4. 导入只登记明细，校验状态请用「状态查询」获取。"),
+            ("query", "按文件上传那天的入库时间整档筛选，再用「入库时间 + 子端口号」双键匹配回填台账 —— 按日期会带出同一天的其它批次，只用子端口号会因端口复用而误配。"),
+            ("records", "查看报备台账：按文件分组，逐条展示子端口号、校验状态、失败原因及状态变更历史。"),
+            ("uploadSub", "上传集团实名报备文件，系统将调用本机 Chrome 在站点完成导入，并把明细写入报备台账。"),
         ),
     ),
 }

@@ -2,13 +2,19 @@
 
 路径前缀 /api/gx/port，与上海移动 /api/sh/port、广东移动 /api/product-order 并列。
 
-当前阶段只提供「唤起浏览器」和「状态查询」两个接口——业务主流程（实名报备）
-还在摸清站点步骤，等 CLI 跑通后再往这里接。
+功能
+----
+· /api/gx/port/batch-import    —— 一键上传：导入站点并登记台账
+· /api/gx/port/sync-status     —— 查询技能：按入库时间查校验状态、回填台账
+· /api/gx/port/ledger           —— 读取报备台账
+· /api/gx/port/ledger/file      —— 删除台账里的一个文件
+· /api/gx/port/browser-status  —— 浏览器连接状态
+· /api/gx/port/browser-wakeup  —— 唤起浏览器并摆到用户眼前
 
-为什么先有这两个接口
---------------------
+为什么浏览器由服务进程持有
+--------------------------
 用户不该手动去起浏览器。点一下按钮，服务把 Chrome 唤起来、把窗口摆到眼前、
-打开登录页。浏览器由**服务进程**持有，服务不重启它就不死，
+打开登录页。浏览器用 DETACHED_PROCESS 启动，挂在服务进程之外，
 更不会被某个命令行会话带走（之前「一操作浏览器就没了」的根因）。
 """
 
@@ -18,8 +24,38 @@ from fastapi import APIRouter, HTTPException
 
 from app.operators.guangxi_telecom import config as cfg
 from app.operators.guangxi_telecom.browser import session as gx_session
+from app.services.guangxi_telecom_service import (
+    gx_batch_import,
+    gx_delete_ledger_file,
+    gx_get_ledger,
+    gx_sync_status,
+)
 
 router = APIRouter()
+
+router.add_api_route(
+    "/api/gx/port/batch-import",
+    gx_batch_import,
+    methods=["POST"],
+)
+
+router.add_api_route(
+    "/api/gx/port/sync-status",
+    gx_sync_status,
+    methods=["GET"],
+)
+
+router.add_api_route(
+    "/api/gx/port/ledger",
+    gx_get_ledger,
+    methods=["GET"],
+)
+
+router.add_api_route(
+    "/api/gx/port/ledger/file",
+    gx_delete_ledger_file,
+    methods=["DELETE"],
+)
 
 
 @router.get("/api/gx/port/browser-status")

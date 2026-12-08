@@ -39,7 +39,41 @@
   font-size: 12px;
 }
 
+/* 台账里的文件分组，与上海移动同款折叠面板。 */
+#page-guangxi .file-group {
+  margin-bottom: 10px;
+  border: 1px solid #dfe7f2;
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+}
+#page-guangxi .file-title {
+  padding: 10px 14px;
+  background: #f5f8fd;
+  color: var(--bj-ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#page-guangxi .file-title:hover { background: #eaf1fb; }
+#page-guangxi .file-body { padding: 12px 14px; }
+
+.gx-ledger-controls {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+/* 状态历史：时间 → 状态 的小字串，颜色淡一点不抢主信息。 */
+.gx-history {
+  color: #5a6b80;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 @media (max-width: 640px) {
   .gx-connection-row { flex-direction: column; align-items: stretch; }
   .gx-connection-row .btn { width: 100%; }
+  .gx-ledger-controls .btn { width: 100%; }
 }

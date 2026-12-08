@@ -49,6 +49,12 @@
     <button type="button" data-sh-view="upload" aria-controls="sh-upload"><span class="ico" aria-hidden="true">↑</span>上报</button>
     <button type="button" data-sh-view="query" aria-controls="sh-query"><span class="ico" aria-hidden="true">⌕</span>状态查询</button>
     <button type="button" data-sh-view="ledger" aria-controls="sh-ledger"><span class="ico" aria-hidden="true">▤</span>报备台账</button>
+  </nav>
+  <nav class="nav" id="guangxi-nav" aria-label="广西电信功能" hidden>
+    <button type="button" data-gx-view="overview" aria-controls="gx-overview" class="active" aria-current="page"><span class="ico" aria-hidden="true">▦</span>工作台</button>
+    <button type="button" data-gx-view="upload" aria-controls="gx-upload"><span class="ico" aria-hidden="true">↑</span>上报</button>
+    <button type="button" data-gx-view="query" aria-controls="gx-query"><span class="ico" aria-hidden="true">⌕</span>状态查询</button>
+    <button type="button" data-gx-view="ledger" aria-controls="gx-ledger"><span class="ico" aria-hidden="true">▤</span>报备台账</button>
   </nav></div>
   <div class="side-foot">运营商报备自动化助手<br>本机服务 · 数据来自当前浏览器会话</div>
 </aside>
@@ -527,21 +533,45 @@
     </div>
     <div class="notice" id="gx-browserNotice" role="status"></div>
   </section>
-  <div class="panel">
-    <div class="panel-head"><h2>登录步骤</h2><span class="muted">站点：公信云短信上云平台</span></div>
-    <ol class="gx-steps">
-      <li>填<b>用户名</b>和<b>密码</b></li>
-      <li>填<b>图形验证码</b>（算术题，例如 <code>3+5=?</code>，直接填结果）</li>
-      <li>点<b>发送</b>，把收到的<b>短信验证码</b>填进去</li>
-      <li>点<b>登录</b>，然后进入<b>实名报备</b>页面</li>
-    </ol>
-    <p class="muted">登录完成后，自动化才能接管这个已登录的浏览器继续操作。浏览器由服务进程持有，不会自己退出。</p>
-  </div>
-  <div class="panel">
-    <div class="panel-head"><h2>自动化进度</h2><span class="tag blue">开发中</span></div>
-    <p class="muted">当前已完成：专用浏览器唤起与接管、窗口自动摆位、登录态保留。</p>
-    <p class="muted">待完成：实名报备业务主流程（需先摸清站点的菜单路径与表单结构）。</p>
-  </div>
+  <section id="gx-overview" aria-label="广西电信工作台">
+    <div class="grid stats" id="gx-statCards"></div>
+    <div class="panel" aria-labelledby="gx-lastTaskHeading">
+      <div class="panel-head"><h2 id="gx-lastTaskHeading">最近一次操作</h2><span class="muted" id="gx-lastQueryTime"></span></div>
+      <div id="gx-lastTask" class="muted">上传或查询后会显示结果摘要。</div>
+    </div>
+  </section>
+  <section id="gx-upload" hidden aria-label="广西电信上报">
+    <div class="panel">
+      <div class="panel-head"><h2>批量上报</h2><span class="muted">单文件最大 50 MB</span></div>
+      <form id="gx-uploadForm">
+        <div class="form-grid" id="gx-uploadFields"></div>
+        <div class="actions"><button class="btn primary" id="gx-uploadBtn" type="submit" disabled>开始上传</button><button class="btn" type="reset">重置</button></div>
+      </form>
+      <div class="notice" id="gx-uploadNotice" role="status"></div>
+    </div>
+  </section>
+  <section id="gx-query" hidden aria-label="广西电信状态查询">
+    <div class="panel">
+      <div class="panel-head"><h2>查询台账状态</h2><span class="muted">按文件上传那天的入库时间整档筛选</span></div>
+      <form id="gx-queryForm">
+        <div class="form-grid" id="gx-queryFields"></div>
+        <div class="actions"><button class="btn primary" id="gx-queryBtn" type="submit" disabled>开始查询</button></div>
+      </form>
+      <div class="notice" id="gx-queryNotice" role="status"></div>
+    </div>
+  </section>
+  <section id="gx-ledger" hidden aria-label="广西电信报备台账">
+    <div class="panel">
+      <div class="panel-head"><div><h2>报备台账</h2><p class="muted" id="gx-ledgerSummary" aria-live="polite">正在读取台账…</p></div><button class="btn" id="gx-refreshLedger" type="button">刷新台账</button></div>
+      <div class="notice" id="gx-ledgerNotice" role="status"></div>
+      <div id="gx-ledgerView" class="empty">暂无台账记录。</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div><h2 id="gx-resultHeading">本次操作明细</h2><p class="muted" id="gx-recordCount"></p></div></div>
+      <div class="notice" id="gx-resultNotice" role="status"></div>
+      <div id="gx-recordsTable" class="empty">上传或查询后会显示明细。</div>
+    </div>
+  </section>
 </section>
 </div>
 </main>
