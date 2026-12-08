@@ -153,9 +153,24 @@ function renderLedger(files) {
     button.textContent = "导出此文件台账";
     button.disabled = !rows.length;
     button.addEventListener("click", () => exportXlsx(ledgerExportColumns, rows, String(file["文件名"] || "台账").replace(/\.xlsx?$/i, "") + "-台账"));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn sh-ledger-delete";
+    remove.textContent = "删除此文件台账";
+    remove.disabled = Boolean(activeAction);
+    remove.addEventListener("click", () => {
+      if (activeAction) return;
+      const filename = file["文件名"];
+      if (!window.confirm(`确定删除本地台账中的「${filename}」及其 ${rows.length} 条明细？`)) return;
+      runAction("ledgerNotice", "正在删除本地台账记录…", async () => {
+        const result = await request(api + "ledger/file?" + new URLSearchParams({filename}), {method: "DELETE"}, {timeout: 10_000});
+        await loadLedger();
+        show("ledgerNotice", withLogNumber(result.message, result.logId), "success");
+      });
+    });
     const controls = document.createElement("div");
     controls.className = "sh-ledger-controls";
-    controls.append(button);
+    controls.append(button, remove);
     const table = document.createElement("div");
     renderTable(table, makeColumns(ledgerColumns), rows.map(row => ({
       ...row, 状态历史: (row["状态历史"] || []).map(item => [item["时间"], item["状态"]].filter(Boolean).join(" → ")).join("；"),
@@ -198,6 +213,7 @@ function renderResult(data, label) {
 function setActionsEnabled() {
   for (const name of ["uploadBtn", "queryBtn", "adHocBtn"]) $(name).disabled = Boolean(activeAction) || !operator;
   $("openBrowser").disabled = Boolean(activeAction);
+  for (const button of root.querySelectorAll(".sh-ledger-delete")) button.disabled = Boolean(activeAction);
 }
 
 async function runAction(noticeId, progress, execute) {
@@ -350,7 +366,7 @@ $("queryForm").addEventListener("submit", event => {
   if (!operator || activeAction) return;
   const filename = String(new FormData(event.currentTarget).get("filename") || "").trim();
   const search = filename ? "?" + new URLSearchParams({filename}) : "";
-  runAction("queryNotice", "正在打开浏览器并查询台账状态。", async () => {
+  runAction("queryNotice", "正在打开浏览器，按审批状态导出并核对台账。", async () => {
     await prepareBrowser();
     const data = await request(operator.query_path + search, {method: operator.query_method});
     show("queryNotice", withLogNumber(data.message, data.logId), "success");

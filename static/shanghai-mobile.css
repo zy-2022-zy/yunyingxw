@@ -13,6 +13,7 @@
 .sh-history { margin: 14px 0; }
 .sh-history .btn { color: #2056a5; padding: 6px 9px; }
 .sh-ledger-controls .btn { padding: 4px 8px; }
+.sh-ledger-controls .sh-ledger-delete { color: #b53f46; }
 .sh-status-history { max-width: 280px; overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   #shanghai-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }

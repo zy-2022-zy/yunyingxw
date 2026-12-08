@@ -498,6 +498,7 @@
   <section id="sh-ledger" hidden aria-label="上海移动报备台账">
     <div class="panel">
       <div class="panel-head"><div><h2>报备台账</h2><p class="muted" id="sh-ledgerSummary" aria-live="polite">正在读取台账…</p></div><button class="btn" id="sh-refreshLedger" type="button">刷新台账</button></div>
+      <div class="notice" id="sh-ledgerNotice" role="status"></div>
       <div id="sh-ledgerView" class="empty">暂无台账记录。</div>
     </div>
     <div class="panel">
@@ -624,6 +625,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/beijing-mobile.js?v=latest-port-status"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
-<script type="module" src="/shanghai-mobile.js"></script>
+<script type="module" src="/shanghai-mobile.js?v=bulk-status"></script>
 </body>
 </html>

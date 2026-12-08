@@ -26,6 +26,7 @@ from app.services.operator_b_service import (
     export_rows_to_xlsx,
     sh_mobile_ad_hoc_query,
     sh_mobile_batch_import_and_verify,
+    sh_mobile_delete_ledger_file,
     sh_mobile_get_ledger,
     sh_mobile_sync_status,
 )
@@ -54,6 +55,12 @@ router.add_api_route(
     "/api/sh/port/ledger",
     sh_mobile_get_ledger,
     methods=["GET"],
+)
+
+router.add_api_route(
+    "/api/sh/port/ledger/file",
+    sh_mobile_delete_ledger_file,
+    methods=["DELETE"],
 )
 
 
