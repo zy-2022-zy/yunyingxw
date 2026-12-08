@@ -40,7 +40,8 @@
     <button type="button" data-bj-view="import" aria-controls="bjImportView"><span class="ico" aria-hidden="true">↑</span>端口报备</button>
   </nav>
   <nav class="nav" id="hangzhou-nav" aria-label="杭州电信功能" hidden>
-    <button type="button" data-hz-view="report"><span class="ico" aria-hidden="true">↑</span>快速上报</button>
+    <button type="button" data-hz-view="report"><span class="ico" aria-hidden="true">↑</span>子端口导入</button>
+    <button type="button" data-hz-view="query"><span class="ico" aria-hidden="true">▤</span>导入日志</button>
     <button type="button" data-hz-view="live"><span class="ico" aria-hidden="true">⌕</span>运营商查询</button>
   </nav>
   <nav class="nav" id="shanghai-nav" aria-label="上海移动功能" hidden>
@@ -318,96 +319,43 @@
 <section class="page" id="page-hangzhou" role="tabpanel" aria-labelledby="tab-hangzhou" tabindex="0">
   <header class="hz-hero">
     <div>
-      <h1 id="hz-title" tabindex="-1">子端口报备</h1>
-      <p id="hz-description">批量填写子端口，校验通过后提交。</p>
+      <h1 id="hz-title" tabindex="-1">子端口实名报备</h1>
+      <p id="hz-description">上传平台模板后，在导入日志查看省侧和集团处理结果。</p>
     </div>
-    <div class="hz-environment" id="hz-demo-indicator"><span>演示模式</span><small>当前页面内试用 · 请使用测试资料</small></div>
   </header>
 
-  <div class="hz-layout" id="hz-report-view">
-    <form class="panel hz-form" id="hz-report-form" autocomplete="off" novalidate>
-      <div class="hz-panel-head">
-        <div><h2>报备信息</h2><p>同一单内的子端口共用客户资料、签名和短信模板。</p></div>
-        <button class="btn" id="hz-fill-example" type="button">填入示例</button>
-      </div>
-      <div class="hz-grid">
-        <div class="field"><label for="hz-company">客户单位名称 <span>*</span></label><input id="hz-company" name="companyName" placeholder="请输入客户单位全称" required></div>
-        <div class="field"><label for="hz-pport">所属主端口 <span>*</span></label><input id="hz-pport" name="pport" inputmode="numeric" pattern="[0-9]+" placeholder="例如 10690000" required></div>
-      </div>
-      <div class="hz-grid hz-section">
-        <div class="field"><label for="hz-signature">子端口签名 <span>*</span></label><input id="hz-signature" name="cportsignature" placeholder="例如 示例通知" required></div>
-        <div class="field"><label for="hz-business-type">业务类型 <span>*</span></label>
-          <select id="hz-business-type" name="businessType" required>
-            <option value="">选择业务类型</option><option value="1">账号注册</option><option value="2">账号登录</option>
-            <option value="3">广告促销</option><option value="4">通知提醒</option><option value="5">公共服务</option><option value="6">其他</option>
-          </select>
-        </div>
-        <div class="field hz-wide"><label for="hz-template">短信模板 <span>*</span></label><textarea id="hz-template" name="smsmb" rows="2" placeholder="例如【示例通知】您的订单已发货。" required></textarea></div>
-      </div>
-      <div class="hz-section field">
-        <div class="hz-label-line"><label for="hz-ports">子端口清单 <span>*</span></label><span id="hz-port-count" class="hz-count" aria-live="polite">0 / 10</span></div>
-        <textarea id="hz-ports" name="ports" rows="3" inputmode="numeric" spellcheck="false" placeholder="106900000001&#10;106900000002" aria-describedby="hz-port-hint" required></textarea>
-        <span class="hz-help" id="hz-port-hint">可从 Excel 粘贴一列端口号，也可用逗号或空格分隔。</span>
-      </div>
-      <details class="hz-details" id="hz-materials">
-        <summary>实名与接入资料 <span>展开填写</span></summary>
-        <div class="hz-grid">
-          <div class="field"><label for="hz-unit-type">单位证件类型 <span>*</span></label><select id="hz-unit-type" name="unitIdType" required><option value="1">营业执照</option><option value="2" selected>统一社会信用代码证书</option><option value="3">事业单位法人证书</option><option value="4">其他</option></select></div>
-          <div class="field"><label for="hz-credit">统一社会信用代码 <span>*</span></label><input id="hz-credit" name="companyNum" required></div>
-          <div class="field"><label for="hz-legal-name">责任人姓名 <span>*</span></label><input id="hz-legal-name" name="registName" required></div>
-          <div class="field"><label for="hz-agency-name">经办人姓名 <span>*</span></label><input id="hz-agency-name" name="agencyName" required></div>
-          <div class="field"><label for="hz-legal-type">责任人证件类型 <span>*</span></label><select id="hz-legal-type" name="legalCertificationType" required><option value="1">身份证</option><option value="2">护照</option><option value="3">其他</option></select></div>
-          <div class="field"><label for="hz-agency-type">经办人证件类型 <span>*</span></label><select id="hz-agency-type" name="agencyCertificationType" required><option value="1">身份证</option><option value="2">护照</option><option value="3">其他</option></select></div>
-          <div class="field"><label for="hz-legal-id">责任人证件号码 <span>*</span></label><input id="hz-legal-id" name="legalCertificationID" required></div>
-          <div class="field"><label for="hz-agency-id">经办人证件号码 <span>*</span></label><input id="hz-agency-id" name="agencyCertificationID" required></div>
-          <div class="field"><label for="hz-auth-start">授权开始日期 <span>*</span></label><input id="hz-auth-start" name="registStartTime" type="date" required></div>
-          <div class="field"><label for="hz-auth-end">授权结束日期 <span>*</span></label><input id="hz-auth-end" name="registEndTime" type="date" required></div>
-          <div class="field"><label for="hz-access-time">端口入网日期 <span>*</span></label><input id="hz-access-time" name="accesstime" type="date" required></div>
-          <div class="field"><label for="hz-usage">具体用途 <span>*</span></label><input id="hz-usage" name="smsPortusage" required></div>
-          <div class="field"><label for="hz-op-room">运营商机房及设备位置 <span>*</span></label><input id="hz-op-room" name="locationOfOPServerRoom" required></div>
-          <div class="field"><label for="hz-sp-room">企业机房及设备位置 <span>*</span></label><input id="hz-sp-room" name="locationOfSPServerRoom" required></div>
-          <div class="field"><label for="hz-category">业务大类编码 <span>*</span></label><input id="hz-category" name="businessCategory" required></div>
-          <div class="field"><label for="hz-subcategory">业务细类编码 <span>*</span></label><input id="hz-subcategory" name="businessCategorySub" required></div>
-          <div class="field"><label for="hz-authorization">单位授权书链接</label><input id="hz-authorization" name="imgOfAuthrizationurl" type="url" placeholder="https://example.invalid/…"></div>
-          <div class="field"><label for="hz-license">营业执照链接</label><input id="hz-license" name="businesslicenseUrl" type="url" placeholder="https://example.invalid/…"></div>
-        </div>
-      </details>
-      <div class="hz-form-feedback" id="hz-form-feedback" role="status" hidden></div>
-      <div class="hz-actions">
-        <button class="btn" type="reset">清空</button>
-        <button class="btn primary" type="submit">演示上报</button>
-      </div>
-    </form>
-    <aside class="panel hz-recent">
-      <div class="hz-panel-head">
-        <div><h2>最近演示报备</h2><p>查看逐条审核状态和失败原因。</p></div>
-      </div>
-      <div id="hz-recent-list"></div>
-      <button class="btn hz-all-results" type="button" data-hz-view="query">查看演示结果 <span aria-hidden="true">→</span></button>
-    </aside>
-  </div>
-
-  <section class="hz-results" id="hz-query-view" aria-labelledby="hz-results-heading" hidden>
-    <div class="hz-metrics" aria-label="本页报备统计">
-      <div class="hz-metric"><span>全部子端口</span><strong id="hz-total">0</strong></div>
-      <div class="hz-metric"><span>待集团审核</span><strong id="hz-pending">0</strong></div>
-      <div class="hz-metric"><span>审核通过</span><strong id="hz-approved">0</strong></div>
-      <div class="hz-metric"><span>失败记录</span><strong id="hz-failed">0</strong></div>
-      <div class="hz-metric"><span>待核对</span><strong id="hz-unknown">0</strong></div>
+  <form class="panel hz-form" id="hz-report-view" enctype="multipart/form-data">
+    <div class="hz-panel-head"><div><h2>子端口导入</h2><p>使用省端口管理平台的导入模板，在表内填写所属主端口和子端口。</p></div></div>
+    <div class="field hz-upload-field">
+      <label for="hz-import-file">报备文件</label>
+      <input id="hz-import-file" name="file" type="file" accept=".xlsx,.xls,.zip" required aria-describedby="hz-import-hint">
+      <span class="hz-help" id="hz-import-hint">支持 Excel 或包含 Excel 的 ZIP，文件上限 50 MB。</span>
     </div>
-    <div class="panel hz-results-panel">
-      <div class="hz-panel-head"><div><h2 id="hz-results-heading">报备记录</h2><p id="hz-result-count" aria-live="polite"></p></div><button class="btn primary" type="button" data-hz-view="report">返回上报</button></div>
-      <div class="hz-query-feedback" id="hz-query-feedback" role="status" hidden></div>
-      <form class="hz-filters" id="hz-query-form">
-        <div class="field"><label for="hz-keyword">报备单号、客户或端口</label><input id="hz-keyword" type="search" placeholder="输入关键字"></div>
-        <div class="field"><label for="hz-status">审核状态</label><select id="hz-status"><option value="">全部状态</option></select></div>
-        <button class="btn primary" type="submit">查询</button>
-        <button class="btn" type="reset">重置</button>
-      </form>
-      <div class="table-wrap" id="hz-table-wrap" tabindex="0" aria-label="报备结果列表">
-        <table class="hz-table"><thead><tr><th scope="col">子端口 / 主端口</th><th scope="col">客户 / 签名</th><th scope="col">审核状态</th><th scope="col">提交时间 / 单号</th><th scope="col">操作</th></tr></thead><tbody id="hz-results-body"></tbody></table>
+    <div class="hz-form-feedback" id="hz-import-feedback" role="status" hidden></div>
+    <div class="hz-actions">
+      <button class="btn" id="hz-import-follow" type="button" hidden>按文件名查日志</button>
+      <button class="btn primary" type="submit">提交到运营商</button>
+    </div>
+  </form>
+
+  <section class="panel hz-results-panel" id="hz-query-view" aria-labelledby="hz-batch-heading" hidden>
+    <div class="hz-panel-head"><div><h2 id="hz-batch-heading">导入批次</h2><p>按原 Excel 文件名或操作日期查找批次，支持查看逐条结果。</p></div></div>
+    <form class="hz-live-filters" id="hz-batch-form">
+      <div class="field"><label for="hz-batch-name">导入文件名</label><input id="hz-batch-name" maxlength="512" placeholder="输入 Excel 文件名关键字"></div>
+      <div class="field"><label for="hz-batch-start">操作开始日期</label><input id="hz-batch-start" type="date"></div>
+      <div class="field"><label for="hz-batch-end">操作结束日期</label><input id="hz-batch-end" type="date"></div>
+      <button class="btn primary" type="submit">查询日志</button>
+    </form>
+    <div class="hz-query-feedback" id="hz-batch-feedback" role="status" hidden></div>
+    <div id="hz-batch-results" hidden>
+      <p class="hz-help" id="hz-batch-count" role="status"></p>
+      <div class="table-wrap" id="hz-batch-table" tabindex="0" aria-label="导入批次表">
+        <table class="hz-batch-table"><thead><tr><th scope="col">导入文件 / 操作人</th><th scope="col">操作时间</th><th scope="col">省处理状态</th><th scope="col">集团处理状态</th><th scope="col">批次结果</th><th scope="col">操作</th></tr></thead><tbody id="hz-batch-rows"></tbody></table>
       </div>
-      <p class="hz-empty" id="hz-no-results" hidden>未找到匹配的记录。可以调整关键字或审核状态。</p>
+      <div class="hz-actions" aria-label="日志分页">
+        <button class="btn" id="hz-batch-prev" type="button">上一页</button>
+        <button class="btn" id="hz-batch-next" type="button">下一页</button>
+      </div>
     </div>
   </section>
   <section class="panel hz-results-panel" id="hz-live-view" aria-labelledby="hz-live-heading" hidden>
@@ -434,9 +382,16 @@
     </div>
   </section>
   <dialog class="hz-dialog" id="hz-record-dialog" aria-labelledby="hz-record-title">
-    <div class="hz-panel-head"><h2 id="hz-record-title">报备详情</h2><form method="dialog"><button class="btn" type="submit" autofocus>关闭</button></form></div>
-    <dl id="hz-record-detail"></dl>
-    <div class="hz-actions" id="hz-correction" hidden><button class="btn primary" id="hz-correct" type="button">带回表单修改</button></div>
+    <div class="hz-panel-head"><div><h2 id="hz-record-title">批次详情</h2><p id="hz-record-summary"></p></div><form method="dialog"><button class="btn" type="submit" autofocus>关闭</button></form></div>
+    <div class="hz-form-feedback" id="hz-record-message" role="status" hidden></div>
+    <p class="hz-help" id="hz-record-empty" hidden>平台没有返回可逐条核对的明细。</p>
+    <div class="table-wrap" id="hz-record-table" tabindex="0" aria-label="逐条处理结果表">
+      <table class="hz-record-table"><thead><tr><th scope="col">行号</th><th scope="col">子端口 / 主端口</th><th scope="col">处理结果</th><th scope="col">省侧结果</th><th scope="col">集团失败原因</th></tr></thead><tbody id="hz-record-rows"></tbody></table>
+    </div>
+    <div class="hz-actions">
+      <button class="btn" id="hz-download-province" type="button">下载省侧 CSV</button>
+      <button class="btn" id="hz-download-group" type="button">下载集团 CSV</button>
+    </div>
   </dialog>
 </section>
 <section class="page" id="page-shanghai" role="tabpanel" aria-labelledby="tab-shanghai" tabindex="0">

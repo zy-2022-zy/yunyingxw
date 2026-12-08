@@ -1,4 +1,4 @@
-"""Read-only client for the Hangzhou Telecom port platform protocol."""
+"""Client for the Hangzhou Telecom port platform protocol."""
 
 import json
 import shutil
@@ -15,6 +15,8 @@ from app.operators.hangzhou_telecom_crypto import CryptoError, PlatformCrypto
 
 PORT_LIST = "cportInfoExt/list.action"
 FAILURE_LIST = "cportQmFailExt/list.action"
+IMPORT_FILE = "cportInfoExt/importFile.action"
+IMPORT_LOGS = "cportInfoExt/fileErrorLog.action"
 TOKEN = "sysUserExt/getaccessToken.action"
 CHINA_TIME = timezone(timedelta(hours=8))
 
@@ -65,15 +67,32 @@ class HangzhouTelecomClient:
         return base, crypto
 
     def query(self, *, failures: bool, params: dict) -> list[dict]:
-        with log_step("校验杭州电信接口配置", failures_only=failures):
+        return self._list(FAILURE_LIST if failures else PORT_LIST, params)
+
+    def submit_import(self, params: dict) -> None:
+        self._call(IMPORT_FILE, params)
+
+    def import_logs(self, params: dict) -> list[dict]:
+        return self._list(IMPORT_LOGS, params)
+
+    def _list(self, action: str, params: dict) -> list[dict]:
+        result = self._call(action, params)
+        if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
+            raise PlatformError("杭州电信平台没有返回预期的记录列表。")
+        return result
+
+    def _call(self, action: str, params: dict):
+        with log_step("校验杭州电信接口配置"):
             base, crypto = self._connection()
-        action = FAILURE_LIST if failures else PORT_LIST
         try:
             with httpx.Client(timeout=15.0, follow_redirects=False, trust_env=False) as http:
                 token = self._access_token(http, base, crypto)
                 try:
                     result = self._request(http, base, crypto, action, params, token)
                 except _TokenExpired:
+                    if action == IMPORT_FILE:
+                        self._discard_token(token)
+                        raise
                     log_event("刷新平台凭证并重试", reason="token_expired")
                     token = self._access_token(http, base, crypto, rejected_token=token)
                     result = self._request(http, base, crypto, action, params, token)
@@ -85,9 +104,12 @@ class HangzhouTelecomClient:
             raise PlatformError("无法连接杭州电信平台，请检查平台地址和网络。") from exc
         except CryptoError as exc:
             raise PlatformError(str(exc)) from exc
-        if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
-            raise PlatformError("杭州电信平台没有返回预期的记录列表。")
         return result
+
+    def _discard_token(self, rejected_token: str) -> None:
+        with self._lock:
+            if self._token == rejected_token:
+                self._token = ""
 
     def _access_token(self, http, base, crypto, rejected_token=None) -> str:
         with self._lock:
@@ -145,9 +167,11 @@ class HangzhouTelecomClient:
                 code = envelope.get("errorCode")
                 step["operator_error_code"] = code
                 suffix = f"（错误码 {code}）" if type(code) is int else ""
-                operation = "取凭证" if action == TOKEN else "查询"
+                operation = {TOKEN: "取凭证", IMPORT_FILE: "导入提交"}.get(action, "查询")
                 raise PlatformError(f"杭州电信平台{operation}失败{suffix}。")
             ciphertext = envelope.get("data")
+            if action == IMPORT_FILE:
+                return None
             if not isinstance(ciphertext, str):
                 raise PlatformError("杭州电信平台响应缺少加密的 data 字段。")
             try:

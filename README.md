@@ -310,7 +310,19 @@ http://127.0.0.1:8000/
 2. 服务端需要支持 SM2 的 OpenSSL 3。如果系统找不到 `openssl`，请用 `HANGZHOU_TELECOM_OPENSSL` 指定可执行文件路径。修改配置后重启服务。
 3. 默认按北京时间生成时间戳，采用带 `04` 前缀的十六进制 SM2 密文、`C1C3C2` 顺序和完整大写 SM3 值，签名覆盖密文字符串。协议示例未明确的密文顺序及签名取值可分别用 `HANGZHOU_TELECOM_SM2_ORDER` 和 `HANGZHOU_TELECOM_SIGN_DATA` 调整，联调以平台提供的完整报文为准。
 
-后台取 Token 和查询均使用平台实测支持的 `application/x-www-form-urlencoded`，表单字段 `data` 为 SM2 加密后的字符串。本机查询接口接收 JSON。快速上报在页面中保留演示模式。
+后台取 Token、上传和查询均使用 `application/x-www-form-urlencoded`，表单字段 `data` 为 SM2 加密后的字符串。本机查询接口接收 JSON。
+
+### 杭州电信实名报备导入与核对
+
+在「杭州电信 → 子端口导入」提交平台模板 Excel 或包含 Excel 的 ZIP。Excel 内填写所属主端口和子端口。提交回执只表示平台已受理，在「导入日志」按 Excel 文件名或北京日期找批次。
+
+| 本机接口 | 入参 | 返回 |
+| --- | --- | --- |
+| `POST /api/hangzhou-telecom/imports` | `multipart/form-data` 的 `file`，支持 `.xls`、`.xlsx`、`.zip` | `status=submitted`、`archive_name`、`excel_files`、`submitted_at` |
+| `POST /api/hangzhou-telecom/imports/query` | JSON，选填 `file_name`、成对的 `start_at`/`end_at`（北京时间）、`page`、`rows` | 批次和分页信息、两级状态、逐条处理结果、可下载的 CSV 文件名 |
+| `POST /api/hangzhou-telecom/imports/download` | JSON，`file_name` 和 `operated_at` 对应查询结果，`stage` 取 `province` 或 `group` | 该批次的原始 CSV |
+
+省侧日志中的「录入成功」表示已进入后续处理。集团处理完成后，省侧送审的记录结合集团失败日志核对，省侧失败仍按省侧原因展示。上传异常时可先按文件名查日志，确认平台是否收单后再重试。
 
 ## 上海移动调用方式
 

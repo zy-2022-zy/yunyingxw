@@ -1,122 +1,31 @@
 const byId = id => document.getElementById("hz-" + id);
-const reportForm = byId("report-form");
-const queryForm = byId("query-form");
-const materials = byId("materials");
-const portsField = byId("ports");
-const keyword = byId("keyword");
-const statusFilter = byId("status");
+const uploadForm = byId("report-view");
+const logForm = byId("batch-form");
 const dialog = byId("record-dialog");
-const portLimit = 10;
-
+const followButton = byId("import-follow");
+const headings = {
+  report: ["子端口实名报备", "上传平台模板后，在导入日志查看省侧和集团处理结果。"],
+  query: ["端口导入日志", "按批次核对实名报备结果，查看失败原因和原始日志。"],
+  live: ["运营商查询", "从杭州电信平台查询子端口和审核失败记录。"],
+};
 const statuses = {
-  pending: { label: "待集团审核", tone: "pending" },
-  approved: { label: "审核通过", tone: "approved" },
-  invalid: { label: "校验失败", tone: "failed", correctable: true },
-  rejected: { label: "审核失败", tone: "failed", correctable: true },
-  unknown: { label: "待核对", tone: "unknown" },
+  province_processing: ["省侧处理中", "pending"],
+  province_failed: ["省侧失败", "failed"],
+  awaiting_group: ["待集团审核", "pending"],
+  group_completed: ["集团处理完成", "approved"],
+  group_failed: ["集团失败", "failed"],
+  group_passed: ["集团通过", "approved"],
+  unknown: ["待核对", "unknown"],
 };
-
-const example = {
-  companyName: "杭州示例科技有限公司",
-  pport: "10690000",
-  cportsignature: "示例通知",
-  businessType: "4",
-  smsmb: "【示例通知】您的订单已发货，请注意查收。",
-  unitIdType: "2",
-  companyNum: "DEMO00000000000000",
-  registName: "测试责任人",
-  agencyName: "测试经办人",
-  legalCertificationType: "3",
-  agencyCertificationType: "3",
-  legalCertificationID: "DEMO-01",
-  agencyCertificationID: "DEMO-02",
-  registStartTime: "2026-01-01",
-  registEndTime: "2028-12-31",
-  accesstime: "2026-01-01",
-  smsPortusage: "订单通知",
-  locationOfOPServerRoom: "杭州示例运营商机房",
-  locationOfSPServerRoom: "杭州示例企业机房",
-  businessCategory: "01",
-  businessCategorySub: "01",
-};
-
-const records = [
-  { number: 5, cport: "106900000105", status: "pending", reason: "浙江校验通过，等待集团审核。" },
-  { number: 4, cport: "106900000104", status: "rejected", reason: "授权结束日期早于开始日期，请核对授权书。",
-    changes: { registEndTime: "2025-12-31" } },
-  { number: 3, cport: "106900000103", status: "approved", reason: "审核通过。" },
-  { number: 2, cport: "106900000102", status: "invalid", reason: "短信模板中的签名与子端口签名不一致。",
-    changes: { smsmb: "【其它签名】您的订单已发货。" } },
-  { number: 1, cport: "106900000101", status: "unknown", reason: "模拟提交超时，需要核对平台是否收单。" },
-].map(({ number, changes, ...record }) => ({
-  ...record,
-  batch: batchId(number),
-  values: { ...example, ...changes },
-  time: new Date(Date.now() - (6 - number) * 3600 * 1000),
-}));
-let nextBatch = 6;
-let detailRecord;
-
-const dateTime = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai",
-  dateStyle: "short",
-  timeStyle: "short",
-});
-
-function batchId(number) {
-  return "HZ-DEMO-" + String(number).padStart(3, "0");
-}
-
-function node(tag, text, className) {
-  const element = document.createElement(tag);
-  if (text) element.textContent = text;
-  if (className) element.className = className;
-  return element;
-}
-
-function statusTag(status) {
-  const { label, tone } = statuses[status];
-  return node("span", label, "hz-tag " + tone);
-}
-
-function showFeedback(element, message, error = false) {
-  element.textContent = message;
-  element.hidden = !message;
-  element.classList.toggle("is-error", error);
-}
-
-function readPorts() {
-  return portsField.value.split(/[\s,，;；、]+/).filter(Boolean);
-}
-
-function updatePortCount() {
-  const count = readPorts().length;
-  const counter = byId("port-count");
-  counter.textContent = count + " / " + portLimit;
-  counter.classList.toggle("over-limit", count > portLimit);
-}
-
-function fillReport(values, ports) {
-  reportForm.reset();
-  for (const [name, value] of Object.entries(values)) {
-    reportForm.elements.namedItem(name).value = value;
-  }
-  portsField.value = ports.join("\n");
-  updatePortCount();
-}
+let follow;
+let lastFilter;
+let busy = false;
+let selectedBatch;
 
 function showView(view, focus = true) {
-  const headings = {
-    report: ["子端口报备", "批量填写子端口，校验通过后提交。"],
-    query: ["演示结果查询", "按报备单号、客户或端口查找结果，查看逐条审核进度。"],
-    live: ["运营商查询", "从杭州电信平台查询子端口和审核失败记录。"],
-  };
   for (const name of Object.keys(headings)) byId(name + "-view").hidden = name !== view;
-  byId("demo-indicator").hidden = view === "live";
-  const [heading, description] = headings[view];
   const title = byId("title");
-  title.textContent = heading;
-  byId("description").textContent = description;
+  [title.textContent, byId("description").textContent] = headings[view];
   for (const button of document.querySelectorAll("#hangzhou-nav [data-hz-view]")) {
     const active = button.dataset.hzView === view;
     button.classList.toggle("active", active);
@@ -129,178 +38,223 @@ function showView(view, focus = true) {
   }
 }
 
-function showRecord(record) {
-  detailRecord = record;
-  const details = byId("record-detail");
-  details.replaceChildren();
-  for (const [label, value] of [
-    ["报备单号", record.batch],
-    ["客户单位", record.values.companyName],
-    ["所属主端口", record.values.pport],
-    ["子端口", record.cport],
-    ["签名", record.values.cportsignature],
-    ["提交时间", dateTime.format(record.time)],
-    ["审核状态", statuses[record.status].label],
-    ["处理说明", record.reason],
-  ]) {
-    details.append(node("dt", label), node("dd", value));
+function feedback(id, message, error = false) {
+  const element = byId(id);
+  element.textContent = message;
+  element.hidden = !message;
+  element.classList.toggle("is-error", error);
+}
+
+function cell(row, value, secondary) {
+  const td = row.insertCell();
+  td.textContent = value || "—";
+  if (secondary) {
+    const detail = document.createElement("small");
+    detail.textContent = secondary;
+    td.append(detail);
   }
-  byId("correction").hidden = !statuses[record.status].correctable;
+  return td;
+}
+
+function statusCell(row, status) {
+  const [label, tone] = statuses[status] || statuses.unknown;
+  const tag = document.createElement("span");
+  tag.className = "hz-tag " + tone;
+  tag.textContent = label;
+  row.insertCell().append(tag);
+}
+
+async function post(path, payload) {
+  const options = { method: "POST", body: payload };
+  if (!(payload instanceof FormData)) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(payload);
+  }
+  const response = await fetch("/api/hangzhou-telecom/imports" + path, options);
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    let message = typeof data.detail === "string" ? data.detail : "请求参数或服务响应有误。";
+    if ((response.status === 404 && path !== "/download") || response.status === 405) {
+      message = "本机服务尚未加载导入接口，请重启服务。";
+    }
+    const error = new Error(withLogNumber(message, response.headers.get("X-Request-ID")));
+    error.status = response.status;
+    throw error;
+  }
+  return response;
+}
+
+function todayInChina() {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short" }).format(new Date());
+}
+
+function proposeLookup(day, excelFiles) {
+  const name = excelFiles.length === 1 ? excelFiles[0].replace(/\.(xlsx|xls)$/i, "") : "";
+  follow = { day, name };
+  followButton.textContent = name ? "按文件名查日志" : "查看当日导入日志";
+  followButton.hidden = false;
+}
+
+uploadForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const file = byId("import-file").files[0];
+  const submit = uploadForm.querySelector('button[type="submit"]');
+  if (!file || submit.disabled) return;
+  if (file.size > 50 * 1024 * 1024) {
+    feedback("import-feedback", "上传文件不能超过 50 MB。", true);
+    return;
+  }
+  if (!window.confirm("确认将 " + file.name + " 提交到杭州电信正式平台？")) return;
+  submit.disabled = true;
+  followButton.hidden = true;
+  feedback("import-feedback", "正在提交平台导入请求…");
+  try {
+    const response = await post("", new FormData(uploadForm));
+    const receipt = await response.json();
+    feedback("import-feedback", withLogNumber(
+      "平台已受理导入，共 " + receipt.excel_files.length + " 个 Excel 文件。请通过导入日志核对处理结果。",
+      response.headers.get("X-Request-ID"),
+    ));
+    proposeLookup(receipt.submitted_at.slice(0, 10), receipt.excel_files);
+    uploadForm.reset();
+  } catch (error) {
+    if (!error.status || error.status >= 500) {
+      proposeLookup(todayInChina(), /\.(xlsx|xls)$/i.test(file.name) ? [file.name] : []);
+    }
+    const message = error.status ? error.message : "未收到提交回执，请先查导入日志，再决定是否重新提交。";
+    feedback("import-feedback", message, true);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+followButton.addEventListener("click", () => {
+  byId("batch-name").value = follow.name;
+  byId("batch-start").value = follow.day;
+  byId("batch-end").value = follow.day;
+  showView("query");
+  logForm.requestSubmit();
+});
+
+function batchDetails(batch) {
+  selectedBatch = batch;
+  byId("record-title").textContent = batch.file_name || "批次详情";
+  const counts = new Map();
+  for (const record of batch.records) {
+    counts.set(record.status, (counts.get(record.status) || 0) + 1);
+  }
+  const summary = Array.from(counts, ([status, count]) => (statuses[status] || statuses.unknown)[0] + " " + count + " 条");
+  byId("record-summary").textContent = [batch.operated_at, ...summary].filter(Boolean).join(" · ");
+  feedback("record-message", batch.warnings.join("\n"), true);
+  const table = byId("record-rows");
+  table.replaceChildren();
+  for (const record of batch.records) {
+    const row = table.insertRow();
+    cell(row, record.row_number);
+    cell(row, record.cport, record.pport);
+    statusCell(row, record.status);
+    cell(row, record.province_reason, record.province_field);
+    cell(row, record.group_reason, record.group_field);
+  }
+  byId("record-table").hidden = !batch.records.length;
+  byId("record-empty").hidden = Boolean(batch.records.length);
+  byId("download-province").hidden = !batch.province_file;
+  byId("download-group").hidden = !batch.group_file;
   dialog.showModal();
 }
 
-function renderRecent() {
-  const recent = byId("recent-list");
-  recent.replaceChildren();
-  for (const record of records.slice(0, 3)) {
-    const button = node("button", "", "hz-recent-item");
-    button.type = "button";
-    const line = node("span", "", "hz-recent-line");
-    line.append(node("strong", record.cport), statusTag(record.status));
-    button.append(line, node("small", record.values.companyName + " · " + dateTime.format(record.time)));
-    button.addEventListener("click", () => showRecord(record));
-    recent.append(button);
+async function queryBatches(filter) {
+  if (busy) return;
+  busy = true;
+  const submit = logForm.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  byId("batch-results").hidden = true;
+  feedback("batch-feedback", "正在查询导入日志…");
+  try {
+    const response = await post("/query", filter);
+    const result = await response.json();
+    const table = byId("batch-rows");
+    table.replaceChildren();
+    for (const batch of result.records) {
+      const row = table.insertRow();
+      cell(row, batch.file_name, batch.operator);
+      cell(row, batch.operated_at);
+      cell(row, batch.province_status);
+      cell(row, batch.group_status);
+      statusCell(row, batch.status);
+      const detail = document.createElement("button");
+      detail.type = "button";
+      detail.className = "btn";
+      detail.textContent = "查看明细";
+      detail.addEventListener("click", () => batchDetails(batch));
+      row.insertCell().append(detail);
+    }
+    byId("batch-count").textContent = "第 " + result.page + " 页 · " + result.records.length + " 个批次";
+    byId("batch-table").hidden = !result.records.length;
+    byId("batch-prev").disabled = result.page <= 1;
+    byId("batch-next").disabled = !result.possibly_has_more;
+    byId("batch-results").hidden = false;
+    feedback("batch-feedback", result.records.length ? "" : "平台本页暂无符合条件的导入日志。");
+    lastFilter = filter;
+  } catch (error) {
+    feedback("batch-feedback", error.status ? error.message : "无法查询导入日志，请检查本机服务。", true);
+  } finally {
+    submit.disabled = false;
+    busy = false;
   }
 }
 
-function renderResults() {
-  const search = keyword.value.trim().toLowerCase();
-  const status = statusFilter.value;
-  const matches = records.filter(record =>
-    (!status || record.status === status) &&
-    [record.batch, record.values.companyName, record.values.pport, record.cport, record.values.cportsignature]
-      .some(value => value.toLowerCase().includes(search)),
-  );
-
-  byId("total").textContent = records.length;
-  byId("pending").textContent = records.filter(record => record.status === "pending").length;
-  byId("approved").textContent = records.filter(record => record.status === "approved").length;
-  byId("failed").textContent = records.filter(record => statuses[record.status].correctable).length;
-  byId("unknown").textContent = records.filter(record => record.status === "unknown").length;
-  byId("result-count").textContent = "显示 " + matches.length + " 条 · 共 " + records.length + " 条";
-  byId("table-wrap").hidden = matches.length === 0;
-  byId("no-results").hidden = matches.length > 0;
-
-  const body = byId("results-body");
-  body.replaceChildren();
-  for (const record of matches) {
-    const row = body.insertRow();
-    row.insertCell().append(node("strong", record.cport), node("small", record.values.pport));
-    row.insertCell().append(node("strong", record.values.companyName), node("small", record.values.cportsignature));
-    row.insertCell().append(statusTag(record.status));
-    row.insertCell().append(node("strong", dateTime.format(record.time)), node("small", record.batch));
-    const button = node("button", "详情", "btn");
-    button.type = "button";
-    button.setAttribute("aria-label", record.cport + " 报备详情");
-    button.addEventListener("click", () => showRecord(record));
-    row.insertCell().append(button);
-  }
-}
-
-function reportProblem(field, message) {
-  showFeedback(byId("form-feedback"), message, true);
-  field.focus();
-}
-
-function readReport() {
-  for (const field of reportForm.elements) {
-    if (field.required && field.type === "text") field.value = field.value.trim();
-  }
-  const invalid = [...reportForm.elements].find(field => field.willValidate && !field.validity.valid);
-  if (invalid && materials.contains(invalid)) materials.open = true;
-  return reportForm.reportValidity() ? Object.fromEntries(new FormData(reportForm)) : null;
-}
-
-reportForm.addEventListener("submit", event => {
+logForm.addEventListener("submit", event => {
   event.preventDefault();
-  showFeedback(byId("form-feedback"), "");
-  const data = readReport();
-  if (!data) return;
-
-  const ports = readPorts();
-  if (!ports.length || ports.length > portLimit || ports.some(port => !/^[0-9]+$/.test(port))) {
-    reportProblem(portsField, "请输入 1 至 10 个子端口，端口号只可包含数字。");
+  const start = byId("batch-start").value;
+  const end = byId("batch-end").value;
+  if (Boolean(start) !== Boolean(end) || (start && end < start)) {
+    feedback("batch-feedback", "请填写完整的操作日期，结束日期不能早于开始日期。", true);
     return;
   }
-  if (new Set(ports).size !== ports.length) {
-    reportProblem(portsField, "子端口清单中有重复项，请去重后再提交。");
-    return;
-  }
-  const signature = data.smsmb.match(/【([^【】]+)】/);
-  const brackets = data.smsmb.match(/[【】]/g) || [];
-  if (!signature || brackets.length !== 2 || signature[1] !== data.cportsignature) {
-    reportProblem(byId("template"), "短信模板应有一组【签名】，内容须与子端口签名一致。");
-    return;
-  }
-  if (data.registEndTime < data.registStartTime) {
-    materials.open = true;
-    reportProblem(byId("auth-end"), "授权结束日期不能早于开始日期。");
-    return;
-  }
-  const active = records.find(record =>
-    record.values.pport === data.pport && ports.includes(record.cport) && !statuses[record.status].correctable,
-  );
-  if (active) {
-    reportProblem(portsField, "子端口 " + active.cport + " 已有待审核、待核对或已通过的记录，请先查看结果。");
-    return;
-  }
-
-  const { ports: _portText, ...values } = data;
-  const batch = batchId(nextBatch++);
-  const time = new Date();
-  records.unshift(...ports.map(cport => ({
-    cport, batch, time, values, status: "pending", reason: "演示回执：已通过提交校验，等待集团审核。",
-  })));
-  reportForm.reset();
-  materials.open = false;
-  keyword.value = batch;
-  statusFilter.value = "";
-  renderRecent();
-  renderResults();
-  showFeedback(byId("query-feedback"), "演示单 " + batch + " 已生成，共 " + ports.length + " 条待集团审核。");
-  showView("query");
+  queryBatches({
+    file_name: byId("batch-name").value.trim() || null,
+    start_at: start ? start + "T00:00:00" : null,
+    end_at: end ? end + "T23:59:59" : null,
+    page: 1,
+    rows: 10,
+  });
 });
 
-for (const [value, { label }] of Object.entries(statuses)) {
-  statusFilter.add(new Option(label, value));
+for (const [name, offset] of [["prev", -1], ["next", 1]]) {
+  byId("batch-" + name).addEventListener("click", () => queryBatches({ ...lastFilter, page: lastFilter.page + offset }));
 }
-for (const button of document.querySelectorAll("[data-hz-view]")) {
+
+for (const stage of ["province", "group"]) {
+  const button = byId("download-" + stage);
+  button.addEventListener("click", async () => {
+    const batch = selectedBatch;
+    button.disabled = true;
+    try {
+      const response = await post("/download", {
+        file_name: batch.file_name,
+        operated_at: batch.operated_at.replace(" ", "T"),
+        stage,
+      });
+      const url = URL.createObjectURL(await response.blob());
+      const download = document.createElement("a");
+      download.href = url;
+      download.download = batch[stage + "_file"];
+      download.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      if (selectedBatch === batch) feedback("record-message", error.status ? error.message : "下载失败，请检查本机服务。", true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+for (const button of document.querySelectorAll("#hangzhou-nav [data-hz-view]")) {
   button.addEventListener("click", () => showView(button.dataset.hzView));
 }
-portsField.addEventListener("input", updatePortCount);
-reportForm.addEventListener("reset", () => {
-  showFeedback(byId("form-feedback"), "");
-  setTimeout(updatePortCount, 0);
-});
-byId("fill-example").addEventListener("click", () => {
-  const samplePorts = Array.from({ length: 3 }, (_, index) => example.pport + String(200 + nextBatch * 10 + index));
-  fillReport(example, samplePorts);
-  materials.open = false;
-  byId("company").focus();
-  showFeedback(byId("form-feedback"), "已填入示例资料，可以直接点击演示上报。");
-});
-queryForm.addEventListener("submit", event => {
-  event.preventDefault();
-  showFeedback(byId("query-feedback"), "");
-  renderResults();
-});
-queryForm.addEventListener("reset", event => {
-  event.preventDefault();
-  keyword.value = "";
-  statusFilter.value = "";
-  showFeedback(byId("query-feedback"), "");
-  renderResults();
-});
-byId("correct").addEventListener("click", () => {
-  const record = detailRecord;
-  if (!statuses[record?.status]?.correctable) return;
-  dialog.close();
-  fillReport(record.values, [record.cport]);
-  materials.open = record.status === "rejected";
-  showView("report");
-  showFeedback(byId("form-feedback"), "已带入子端口 " + record.cport + "。" + record.reason);
-});
 
+const today = todayInChina();
+byId("batch-start").value = today;
+byId("batch-end").value = today;
 showView("report", false);
-renderRecent();
-renderResults();
