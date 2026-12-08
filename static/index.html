@@ -24,6 +24,7 @@
 .nav[hidden],.top-actions[hidden]{display:none}
 </style>
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
+<link rel="stylesheet" href="/guangxi-telecom.css">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 <link rel="stylesheet" href="/shanghai-mobile.css">
 </head>
@@ -59,6 +60,7 @@
   <button type="button" id="tab-beijing" role="tab" aria-selected="false" aria-controls="page-beijing" data-operator-hash="#beijing-mobile" tabindex="-1">北京移动</button>
   <button type="button" id="tab-hangzhou" role="tab" aria-selected="false" aria-controls="page-hangzhou" data-operator-hash="#hangzhou-telecom" tabindex="-1">杭州电信</button>
   <button type="button" id="tab-shanghai" role="tab" aria-selected="false" aria-controls="page-shanghai" data-operator-hash="#shanghai-mobile" tabindex="-1">上海移动</button>
+  <button type="button" id="tab-guangxi" role="tab" aria-selected="false" aria-controls="page-guangxi" data-operator-hash="#guangxi-telecom" tabindex="-1">广西电信</button>
 </div>
 <div id="operator-a-panel" role="tabpanel" aria-labelledby="tab-operator-a" tabindex="0">
 <section class="page" id="page-upload" aria-labelledby="gdUploadHeading">
@@ -509,13 +511,45 @@
     </div>
   </section>
 </section>
+<section class="page" id="page-guangxi" role="tabpanel" aria-labelledby="tab-guangxi" tabindex="0">
+  <header class="report-page-head"><h1 id="gx-heading" tabindex="-1">广西电信工作台</h1></header>
+  <section class="gx-connection" aria-labelledby="gx-loginHeading">
+    <div class="gx-connection-row">
+      <div>
+        <h2 id="gx-loginHeading">广西电信门户</h2>
+        <p>点右侧按钮，服务会唤起专用 Chrome 并把窗口摆到屏幕上，在窗口里完成登录即可。</p>
+      </div>
+      <button class="btn primary" id="gx-openBrowser" type="button">打开广西电信 Chrome</button>
+    </div>
+    <div class="gx-status-row">
+      <div class="status-pill"><span class="dot" id="gx-browserDot"></span><span id="gx-browserText">浏览器状态检查中</span></div>
+      <button class="btn" id="gx-refreshStatus" type="button">刷新状态</button>
+    </div>
+    <div class="notice" id="gx-browserNotice" role="status"></div>
+  </section>
+  <div class="panel">
+    <div class="panel-head"><h2>登录步骤</h2><span class="muted">站点：公信云短信上云平台</span></div>
+    <ol class="gx-steps">
+      <li>填<b>用户名</b>和<b>密码</b></li>
+      <li>填<b>图形验证码</b>（算术题，例如 <code>3+5=?</code>，直接填结果）</li>
+      <li>点<b>发送</b>，把收到的<b>短信验证码</b>填进去</li>
+      <li>点<b>登录</b>，然后进入<b>实名报备</b>页面</li>
+    </ol>
+    <p class="muted">登录完成后，自动化才能接管这个已登录的浏览器继续操作。浏览器由服务进程持有，不会自己退出。</p>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><h2>自动化进度</h2><span class="tag blue">开发中</span></div>
+    <p class="muted">当前已完成：专用浏览器唤起与接管、窗口自动摆位、登录态保留。</p>
+    <p class="muted">待完成：实名报备业务主流程（需先摸清站点的菜单路径与表单结构）。</p>
+  </div>
+</section>
 </div>
 </main>
 </div>
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台"};
+const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台", guangxi:"广西电信工作台"};
 const operatorTabs = [...document.querySelectorAll(".operator-tabs [role='tab']")];
 let operatorAPage = "query";
 
@@ -533,6 +567,7 @@ function go(name) {
   $("crumb").textContent = labels[name];
   if (name === "beijing") $("page-beijing").dispatchEvent(new Event("beijing-tab-shown"));
   if (name === "shanghai") $("page-shanghai").dispatchEvent(new Event("shanghai-tab-shown"));
+  if (name === "guangxi") $("page-guangxi").dispatchEvent(new Event("guangxi-tab-shown"));
 }
 
 function syncOperator() {
@@ -544,6 +579,9 @@ function syncOperator() {
   $("beijing-nav").hidden = selectedTab.id !== "tab-beijing";
   $("hangzhou-nav").hidden = selectedTab.id !== "tab-hangzhou";
   $("shanghai-nav").hidden = selectedTab.id !== "tab-shanghai";
+  // 广西电信目前只有浏览器唤起，没有侧边栏子视图，所以没有 gx-nav。
+  const gxNav = $("guangxi-nav");
+  if (gxNav) gxNav.hidden = selectedTab.id !== "tab-guangxi";
   for (const tab of operatorTabs) {
     const selected = tab === selectedTab;
     tab.setAttribute("aria-selected", String(selected));
@@ -626,5 +664,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js?v=stage-tick"></script>
+<script type="module" src="/guangxi-telecom.js"></script>
 </body>
 </html>
