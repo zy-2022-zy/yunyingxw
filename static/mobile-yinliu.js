@@ -203,7 +203,7 @@ function renderResultPage() {
   const {rows, audit_checked: checked, mode} = queryResult;
   const direct = mode === "port";
   const tbody = byId("my-query-rows");
-  const reasonIndex = [...byId("my-query-columns").children].findIndex(cell => cell.textContent === "驳回原因");
+  const headings = [...byId("my-query-columns").children].map(cell => cell.textContent);
   const first = resultPage * rowsPerPage;
   const content = document.createDocumentFragment();
   for (const row of rows.slice(first, first + rowsPerPage)) {
@@ -211,12 +211,14 @@ function renderResultPage() {
     let values = row;
     if (mode !== "time") {
       const audit = row.upload_status === "上传失败" ? "—" : row.audit_status || (checked ? "未查到" : "待查询");
-      values = direct ? [row.port, row.signature, row.upload_status, audit, row.audit_time, row.audit_reason, row.note]
-        : [row.row, row.port, row.signature, row.upload_status, row.upload_failure, audit, row.audit_reason, row.note];
+      const report = [row.report_link, row.example_link, row.audit_time, row.audit_reason, row.note];
+      values = direct ? [row.port, row.signature, row.upload_status, audit, ...report]
+        : [row.row, row.port, row.signature, row.upload_status, row.upload_failure, audit, ...report];
     }
     values.forEach((value, index) => {
       const cell = tr.insertCell();
-      if (index === reasonIndex) cell.className = "my-rejection-reason";
+      if (headings[index] === "驳回原因") cell.className = "my-rejection-reason";
+      if (headings[index] === "报备链接" || headings[index] === "示例链接") cell.className = "my-report-link";
       cell.textContent = value || "—";
     });
     content.append(tr);
@@ -248,9 +250,10 @@ function renderQuery(data) {
   if (!data.rows.length) return;
   queryResult = data;
   resultPage = 0;
+  const reportColumns = ["报备链接", "示例链接", "报备时间", "驳回原因", "备注"];
   const headings = byTime ? data.columns
-    : direct ? ["子端口号", "签名", "上传状态", "审核状态", "报备时间", "驳回原因", "备注"]
-    : ["原表行号", "子端口号", "签名", "上传状态", "上传失败原因", "审核状态", "驳回原因", "备注"];
+    : direct ? ["子端口号", "签名", "上传状态", "审核状态", ...reportColumns]
+    : ["原表行号", "子端口号", "签名", "上传状态", "上传失败原因", "审核状态", ...reportColumns];
   byId("my-query-columns").replaceChildren(...headings.map(name => {
     const heading = document.createElement("th");
     heading.scope = "col";

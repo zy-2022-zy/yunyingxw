@@ -5,11 +5,12 @@ import re
 from base64 import b64encode
 from contextlib import suppress
 from datetime import date, datetime, time, timedelta, timezone
+from itertools import count
 from mimetypes import guess_type
 from pathlib import Path
 from time import monotonic
 from typing import AsyncIterator, BinaryIO, Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import (
     Browser,
@@ -30,6 +31,7 @@ Network = Literal["public", "vpn"]
 ORIGINS = {"public": "http://36.212.255.248:8112", "vpn": "http://10.30.251.9:8112"}
 ENTRANCES = {"public": "/", "vpn": "/vitalInfo/phone"}
 REPORT = "/vitalInfo/portReporting"
+REPORT_LIST = "/admin-api/custom/criticalInformation/subPortNumberReport/page"
 TRANSFER = "/downLoadManage"
 CHINA_TIME = timezone(timedelta(hours=8))
 UPLOAD_PAGE = "子端口号关键信息报备"
@@ -155,10 +157,13 @@ class PortalSession:
 
     async def report(self, page: Page) -> Locator:
         await _require_import_idle(page)
-        await page.goto(self._url(REPORT), wait_until="domcontentloaded")
-        await _require_navigation(page)
         body = page.locator("body")
-        await _button(body, "批量导入").wait_for()
+        async with page.expect_response(lambda response: _report_list_response(page, response)) as initial:
+            await page.goto(self._url(REPORT), wait_until="domcontentloaded")
+            await _require_navigation(page)
+            await _button(body, "批量导入").wait_for()
+        await _wait_response(await initial.value)
+        await body.locator(".el-loading-mask:visible").first.wait_for(state="hidden")
         return body
 
     async def transfer(self, page: Page, tab: str) -> Locator:
@@ -210,6 +215,18 @@ def _portal_response(page: Page, response: Response) -> bool:
         response.request.resource_type in {"xhr", "fetch"}
         and response.frame == page.main_frame
         and response.url.startswith(ORIGINS[session.network] + "/")
+    )
+
+
+def _report_list_response(page: Page, response: Response, port: str = "", page_no: int = 1) -> bool:
+    if not _portal_response(page, response):
+        return False
+    url = urlsplit(response.url)
+    params = parse_qs(url.query)
+    return (
+        url.path == REPORT_LIST
+        and params.get("subportNumber", [""]) == [port]
+        and params.get("pageNo") == [str(page_no)]
     )
 
 
@@ -469,26 +486,41 @@ async def _port_audit_pages(page: Page, panel: Locator, port: str) -> AsyncItera
     try:
         await field.wait_for()
         await field.fill(port)
-        await _search(page, panel)
-        while True:
-            yield await _rows(panel)
-            next_page = panel.locator(".el-pagination:visible .btn-next").first
-            if not await next_page.is_visible() or await next_page.is_disabled():
-                break
-            async with page.expect_response(lambda response: _portal_response(page, response)) as result:
-                await next_page.click()
+        control = _button(panel, "查询")
+        for page_no in count(1):
+            async with page.expect_response(
+                lambda response: _report_list_response(page, response, port, page_no)
+            ) as result:
+                await control.click()
             await _wait_response(await result.value)
             await panel.locator(".el-loading-mask:visible").first.wait_for(state="hidden")
+            yield await _rows(panel)
+            control = panel.locator(".el-pagination:visible .btn-next").first
+            if not await control.is_visible() or await control.is_disabled():
+                return
     except BrowserTimeout as exc:
         raise PortalError("门户子端口查询超时，请检查查询表单和结果加载情况。") from exc
 
 
-async def search_audits(page: Page, ports: set[str]) -> list[dict[str, str]]:
+async def search_audits(page: Page, ports: set[str], *, latest_only: bool = False) -> list[dict[str, str]]:
     panel = await session.report(page)
     records = []
     for port in sorted(ports):
+        latest: dict[str, str] | None = None
+        visible_index = None
         async for rows in _port_audit_pages(page, panel, port):
-            records.extend(row for row in rows if row.get(PORT) == port)
+            visible_index = None
+            for index, row in enumerate(rows):
+                if row.get(PORT) != port:
+                    continue
+                if not latest_only:
+                    records.append(row)
+                elif latest is None or audit_sort_time(row) > audit_sort_time(latest):
+                    latest, visible_index = row, index
+        if latest is not None:
+            if visible_index is not None and latest.get(AUDIT) == REJECTED:
+                latest[REJECTION_COLUMN] = await _read_rejection_or_fallback(page, panel, visible_index)
+            records.append(latest)
     return records
 
 
@@ -599,6 +631,21 @@ def _audit_stamp(value: str) -> str:
     return " ".join(value.strip().replace("/", "-").replace("T", " ").split()).removesuffix(".000")
 
 
+def audit_sort_time(row: dict[str, str]) -> datetime:
+    try:
+        stamp = datetime.fromisoformat(_audit_stamp(row.get("报备时间", "")))
+    except ValueError:
+        return datetime.min.replace(tzinfo=CHINA_TIME)
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=CHINA_TIME)
+
+
+async def _read_rejection_or_fallback(page: Page, panel: Locator, index: int) -> str:
+    try:
+        return await _read_rejection(page, panel, index)
+    except (BrowserError, PortalError):
+        return REJECTION_FALLBACK
+
+
 def _same_rejection(target: dict[str, str], actual: dict[str, str]) -> bool:
     if actual.get(AUDIT) != REJECTED or actual.get(PORT) != target.get(PORT):
         return False
@@ -613,7 +660,7 @@ def _same_rejection(target: dict[str, str], actual: dict[str, str]) -> bool:
 async def add_rejection_reasons(page: Page, records: list[dict[str, str]]) -> None:
     by_port: dict[str, list[dict[str, str]]] = {}
     for record in records:
-        if record.get(AUDIT) == REJECTED:
+        if record.get(AUDIT) == REJECTED and REJECTION_COLUMN not in record:
             record[REJECTION_COLUMN] = REJECTION_FALLBACK
             if port := record.get(PORT):
                 by_port.setdefault(port, []).append(record)
@@ -621,7 +668,6 @@ async def add_rejection_reasons(page: Page, records: list[dict[str, str]]) -> No
         return
     try:
         panel = await session.report(page)
-        await _select_audit_status(page, panel, REJECTED)
     except (BrowserError, PortalError):
         return
     for port, targets in by_port.items():
@@ -632,10 +678,7 @@ async def add_rejection_reasons(page: Page, records: list[dict[str, str]]) -> No
                     matches = [i for i, target in enumerate(targets) if _same_rejection(target, row)]
                     if not matches:
                         continue
-                    try:
-                        reason = await _read_rejection(page, panel, index)
-                    except (BrowserError, PortalError):
-                        reason = REJECTION_FALLBACK
+                    reason = await _read_rejection_or_fallback(page, panel, index)
                     for i in matches:
                         reasons[i].add(reason)
         except (BrowserError, PortalError):
