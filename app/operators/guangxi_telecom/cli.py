@@ -33,12 +33,52 @@ def _fix_stdout() -> None:
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 
+async def cmd_open() -> int:
+    """把浏览器唤起来（或接管已有的），把窗口摆到眼前，打开广西电信首页。
+
+    这是「常驻浏览器」的正式入口：Chrome 用 DETACHED_PROCESS 启动，
+    本命令退出后它照样活着，登录态也在。
+    """
+    print(f"CDP 地址 : {cfg.CDP_URL}")
+    print(f"profile  : {cfg.CDP_PROFILE_DIR}")
+    try:
+        context = await session.connect()
+    except (RuntimeError, FileNotFoundError) as exc:
+        print(f"\n[失败] {exc}")
+        return 1
+
+    print("\n[OK] 浏览器已就绪（进程已脱离本命令，会一直常驻）")
+
+    # 确保有一个页面停在站点上。已有页面就不动它（可能已经登录好了）。
+    pages = list(context.pages)
+    target = None
+    for page in pages:
+        if "gxxcnet.cn" in (page.url or ""):
+            target = page
+            break
+    if target is None:
+        target = pages[0] if pages else await context.new_page()
+        await target.goto(cfg.HOME_URL or cfg.LOGIN_URL, wait_until="domcontentloaded")
+        print(f"已打开首页: {cfg.HOME_URL or cfg.LOGIN_URL}")
+    else:
+        print(f"已有站点页面，保持不动: {target.url[:80]}")
+
+    await target.bring_to_front()
+    print("\n请在这个窗口里完成登录：")
+    print("  1. 填用户名 + 密码")
+    print("  2. 填图形验证码（算术题，如 3+5=?）")
+    print("  3. 点「发送」拿短信验证码，填入")
+    print("  4. 点「登录」，然后进「实名报备」页面")
+    print("\n登录完跟我说一声，我只读抓页面结构（不读密码和验证码）。")
+    return 0
+
+
 async def cmd_check() -> int:
     """只检查连接：不登录、不点任何东西。"""
     print(f"CDP 地址: {cfg.CDP_URL}")
     try:
         context = await session.connect()
-    except RuntimeError as exc:
+    except (RuntimeError, FileNotFoundError) as exc:
         print(f"\n[失败] {exc}")
         return 1
 
@@ -104,14 +144,25 @@ async def cmd_run(args) -> int:
 
 
 async def _main(args) -> int:
+    if args.open:
+        return await cmd_open()
     if args.check:
         return await cmd_check()
     if args.login:
         return await cmd_login()
     if args.run:
         return await cmd_run(args)
-    print("没有指定动作，用 --check / --login / --run。加 -h 看帮助。")
+    print("没有指定动作，用 --open / --check / --login / --run。加 -h 看帮助。")
     return 2
+
+
+async def _run(args) -> int:
+    """跑完一定要断连接，否则退出时 asyncio 会刷一屏
+    `Exception ignored in BaseSubprocessTransport.__del__`。"""
+    try:
+        return await _main(args)
+    finally:
+        await session.close()
 
 
 def main() -> int:
@@ -121,6 +172,8 @@ def main() -> int:
         description="广西电信自动化脚本（独立运行）",
     )
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--open", action="store_true",
+                       help="唤起常驻浏览器并打开广西电信首页（推荐先用这个）")
     group.add_argument("--check", action="store_true", help="检查浏览器连接，列出已打开页面")
     group.add_argument("--login", action="store_true", help="等人工登录完成后进业务页")
     group.add_argument("--run", action="store_true", help="跑业务主流程（待实现）")
@@ -128,7 +181,7 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        return asyncio.run(_main(args))
+        return asyncio.run(_run(args))
     except KeyboardInterrupt:
         print("\n已中断。")
         return 130

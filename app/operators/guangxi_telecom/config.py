@@ -28,12 +28,16 @@ CDP_PROFILE_DIR = os.path.join(
 )
 
 # ── 站点地址 ────────────────────────────────────────────────────
-# TODO: 换成广西电信实际地址
-LOGIN_URL = os.environ.get("GX_TELECOM_LOGIN_URL", "")
-HOME_URL = os.environ.get("GX_TELECOM_HOME_URL", "")
+# 站点：公信云短信上云平台。未登录访问 /index 会跳到 /login。
+LOGIN_URL = os.environ.get(
+    "GX_TELECOM_LOGIN_URL", "https://sms.gxxcnet.cn/index"
+)
+#: 登录后打开的首页。留空则复用 LOGIN_URL（未登录会自动跳登录页）。
+HOME_URL = os.environ.get("GX_TELECOM_HOME_URL", "https://sms.gxxcnet.cn/index")
 
 # 用来判断页面归属的 URL 片段（找已打开的业务页时用）。
 # 例：上海移动用 "agentIndustrySMSPort"
+# TODO: 等摸清「实名报备」页面地址后填上
 BUSINESS_URL_KEYWORD = os.environ.get("GX_TELECOM_URL_KEYWORD", "")
 
 # ── 登录判据 ────────────────────────────────────────────────────
