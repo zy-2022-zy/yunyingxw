@@ -87,4 +87,20 @@ async def beijing_mobile_page():
     return RedirectResponse("/#beijing-mobile")
 
 # 静态前端必须在所有 API 路由注册之后挂载。
+# HTML 不让浏览器缓存：改了 index.html / JS / CSS 刷新即生效，
+# 不用让用户记着按 Ctrl+F5（实测广西电信的 module 脚本被长期缓存，
+# 新加的导航按钮点了没反应，就是旧 JS 被缓存住了）。
+# JS/CSS 本身带 ?v= 版本号，改内容时改版本号即可。
 app.mount("/", StaticFiles(directory=Path(__file__).resolve().parent.parent / "static", html=True), name="frontend")
+
+
+@app.middleware("http")
+async def no_cache_html(request, call_next):
+    """HTML 响应加不缓存头，其它资源（JS/CSS/图片）不动。"""
+    response = await call_next(request)
+    path = request.url.path.lower()
+    if path in ("/", "/index.html") or path.endswith(".html"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
