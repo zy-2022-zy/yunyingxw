@@ -631,12 +631,16 @@ def _audit_stamp(value: str) -> str:
     return " ".join(value.strip().replace("/", "-").replace("T", " ").split()).removesuffix(".000")
 
 
-def audit_sort_time(row: dict[str, str]) -> datetime:
+def _parse_audit_time(value: str) -> datetime | None:
     try:
-        stamp = datetime.fromisoformat(_audit_stamp(row.get("报备时间", "")))
+        stamp = datetime.fromisoformat(_audit_stamp(value))
     except ValueError:
-        return datetime.min.replace(tzinfo=CHINA_TIME)
-    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=CHINA_TIME)
+        return None
+    return stamp.astimezone(CHINA_TIME) if stamp.tzinfo is not None else stamp.replace(tzinfo=CHINA_TIME)
+
+
+def audit_sort_time(row: dict[str, str]) -> datetime:
+    return _parse_audit_time(row.get("报备时间", "")) or datetime.min.replace(tzinfo=CHINA_TIME)
 
 
 async def _read_rejection_or_fallback(page: Page, panel: Locator, index: int) -> str:
@@ -654,7 +658,16 @@ def _same_rejection(target: dict[str, str], actual: dict[str, str]) -> bool:
             return False
     filed = _audit_stamp(target.get("报备时间", ""))
     actual_time = _audit_stamp(actual.get("报备时间", ""))
-    return not filed or (actual_time[:10] == filed if len(filed) == 10 else actual_time == filed)
+    if not filed or filed == actual_time:
+        return True
+    filed_at = _parse_audit_time(filed)
+    listed_at = _parse_audit_time(actual_time)
+    if filed_at is None or listed_at is None:
+        return False
+    if len(filed) == 10:
+        return filed_at.date() == listed_at.date()
+    # 门户列表只显示到秒，Excel 导出可能保留毫秒。
+    return filed_at.replace(microsecond=0) == listed_at.replace(microsecond=0)
 
 
 async def add_rejection_reasons(page: Page, records: list[dict[str, str]]) -> None:
