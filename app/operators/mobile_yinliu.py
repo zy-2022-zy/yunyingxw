@@ -8,7 +8,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from mimetypes import guess_type
 from pathlib import Path
 from time import monotonic
-from typing import BinaryIO, Literal
+from typing import AsyncIterator, BinaryIO, Literal
+from urllib.parse import urlsplit
 
 from playwright.async_api import (
     Browser,
@@ -23,6 +24,7 @@ from playwright.async_api import (
 from app.config import settings
 from app.core import detached_chrome
 from app.core.action_pacing import wait_between_actions
+from app.operators.mobile_yinliu_workbook import AUDIT, PORT
 
 Network = Literal["public", "vpn"]
 ORIGINS = {"public": "http://36.212.255.248:8112", "vpn": "http://10.30.251.9:8112"}
@@ -39,6 +41,9 @@ IMPORT_PAUSE = (1.8, 2.2)
 FILE_SELECTION_TIMEOUT_SECONDS = 60
 FILE_CHUNK_BYTES = 512 * 1024
 SUBMISSION_TIMEOUT_SECONDS = 300
+REJECTED = "已驳回"
+REJECTION_FALLBACK = "具体原因请到系统去查看。"
+REJECTION_COLUMN = "驳回原因"
 
 
 class PortalError(Exception):
@@ -459,22 +464,185 @@ async def download_failures(panel: Locator, task: dict[str, str], save_dir: Path
     return await _download(row, "失败明细", save_dir)
 
 
-async def search_audits(page: Page, ports: set[str]) -> list[dict[str, str]]:
-    panel = await session.report(page)
+async def _port_audit_pages(page: Page, panel: Locator, port: str) -> AsyncIterator[list[dict[str, str]]]:
     field = _report_filters(panel).get_by_placeholder(PORT_PLACEHOLDER, exact=True)
     try:
         await field.wait_for()
+        await field.fill(port)
+        await _search(page, panel)
+        while True:
+            yield await _rows(panel)
+            next_page = panel.locator(".el-pagination:visible .btn-next").first
+            if not await next_page.is_visible() or await next_page.is_disabled():
+                break
+            async with page.expect_response(lambda response: _portal_response(page, response)) as result:
+                await next_page.click()
+            await _wait_response(await result.value)
+            await panel.locator(".el-loading-mask:visible").first.wait_for(state="hidden")
     except BrowserTimeout as exc:
-        raise PortalError("门户关键信息报备页未找到「子端口号」查询框。") from exc
+        raise PortalError("门户子端口查询超时，请检查查询表单和结果加载情况。") from exc
+
+
+async def search_audits(page: Page, ports: set[str]) -> list[dict[str, str]]:
+    panel = await session.report(page)
     records = []
     for port in sorted(ports):
-        try:
-            await field.fill(port)
-            await _search(page, panel)
-        except BrowserTimeout as exc:
-            raise PortalError("门户子端口查询超时，请检查查询表单和结果加载情况。") from exc
-        records.extend(row for row in await _rows(panel) if row.get("子端口号") == port)
+        async for rows in _port_audit_pages(page, panel, port):
+            records.extend(row for row in rows if row.get(PORT) == port)
     return records
+
+
+_REJECTION_DETAILS = r"""dialog => {
+    const text = node => node?.innerText.trim() || '';
+    const section = name => [...dialog.querySelectorAll('.reject_title, .reject_sty')]
+        .find(title => text(title) === name)?.parentElement.nextElementSibling;
+    const redText = node => {
+        if (!node) return '';
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        const red = [];
+        while (walker.nextNode()) {
+            const {parentElement, textContent} = walker.currentNode;
+            if (!textContent.trim() || !parentElement.getClientRects().length) continue;
+            const style = getComputedStyle(parentElement);
+            if (style.visibility !== 'visible') continue;
+            const [r, g, b] = style.color.match(/[\d.]+/g).map(Number);
+            if (r >= 140 && r > 1.4 * g && r > 1.4 * b) red.push(textContent.trim());
+        }
+        return red.join('，');
+    };
+    const table = name => {
+        const root = section(name);
+        const fields = [...(root?.querySelectorAll('.el-table__header-wrapper th:not(.gutter)') || [])]
+            .map(text);
+        return [...(root?.querySelectorAll('.el-table__body-wrapper tr.el-table__row') || [])]
+            .map(row => Object.fromEntries(fields.map((field, i) => [field, row.cells[i]])));
+    };
+    const verification = [...(section('核验结果')?.querySelectorAll('.el-descriptions-item__container') || [])]
+        .map(item => {
+            const label = item.querySelector('.el-descriptions-item__label');
+            const value = item.querySelector('.el-descriptions-item__content');
+            return {label: text(label).replace(/[:：]$/, ''), value: text(value),
+                red: redText(value) || (redText(label) ? text(value) : '')};
+        });
+    const phones = table('号码信息').map(row => Object.fromEntries(
+        Object.entries(row).map(([label, cell]) => [label, {value: text(cell), red: redText(cell)}])));
+    const logs = table('操作日志').map(row => Object.fromEntries(
+        Object.entries(row).map(([label, cell]) => [label, text(cell)])));
+    return {verification, phones, logs};
+}"""
+
+
+def _format_rejection(details: dict) -> str:
+    verification = details["verification"]
+    reasons = [f"{item['label']}：{item['red']}" for item in verification if item["label"] and item["red"]]
+    for row in details["phones"]:
+        number = row.get("报备电话号码", {})
+        if not number.get("value"):
+            continue
+        flags = []
+        for label, item in row.items():
+            if not label.startswith("是否") or not item["red"]:
+                continue
+            flag = re.sub(r"^是否为?", "", label)
+            if item["red"] not in {"是", "√", "✓", "true", "True"}:
+                flag += f"（{item['red']}）"
+            flags.append(f" --是{flag}")
+        if flags or number.get("red"):
+            reasons.append(f"报备电话号码：{number['value']}" + "".join(flags))
+
+    if not reasons:
+        values = {item["label"]: item["value"] for item in verification if item["value"]}
+        for field in ("链接可访问性校验", "页面合规性校验"):
+            if field in values:
+                reasons.append(f"{field}：{values[field]}")
+    if not reasons:
+        reasons.append(REJECTION_FALLBACK)
+
+    logs = details["logs"]
+    if logs:
+        latest = max(logs, key=lambda log: _audit_stamp(log.get("操作时间", "")))
+        fields = ("操作类型", "操作结果", "备注", "操作时间")
+        reasons.append("操作日志：" + " ｜ ".join(f"{field}：{latest.get(field) or '—'}" for field in fields))
+    return "\n".join(reasons)
+
+
+async def _read_rejection(page: Page, panel: Locator, index: int) -> str:
+    table = panel.locator(".el-table:visible").first
+    rows = table.locator(".el-table__fixed-right .el-table__fixed-body-wrapper tbody tr.el-table__row")
+    if not await rows.count():
+        rows = table.locator(".el-table__body-wrapper tbody tr.el-table__row")
+    view = rows.nth(index).get_by_text("查看", exact=True)
+    dialog = page.get_by_role("dialog", name="查看", exact=True)
+    close = dialog.locator(":scope > .el-dialog__header .el-dialog__headerbtn")
+
+    def detail_response(response: Response, name: str) -> bool:
+        return _portal_response(page, response) and urlsplit(response.url).path.endswith("/" + name)
+
+    try:
+        async with (
+            page.expect_response(lambda r: detail_response(r, "getSubportNumberReportById")) as detail,
+            page.expect_response(lambda r: detail_response(r, "getSubPortNumberReportLogById")) as log,
+        ):
+            await view.click()
+        await _wait_response(await detail.value)
+        await _wait_response(await log.value)
+        await dialog.get_by_text("操作日志", exact=True).wait_for()
+        await dialog.locator(".el-loading-mask:visible").first.wait_for(state="hidden")
+        return _format_rejection(await dialog.evaluate(_REJECTION_DETAILS))
+    finally:
+        if await dialog.is_visible():
+            await close.click()
+            await dialog.wait_for(state="hidden")
+
+
+def _audit_stamp(value: str) -> str:
+    return " ".join(value.strip().replace("/", "-").replace("T", " ").split()).removesuffix(".000")
+
+
+def _same_rejection(target: dict[str, str], actual: dict[str, str]) -> bool:
+    if actual.get(AUDIT) != REJECTED or actual.get(PORT) != target.get(PORT):
+        return False
+    for field in ("签名", "归属省", "归属市", "消息类型", "局数据范围"):
+        if target.get(field) and actual.get(field) and target[field] != actual[field]:
+            return False
+    filed = _audit_stamp(target.get("报备时间", ""))
+    actual_time = _audit_stamp(actual.get("报备时间", ""))
+    return not filed or (actual_time[:10] == filed if len(filed) == 10 else actual_time == filed)
+
+
+async def add_rejection_reasons(page: Page, records: list[dict[str, str]]) -> None:
+    by_port: dict[str, list[dict[str, str]]] = {}
+    for record in records:
+        if record.get(AUDIT) == REJECTED:
+            record[REJECTION_COLUMN] = REJECTION_FALLBACK
+            if port := record.get(PORT):
+                by_port.setdefault(port, []).append(record)
+    if not by_port:
+        return
+    try:
+        panel = await session.report(page)
+        await _select_audit_status(page, panel, REJECTED)
+    except (BrowserError, PortalError):
+        return
+    for port, targets in by_port.items():
+        reasons: list[set[str]] = [set() for _ in targets]
+        try:
+            async for rows in _port_audit_pages(page, panel, port):
+                for index, row in enumerate(rows):
+                    matches = [i for i, target in enumerate(targets) if _same_rejection(target, row)]
+                    if not matches:
+                        continue
+                    try:
+                        reason = await _read_rejection(page, panel, index)
+                    except (BrowserError, PortalError):
+                        reason = REJECTION_FALLBACK
+                    for i in matches:
+                        reasons[i].add(reason)
+        except (BrowserError, PortalError):
+            continue
+        for target, choices in zip(targets, reasons, strict=True):
+            if len(choices) == 1:
+                target[REJECTION_COLUMN] = choices.pop()
 
 
 async def export_audits(

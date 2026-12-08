@@ -56,7 +56,9 @@ def _match_failures(originals: list[ReportRow], evidence: list[ReportRow]) -> di
     return matches
 
 
-def _audit_results(originals: list[ReportRow], evidence: list[dict[str, str]], submitted: datetime) -> dict[int, str]:
+def _audit_results(
+    originals: list[ReportRow], evidence: list[dict[str, str]], submitted: datetime,
+) -> dict[int, list[dict[str, str]]]:
     by_port = defaultdict(list)
     for row in evidence:
         value = row.get("报备时间", "")
@@ -74,18 +76,18 @@ def _audit_results(originals: list[ReportRow], evidence: list[dict[str, str]], s
         for row in by_port.get(original.port, []):
             score = identity_score(original, row, audit=True)
             if score is not None and row.get(AUDIT):
-                choices.append((score, row[AUDIT]))
+                choices.append((score, row))
         if not choices:
             continue
         best_score = max(score for score, _ in choices)
-        labels = {label for score, label in choices if score == best_score}
-        results[original.number] = "、".join(sorted(labels))
+        results[original.number] = [row for score, row in choices if score == best_score]
     return results
 
 
 async def query_audit_ports(ports: list[str]) -> dict:
     page = await portal.session.require_login()
     evidence = await portal.search_audits(page, set(ports))
+    await portal.add_rejection_reasons(page, evidence)
     by_port = defaultdict(list)
     for record in evidence:
         by_port[record[PORT]].append(record)
@@ -97,6 +99,7 @@ async def query_audit_ports(ports: list[str]) -> dict:
             rows.append({
                 "port": port, "signature": record.get("签名", ""), "upload_status": "上传成功",
                 "audit_status": record.get(AUDIT) or None,
+                "audit_reason": record.get(portal.REJECTION_COLUMN, ""),
                 "audit_time": record.get("报备时间", ""),
                 "note": "" if records else PORT_NOT_FOUND_NOTE,
             })
@@ -250,14 +253,21 @@ async def query_reports(
         except (BrowserError, ValueError):
             messages.append("部分审核结果暂时无法读取，可稍后刷新查询。")
 
+    evidence_for_details = {id(record): record for records in audits.values() for record in records}
+    await portal.add_rejection_reasons(page, list(evidence_for_details.values()))
     for row in originals:
         failed = row.number in failures or all_failed
         upload_status = "上传失败" if failed else "上传成功" if upload_confirmed else "待确认"
-        audit_status = audits.get(row.number)
+        records = audits.get(row.number, [])
+        audit_status = "、".join(sorted({record[AUDIT] for record in records})) or None
+        audit_reason = "\n\n".join(dict.fromkeys(
+            record[portal.REJECTION_COLUMN] for record in records if record.get(portal.REJECTION_COLUMN)
+        ))
         result["rows"].append({
             "row": row.number, "port": row.port, "signature": row.values.get("签名", ""),
             "upload_status": upload_status, "upload_failure": failures.get(row.number, ""),
             "audit_status": audit_status,
+            "audit_reason": audit_reason,
             "note": PORT_NOT_FOUND_NOTE if not failed and audit_checked and not audit_status else "",
         })
     return {**result, "stage": "finished", "audit_method": method, "audit_checked": audit_checked}

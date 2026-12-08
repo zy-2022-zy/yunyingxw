@@ -203,6 +203,7 @@ function renderResultPage() {
   const {rows, audit_checked: checked, mode} = queryResult;
   const direct = mode === "port";
   const tbody = byId("my-query-rows");
+  const reasonIndex = [...byId("my-query-columns").children].findIndex(cell => cell.textContent === "驳回原因");
   const first = resultPage * rowsPerPage;
   const content = document.createDocumentFragment();
   for (const row of rows.slice(first, first + rowsPerPage)) {
@@ -210,11 +211,13 @@ function renderResultPage() {
     let values = row;
     if (mode !== "time") {
       const audit = row.upload_status === "上传失败" ? "—" : row.audit_status || (checked ? "未查到" : "待查询");
-      values = direct ? [row.port, row.signature, row.upload_status, audit, row.audit_time, row.note]
-        : [row.row, row.port, row.signature, row.upload_status, row.upload_failure, audit, row.note];
+      values = direct ? [row.port, row.signature, row.upload_status, audit, row.audit_time, row.audit_reason, row.note]
+        : [row.row, row.port, row.signature, row.upload_status, row.upload_failure, audit, row.audit_reason, row.note];
     }
-    values.forEach(value => {
-      tr.insertCell().textContent = value || "—";
+    values.forEach((value, index) => {
+      const cell = tr.insertCell();
+      if (index === reasonIndex) cell.className = "my-rejection-reason";
+      cell.textContent = value || "—";
     });
     content.append(tr);
   }
@@ -245,8 +248,9 @@ function renderQuery(data) {
   if (!data.rows.length) return;
   queryResult = data;
   resultPage = 0;
-  const headings = byTime ? data.columns : direct ? ["子端口号", "签名", "上传状态", "审核状态", "报备时间", "备注"]
-    : ["原表行号", "子端口号", "签名", "上传状态", "上传失败原因", "审核状态", "备注"];
+  const headings = byTime ? data.columns
+    : direct ? ["子端口号", "签名", "上传状态", "审核状态", "报备时间", "驳回原因", "备注"]
+    : ["原表行号", "子端口号", "签名", "上传状态", "上传失败原因", "审核状态", "驳回原因", "备注"];
   byId("my-query-columns").replaceChildren(...headings.map(name => {
     const heading = document.createElement("th");
     heading.scope = "col";
@@ -330,7 +334,7 @@ function queryByFile() {
 }
 
 function queryOriginal(path, options, fromHistory = false) {
-  run("my-query-notice", "正在查询上传任务及审核状态…", async () => {
+  run("my-query-notice", "正在查询上传任务、审核状态及驳回原因…", async () => {
     clearQueryResult();
     const data = await (await request(path, options)).json();
     renderQuery(data);
@@ -392,7 +396,8 @@ queryForm.addEventListener("submit", event => {
     notice("my-query-notice", "请填写完整的报备日期范围，结束日期不能早于开始日期。", "error");
     return;
   }
-  const progress = mode === "port" ? "正在逐个查询子端口审核状态…" : "正在按时间过滤审核记录并等待导出…";
+  const progress = mode === "port" ? "正在逐个查询子端口审核状态及驳回原因…"
+    : "正在按时间查询审核记录、导出 Excel 并读取驳回原因…";
   run("my-query-notice", progress, async () => {
     clearQueryResult();
     const response = await request("/direct-query", jsonPost(params));

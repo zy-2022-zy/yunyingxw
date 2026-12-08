@@ -200,13 +200,19 @@ async def query_upload(
             return await _query_original(excel_path, excel_path.name, directory)
 
 
-def _audit_preview(path: Path) -> dict:
-    records = read_rows(path, AUDIT)
-    available = list(records[0].values) if records else []
-    primary = (PORT, "签名", AUDIT, "报备时间")
+async def _audit_preview(page, path: Path) -> dict:
+    try:
+        records = [row.values for row in await asyncio.to_thread(read_rows, path, AUDIT)]
+    except ValueError as exc:
+        return {"columns": [], "rows": [], "error": f"页面明细读取失败。{exc}可下载门户 Excel。"}
+    available = list(records[0]) if records else []
+    await portal.add_rejection_reasons(page, records)
+    if records and portal.REJECTION_COLUMN not in available:
+        available.append(portal.REJECTION_COLUMN)
+    primary = (PORT, "签名", AUDIT, "报备时间", portal.REJECTION_COLUMN)
     columns = [name for name in primary if name in available]
     columns.extend(name for name in available if name not in primary)
-    return {"columns": columns, "rows": [[record.values[name] for name in columns] for record in records]}
+    return {"columns": columns, "rows": [[record.get(name, "") for name in columns] for record in records]}
 
 
 def _export_parts(path: Path, media_type: str, preview: dict, boundary: str):
@@ -243,6 +249,8 @@ async def _export_file(
                     return JSONResponse({"columns": [], "rows": []}, headers=headers)
                 message = "所选报备时间内没有已生效记录。" if effective_only else "所选报备时间内没有记录。"
                 raise portal.PortalError(message)
+            if include_preview:
+                preview = await _audit_preview(page, path)
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
             raise
@@ -254,13 +262,6 @@ async def _export_file(
     if not include_preview:
         return FileResponse(path, filename=path.name, media_type=media_type, headers=headers, background=cleanup)
 
-    try:
-        preview = await asyncio.to_thread(_audit_preview, path)
-    except ValueError as exc:
-        preview = {"columns": [], "rows": [], "error": f"页面明细读取失败。{exc}可下载门户 Excel。"}
-    except BaseException:
-        shutil.rmtree(directory, ignore_errors=True)
-        raise
     boundary = uuid4().hex
     return StreamingResponse(
         _export_parts(path, media_type, {**preview, "filename": path.name}, boundary),
