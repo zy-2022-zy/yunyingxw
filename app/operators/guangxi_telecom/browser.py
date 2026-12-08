@@ -53,6 +53,7 @@ from playwright.async_api import (
     async_playwright,
 )
 
+from app.core.browser import browser_manager
 from app.operators.guangxi_telecom import config as cfg
 
 logger = logging.getLogger("gx_telecom.browser")
@@ -489,18 +490,29 @@ class Session:
                 return self._context
 
             if self._pw is None:
-                try:
-                    self._pw = await async_playwright().start()
-                except Exception as exc:
-                    # 驱动起不来时，Playwright 可能已经拉起了 node.exe 但管道断了。
-                    # 必须把残留清干净，否则这个全局单例会一直持有半死状态，
-                    # 后面每次请求都复用它、每次都失败（实测表现：接口一直 500，
-                    # 而单独起一个 Playwright 实例却完全正常）。
-                    self._pw = None
-                    logger.error("Playwright 驱动启动失败：%s", exc)
-                    raise RuntimeError(
-                        f"Playwright 驱动启动失败：{type(exc).__name__}: {exc}"
-                    ) from exc
+                # 优先复用服务启动时 browser_manager 已经初始化好的 Playwright 实例。
+                #
+                # 为什么必须复用：实测在服务进程里**再起一个** async_playwright()
+                # 会稳定失败，报 `Connection closed while reading from the driver`，
+                # 而独立进程里完全正常 —— 因为 main.py 的 browser_manager.start()
+                # 在启动时已经初始化过一个驱动，占住了通道。
+                # 直接复用它既省一次进程创建，也绕开这个冲突。
+                shared = getattr(browser_manager, "_playwright", None)
+                if shared is not None:
+                    self._pw = shared
+                    logger.info("复用 browser_manager 的 Playwright 实例")
+                else:
+                    try:
+                        self._pw = await async_playwright().start()
+                    except Exception as exc:
+                        # 驱动起不来时，Playwright 可能已经拉起了 node.exe 但管道断了。
+                        # 必须把残留清干净，否则这个全局单例会一直持有半死状态，
+                        # 后面每次请求都复用它、每次都失败。
+                        self._pw = None
+                        logger.error("Playwright 驱动启动失败：%s", exc)
+                        raise RuntimeError(
+                            f"Playwright 驱动启动失败：{type(exc).__name__}: {exc}"
+                        ) from exc
 
             if await self._connect_cdp():
                 logger.info("已接管 CDP 上的浏览器：%s", cfg.CDP_URL)
@@ -631,13 +643,22 @@ class Session:
         self._context = None
 
     async def close(self) -> None:
-        """断开连接并释放 Playwright。浏览器进程刻意留着不杀。"""
+        """断开连接并释放 Playwright。浏览器进程刻意留着不杀。
+
+        **共享实例不能停**：如果 self._pw 是复用 browser_manager 的那个，
+        stop() 会把广东移动/北京移动正在用的驱动一起停掉。
+        所以只有自己起的实例才停。
+        """
         await self.detach()
         if self._pw is not None:
-            try:
-                await self._pw.stop()
-            except Exception:
-                pass
+            shared = getattr(browser_manager, "_playwright", None)
+            if self._pw is shared:
+                logger.info("Playwright 是共享实例，只断开自己的连接，不 stop()")
+            else:
+                try:
+                    await self._pw.stop()
+                except Exception:
+                    pass
             self._pw = None
 
     #: 兼容旧调用名。
