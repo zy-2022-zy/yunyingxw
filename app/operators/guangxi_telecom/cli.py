@@ -5,6 +5,8 @@
     python -m app.operators.guangxi_telecom.cli --check     # 检查浏览器连接与页面
     python -m app.operators.guangxi_telecom.cli --login     # 等人工登录后进业务页
     python -m app.operators.guangxi_telecom.cli --run --file "G:\\广西电信报备\\xxx.xlsx"
+    python -m app.operators.guangxi_telecom.cli --query --name "xxx.xlsx"   # 查单个文件
+    python -m app.operators.guangxi_telecom.cli --query --all               # 查所有待校验的
 
 为什么先做 CLI 而不是直接接前端
 ------------------------------
@@ -220,6 +222,84 @@ async def cmd_run(args) -> int:
     return 0
 
 
+async def cmd_query(args) -> int:
+    """按入库时间查校验状态并回填台账。
+
+    用法：
+        python -m app.operators.guangxi_telecom.cli --query --name "xxx.xlsx"   # 查单个文件
+        python -m app.operators.guangxi_telecom.cli --query --all               # 查所有待校验的
+
+    查询和导入是同一个页面，区别只在筛选条件：
+        导入：点「导入」选文件提交
+        查询：填「入库时间」范围（文件上传那一整天）→ 点「搜索」
+
+    页面按日期会筛出同一天的多个批次，所以回填时用
+    「入库时间 + 子端口号」双键精确匹配，不用子端口号单键（端口会复用）。
+    """
+    from app.operators.guangxi_telecom import query as qy
+
+    if not args.name and not args.all:
+        print("[失败] --query 需要 --name <文件名> 或 --all。")
+        return 2
+
+    try:
+        context = await session.connect()
+    except (RuntimeError, FileNotFoundError) as exc:
+        print(f"[失败] {exc}")
+        return 1
+
+    page = next((p for p in context.pages if "gxxcnet.cn" in (p.url or "")), None)
+    if page is None:
+        print("[失败] 没有打开的广西电信页面。先跑 --open 并登录。")
+        return 1
+
+    if args.all:
+        print("查询台账里所有还有待校验明细的文件…")
+        results = await qy.query_all_pending(page)
+    else:
+        try:
+            results = [await qy.query_file_status(page, args.name)]
+        except LookupError as exc:
+            print(f"[失败] {exc}")
+            return 3
+
+    if not results:
+        print("\n没有需要查询的文件（台账里没有待校验明细）。")
+        return 0
+
+    for res in results:
+        print(f"\n=== {res.get('文件名')} ===")
+        if res.get("错误"):
+            print(f"  [跳过] {res['错误']}")
+            continue
+        print(f"  查询日期      : {res.get('查询日期')}（一整天）")
+        print(f"  页面查到      : {res.get('页面查到行数')} 行")
+        print(f"  台账明细      : {res.get('台账明细数')} 条")
+        print(f"  双键匹配      : {res.get('匹配数')} 条")
+        print(f"  状态变化      : {res.get('状态变化数')} 条")
+        if res.get("未匹配页面行"):
+            print(f"  同日其他批次  : {res['未匹配页面行']} 行（已排除）")
+        if res.get("未匹配台账明细"):
+            print(f"  [警告] 台账查不到 {res['未匹配台账明细']} 条：")
+            for d in res.get("未匹配台账清单", []):
+                print(f"           {d.get('子端口号')} 入库={d.get('入库时间')}")
+        for d in res.get("明细", []):
+            mark = "  ← 状态变了" if d.get("状态变化") else ""
+            print(f"    {d.get('子端口号')} 入库={d.get('入库时间')} "
+                  f"状态={d.get('校验状态')} 失败原因={d.get('失败原因')!r}{mark}")
+
+    summ = qy.summary(results)
+    print("\n=== 汇总 ===")
+    print(f"  查询文件数 {summ['查询文件数']}  匹配明细 {summ['匹配明细数']}  "
+          f"状态变化 {summ['状态变化数']}  台账查不到 {summ['台账查不到数']}")
+    if summ.get("状态分布"):
+        print("  状态分布：")
+        for status, cnt in sorted(summ["状态分布"].items(), key=lambda x: -x[1]):
+            print(f"    {status}: {cnt}")
+
+    return 0
+
+
 async def _main(args) -> int:
     if args.open:
         return await cmd_open()
@@ -227,9 +307,11 @@ async def _main(args) -> int:
         return await cmd_check()
     if args.login:
         return await cmd_login()
+    if args.query:
+        return await cmd_query(args)
     if args.run:
         return await cmd_run(args)
-    print("没有指定动作，用 --open / --check / --login / --run。加 -h 看帮助。")
+    print("没有指定动作，用 --open / --check / --login / --run / --query。加 -h 看帮助。")
     return 2
 
 
@@ -255,7 +337,12 @@ def main() -> int:
     group.add_argument("--login", action="store_true", help="等人工登录完成后进业务页")
     group.add_argument("--run", action="store_true",
                        help="导入文件并建台账（需配合 --file）")
+    group.add_argument("--query", action="store_true",
+                       help="按入库时间查校验状态并回填台账（配合 --name 或 --all）")
     parser.add_argument("--file", default="", help="--run 时待导入的 xlsx 文件路径")
+    parser.add_argument("--name", default="", help="--query 时要查的文件名（台账里的名字）")
+    parser.add_argument("--all", action="store_true",
+                        help="--query 时查台账里所有待校验的文件")
     parser.add_argument("--dir", default="", help="待处理文件目录（预留）")
     args = parser.parse_args()
 

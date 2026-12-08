@@ -92,6 +92,11 @@ TABLE_ROW_SELECTOR = ".fixed-table-body table tbody tr"
 #: 按钮按 onclick 精确定位（class 在这个页面会撞车，见模块文档）。
 IMPORT_BUTTON_SELECTOR = 'a[onclick="importExcel()"]'
 SEARCH_BUTTON_SELECTOR = 'a[onclick="$.table.search()"]'
+RESET_BUTTON_SELECTOR = 'a[onclick="$.form.reset()"]'
+
+#: 入库时间筛选的两个输入框（表单字段实测，见 fill_time_range）。
+START_TIME_SELECTOR = "#startTime"
+END_TIME_SELECTOR = "#endTime"
 
 #: layer 3.x 弹层的定位（弹在最外层窗口）。
 LAYER_SELECTOR = ".layui-layer"
@@ -225,6 +230,75 @@ async def click_search(frame: Frame) -> None:
     await button.click()
     logger.info("已点击搜索")
     await asyncio.sleep(1)
+
+
+async def reset_search_form(frame: Frame) -> None:
+    """点「重置」清空搜索条件。
+
+    每次筛选前都要先重置 —— 否则上一轮的条件会残留在表单里，
+    和本轮条件叠加后筛出来的就不是想要的那批了。
+    """
+    button = frame.locator(RESET_BUTTON_SELECTOR).first
+    await button.wait_for(state="visible", timeout=15_000)
+    await button.click()
+    await asyncio.sleep(0.8)
+    logger.info("已重置搜索表单")
+
+
+async def fill_time_range(frame: Frame, begin: str, end: str) -> None:
+    """填入库时间范围（begin / end 都是 `YYYY-MM-DD`）。
+
+    表单字段实测：
+        #startTime  name=params[begintime]   「入库时间」开始
+        #endTime    name=params[endtime]     「入库时间」结束
+
+    两个 input 都**不是 readonly**，可以直接 fill。
+    站点用的 laydate 控件（`lay-key` 属性）实测没加载出来，
+    但填值 + 点搜索照样生效 —— 不用去点日历面板。
+
+    格式实测：`2026-12-08` / `2026-12-08 00:00:00` / `2026/12/08` 三种都能筛出数据，
+    且纯日期和「00:00:00~23:59:59」结果完全一致，说明站点把结束日期当整天处理。
+    所以统一用纯日期 —— 不依赖站点怎么解析时分秒。
+    """
+    start = frame.locator(START_TIME_SELECTOR)
+    end_input = frame.locator(END_TIME_SELECTOR)
+    await start.wait_for(state="visible", timeout=15_000)
+    await end_input.wait_for(state="visible", timeout=15_000)
+    await start.fill(begin)
+    await end_input.fill(end)
+    await asyncio.sleep(0.4)
+    got_begin = await start.input_value()
+    got_end = await end_input.input_value()
+    if got_begin != begin or got_end != end:
+        raise RuntimeError(
+            f"时间填值没生效：期望 {begin!r}~{end!r}，实际 {got_begin!r}~{got_end!r}"
+        )
+    logger.info("已填入库时间范围：%s ~ %s", begin, end)
+
+
+async def query_by_date(
+    page: Page,
+    begin: str,
+    end: str,
+    read_all: bool = True,
+) -> list[dict[str, str]]:
+    """按入库时间范围查一整天的记录。
+
+    流程：重置表单 → 填时间 → 点搜索 → 读全表。
+    读回来的行里可能混着**别的批次**（同一天别的导入），
+    调用方必须再用「入库时间 + 子端口号」双键筛出自己那批。
+    """
+    await goto_minorport(page)
+    frame = await find_content_frame(page)
+
+    await reset_search_form(frame)
+    await fill_time_range(frame, begin, end)
+    await click_search(frame)
+    count = await wait_table_ready(frame)
+    total = await read_total_count(frame)
+    logger.info("按 %s~%s 查到 %s 行（总数 %s）", begin, end, count, total)
+
+    return await read_all_rows(frame) if read_all else await read_table_rows(frame)
 
 
 async def click_import_button(frame: Frame) -> None:
