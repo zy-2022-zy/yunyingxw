@@ -489,7 +489,18 @@ class Session:
                 return self._context
 
             if self._pw is None:
-                self._pw = await async_playwright().start()
+                try:
+                    self._pw = await async_playwright().start()
+                except Exception as exc:
+                    # 驱动起不来时，Playwright 可能已经拉起了 node.exe 但管道断了。
+                    # 必须把残留清干净，否则这个全局单例会一直持有半死状态，
+                    # 后面每次请求都复用它、每次都失败（实测表现：接口一直 500，
+                    # 而单独起一个 Playwright 实例却完全正常）。
+                    self._pw = None
+                    logger.error("Playwright 驱动启动失败：%s", exc)
+                    raise RuntimeError(
+                        f"Playwright 驱动启动失败：{type(exc).__name__}: {exc}"
+                    ) from exc
 
             if await self._connect_cdp():
                 logger.info("已接管 CDP 上的浏览器：%s", cfg.CDP_URL)

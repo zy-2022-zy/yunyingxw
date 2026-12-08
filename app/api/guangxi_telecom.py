@@ -28,6 +28,59 @@ async def get_gx_browser_status():
     return gx_session.status()
 
 
+@router.get("/api/gx/port/diag")
+async def diag_event_loop():
+    """接口用途：诊断当前事件循环类型，以及 Playwright 驱动能否启动。
+
+    Playwright 的驱动进程（node.exe）靠管道通信，必须跑在支持子进程的
+    Proactor 循环上。Windows 上如果被换成 Selector 循环，驱动会立刻断开，
+    报 `Exception: Connection closed while reading from the driver`。
+
+    这里除了看 loop 类型，还**在服务进程内部真起一次驱动**，
+    把失败的原始错误抓出来 —— 只看 loop 类型会误判（实测 loop 是 Proactor
+    但驱动照样起不来）。
+    """
+    import asyncio
+    import os
+    import sys
+
+    loop = asyncio.get_running_loop()
+    info: dict = {
+        "python": sys.version,
+        "executable": sys.executable,
+        "loop_type": type(loop).__name__,
+        "is_proactor": "proactor" in type(loop).__name__.lower(),
+        "policy": type(asyncio.get_event_loop_policy()).__name__,
+        "cwd": os.getcwd(),
+        "PLAYWRIGHT_BROWSERS_PATH": os.environ.get("PLAYWRIGHT_BROWSERS_PATH", ""),
+        "PLAYWRIGHT_NODEJS_PATH": os.environ.get("PLAYWRIGHT_NODEJS_PATH", ""),
+    }
+
+    try:
+        from playwright.async_api import async_playwright
+
+        pw = await async_playwright().start()
+        try:
+            info["driver_ok"] = True
+            info["driver_executable"] = getattr(pw, "_connection", None) is not None
+        finally:
+            await pw.stop()
+    except Exception as exc:  # 抓原始错误，不吞
+        info["driver_ok"] = False
+        info["driver_error"] = f"{type(exc).__name__}: {exc}"
+
+    # 再对全局单例实测：它和上面新起的实例不一样，失败原因可能完全不同。
+    try:
+        ctx = await gx_session.connect()
+        info["session_ok"] = True
+        info["session_pages"] = [p.url for p in ctx.pages]
+    except Exception as exc:
+        info["session_ok"] = False
+        info["session_error"] = f"{type(exc).__name__}: {exc}"
+
+    return info
+
+
 @router.get("/api/gx/port/browser-wakeup")
 async def wake_up_gx_browser():
     """接口用途：唤起调试浏览器，并把窗口弹到用户眼前。
