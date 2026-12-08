@@ -36,13 +36,21 @@ LOGIN_URL = os.environ.get(
 HOME_URL = os.environ.get("GX_TELECOM_HOME_URL", "https://sms.gxxcnet.cn/index")
 
 # 用来判断页面归属的 URL 片段（找已打开的业务页时用）。
-# 例：上海移动用 "agentIndustrySMSPort"
-# TODO: 等摸清「实名报备」页面地址后填上
-BUSINESS_URL_KEYWORD = os.environ.get("GX_TELECOM_URL_KEYWORD", "")
+# 集团实名页面地址 https://sms.gxxcnet.cn/linghang/minorport，
+# 这个片段只在登录后点进「领航接口 → 集团实名」才会出现。
+BUSINESS_URL_KEYWORD = os.environ.get(
+    "GX_TELECOM_URL_KEYWORD", "/linghang/minorport"
+)
 
 # ── 登录判据 ────────────────────────────────────────────────────
-# TODO: 登录后才出现的元素文本（菜单入口最稳）。
-LOGIN_SUCCESS_TEXT = os.environ.get("GX_TELECOM_LOGIN_TEXT", "")
+# 登录后才出现的外层菜单文本。
+# 实测：外层页面的菜单有「领航接口」「个人中心」「主端口」「子端口」等，
+# 其中「领航接口」是集团实名/引流报备的父级入口，只在登录后渲染。
+# 注意**不要用「集团实名」** —— 它是折叠子菜单，未展开时 innerText 取不到。
+LOGIN_SUCCESS_TEXT = os.environ.get("GX_TELECOM_LOGIN_TEXT", "领航接口")
+
+#: 登录后页面上显示的企业名，可作为登录成功的第二重判据。
+LOGIN_COMPANY_TEXT = "广州市玄武无线科技股份有限公司"
 
 #: 人工登录等待上限（秒）。短信验证码可能收不到、要重发，给足。
 LOGIN_WAIT_SECONDS = int(os.environ.get("GX_TELECOM_LOGIN_WAIT", "900"))

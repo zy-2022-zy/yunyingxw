@@ -1,9 +1,10 @@
 """广西电信自动化 CLI 入口（独立运行，不依赖 Web 服务）。
 
 用法：
+    python -m app.operators.guangxi_telecom.cli --open      # 唤起常驻浏览器并打开首页
     python -m app.operators.guangxi_telecom.cli --check     # 检查浏览器连接与页面
     python -m app.operators.guangxi_telecom.cli --login     # 等人工登录后进业务页
-    python -m app.operators.guangxi_telecom.cli --run       # 跑业务（待实现）
+    python -m app.operators.guangxi_telecom.cli --run --file "G:\\广西电信报备\\xxx.xlsx"
 
 为什么先做 CLI 而不是直接接前端
 ------------------------------
@@ -133,14 +134,90 @@ async def wait_login_page(context):
 
 
 async def cmd_run(args) -> int:
-    """业务主流程。等你把站点步骤摸清后在这里实现。"""
-    print("业务主流程还没实现。")
-    print("需要先确认三件事，填进 config.py：")
-    print("  1. LOGIN_URL / HOME_URL       —— 登录页和首页地址")
-    print("  2. BUSINESS_URL_KEYWORD       —— 业务页 URL 里的特征片段")
-    print("  3. LOGIN_SUCCESS_TEXT         —— 登录后才出现的菜单文本")
-    print("\n然后按站点实际操作顺序，在 cmd_run 里一步步写，每步先 --login 跑通再往下加。")
-    return 1
+    """业务主流程：导入指定文件 → 搜索 → 建台账。
+
+    用法：
+        python -m app.operators.guangxi_telecom.cli --run --file "G:\\广西电信报备\\xxx.xlsx"
+
+    流程（全部在页面 iframe 里操作）：
+        1. 校验台账里没有同名文件（有就拒绝，不重复报备）
+        2. 记水位线（当前表格最新一条的入库时间）
+        3. 点「导入」→ layer 弹层选文件 → 提交，等站点 ajax 返回
+        4. 关掉「导入完成」提示（top + iframe 两个 document 都要扫）
+        5. 点「搜索」→ 读全表 → 按水位线筛出本批新增
+        6. 交叉校验新增条数 == 总数增量
+        7. 登记台账（文件一条 + 明细按子端口号展开）
+    """
+    from pathlib import Path
+
+    from app.operators.guangxi_telecom import ledger as lg
+    from app.operators.guangxi_telecom import page_ops as po
+
+    if not args.file:
+        print("[失败] --run 需要用 --file 指定待导入的 xlsx 文件。")
+        return 2
+    file_path = Path(args.file)
+    if not file_path.is_file():
+        print(f"[失败] 文件不存在：{file_path}")
+        return 2
+
+    print(f"待导入文件 : {file_path.name}（{file_path.stat().st_size / 1024:.1f} KB）")
+
+    # 导入前先拦同名文件 —— 重传会让批次边界糊掉，上海移动踩过这个坑
+    try:
+        lg.ensure_import_name_free(file_path.name, [])
+    except lg.DuplicateFileError as exc:
+        print(f"\n[拦截] {exc}")
+        print("      要重新导入请先把文件改名（加批次号），或先删掉台账里那份。")
+        return 3
+
+    try:
+        context = await session.connect()
+    except (RuntimeError, FileNotFoundError) as exc:
+        print(f"[失败] {exc}")
+        return 1
+
+    page = next((p for p in context.pages if "gxxcnet.cn" in (p.url or "")), None)
+    if page is None:
+        print("[失败] 没有打开的广西电信页面。先跑 --open 并登录。")
+        return 1
+
+    print("\n开始导入…")
+    rows, result = await po.import_and_collect(page, file_path)
+
+    print("\n=== 导入结果 ===")
+    for key in ("code", "msg", "dwn", "导入前总数", "水位线",
+                "导入后总数", "读取行数", "新增行数", "期望新增", "校验结论"):
+        print(f"  {key}: {result.get(key)}")
+    for p in result.get("失败明细文件") or []:
+        print(f"  失败明细: {p}")
+
+    if not rows:
+        print("\n[警告] 没筛出本批新增行，台账不登记。")
+        print("      请人工到页面上核对这批数据是否真的导进去了。")
+        return 4
+
+    batch_time = str(rows[0].get("入库时间") or "")
+    entry = lg.register_import(file_path.name, rows, batch_time=batch_time)
+
+    print(f"\n=== 台账已登记 ===")
+    print(f"  文件名    : {entry['文件名']}")
+    print(f"  导入时间  : {entry['导入时间']}")
+    print(f"  批次入库  : {entry.get('批次入库时间')}")
+    print(f"  明细      : {len(entry['明细'])} 条")
+    print(f"  台账文件  : {lg.LEDGER_FILE}")
+
+    print("\n=== 明细 ===")
+    for d in entry["明细"]:
+        print(f"  序号{d.get('序号')} 子端口={d.get('子端口号')} "
+              f"状态={d.get('校验状态')} 入库={d.get('入库时间')}")
+
+    stats = lg.stats()
+    print("\n=== 台账统计 ===")
+    print(f"  文件数 {stats['文件数']}  明细 {stats['明细总数']}  "
+          f"通过 {stats['校验通过']}  不通过 {stats['校验不通过']}  "
+          f"待校验 {stats['待校验']}")
+    return 0
 
 
 async def _main(args) -> int:
@@ -176,8 +253,10 @@ def main() -> int:
                        help="唤起常驻浏览器并打开广西电信首页（推荐先用这个）")
     group.add_argument("--check", action="store_true", help="检查浏览器连接，列出已打开页面")
     group.add_argument("--login", action="store_true", help="等人工登录完成后进业务页")
-    group.add_argument("--run", action="store_true", help="跑业务主流程（待实现）")
-    parser.add_argument("--dir", default="", help="待处理文件目录（--run 时用）")
+    group.add_argument("--run", action="store_true",
+                       help="导入文件并建台账（需配合 --file）")
+    parser.add_argument("--file", default="", help="--run 时待导入的 xlsx 文件路径")
+    parser.add_argument("--dir", default="", help="待处理文件目录（预留）")
     args = parser.parse_args()
 
     try:

@@ -688,6 +688,10 @@ async def find_business_page(context: BrowserContext) -> Page | None:
 
     判定依据是 URL 里的关键词（config.BUSINESS_URL_KEYWORD），
     **不要用页面标题**——标题会随「未读消息数」这类东西变化。
+
+    **广西电信特例**：业务页不在顶层 URL 上，而在 iframe 里 ——
+    外层永远停在 `/index`，点菜单只是让 iframe 跳到 `/linghang/minorport`。
+    所以顶层和所有 iframe 的 URL 都要查，只看 page.url 会永远找不到。
     """
     keyword = cfg.BUSINESS_URL_KEYWORD
     if not keyword:
@@ -695,6 +699,13 @@ async def find_business_page(context: BrowserContext) -> Page | None:
     for page in context.pages:
         if keyword in (page.url or ""):
             return page
+        try:
+            for frame in page.frames:
+                if frame != page.main_frame and keyword in (frame.url or ""):
+                    return page
+        except Exception:
+            # frame 列表拿不到（页面正在跳转）就当没找到，下一轮再试
+            continue
     return None
 
 
