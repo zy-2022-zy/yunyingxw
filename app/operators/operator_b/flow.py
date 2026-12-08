@@ -20,9 +20,10 @@ import asyncio
 import glob
 import os
 import re
+from contextlib import closing
+from pathlib import Path
 
 from openpyxl import load_workbook
-from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
 from app.operators.operator_b.config import (
@@ -99,27 +100,45 @@ def _within_window(report_time: str, imported_at: str) -> bool:
 
 # ── Excel 读取 ───────────────────────────────────────────────────
 
+def _excel_data_rows(path: str):
+    if Path(path).suffix.lower() == ".xls":
+        from xlrd import open_workbook
+
+        with open_workbook(path, on_demand=True) as workbook:
+            sheet = workbook.sheet_by_index(EXCEL_SHEET_INDEX)
+            for index in range(EXCEL_FIRST_DATA_ROW - 1, sheet.nrows):
+                yield sheet.row_values(index)
+    else:
+        with closing(load_workbook(path, data_only=True, read_only=True)) as workbook:
+            sheet = workbook.worksheets[EXCEL_SHEET_INDEX]
+            yield from sheet.iter_rows(min_row=EXCEL_FIRST_DATA_ROW, values_only=True)
+
+
 def read_excel_file(path: str) -> list:
     """读取单个 Excel 文件，返回其中所有真实数据行。"""
-    wb = load_workbook(path, data_only=True)
-    ws = wb[wb.sheetnames[EXCEL_SHEET_INDEX]]
     records = []
-    for row in range(EXCEL_FIRST_DATA_ROW, ws.max_row + 1):
+    for row, values in enumerate(_excel_data_rows(path), EXCEL_FIRST_DATA_ROW):
+        def text(column: int) -> str:
+            value = values[column - 1] if column <= len(values) else None
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            return str(value).strip() if value is not None else ""
+
         # 序号列在模板里是字符串（'1'、'2'…），纯数字才是真实数据行
-        serial_text = str(ws.cell(row, EXCEL_COL_SERIAL).value or "").strip()
+        serial_text = text(EXCEL_COL_SERIAL)
         if not serial_text.isdigit():
             continue
-        raw_port = ws.cell(row, EXCEL_COL_REAL_PORT).value
-        port_type_raw = str(ws.cell(row, EXCEL_COL_PORT_TYPE).value or "").strip()
-        oper_type_raw = str(ws.cell(row, EXCEL_COL_OPER_TYPE).value or "").strip()
-        usage_raw = str(ws.cell(row, EXCEL_COL_USAGE_RANGE).value or "").strip()
+        raw_port = text(EXCEL_COL_REAL_PORT)
+        port_type_raw = text(EXCEL_COL_PORT_TYPE)
+        oper_type_raw = text(EXCEL_COL_OPER_TYPE)
+        usage_raw = text(EXCEL_COL_USAGE_RANGE)
         records.append({
             "file": os.path.basename(path),
             "path": path,
             "row": row,
             "序号": serial_text,
-            "局数据端口": str(ws.cell(row, EXCEL_COL_LOCAL_PORT).value or "").strip(),
-            "真实发送端口号_原始": str(raw_port or "").strip(),
+            "局数据端口": text(EXCEL_COL_LOCAL_PORT),
+            "真实发送端口号_原始": raw_port,
             "真实发送端口号": digits_only(raw_port),
             # Excel 第 9 列端口类型填 1/2，第 3、5 列填中文，
             # 三者口径与页面返回的编码不同，这里各自翻译。
@@ -131,12 +150,11 @@ def read_excel_file(path: str) -> list:
             "码号使用范围_原始": usage_raw,
             # 以下四列 Excel 里就有，不用等查询回填——
             # 尤其是「企业名称」，它对应的就是第 10 列「真实发送端口号的单位名称」。
-            "信息报送单位": str(ws.cell(row, EXCEL_COL_INFO_UNIT).value or "").strip(),
-            "接入省": str(ws.cell(row, EXCEL_COL_PROVINCE).value or "").strip(),
-            "接入地市": str(ws.cell(row, EXCEL_COL_CITY).value or "").strip(),
-            "企业名称": str(ws.cell(row, EXCEL_COL_UNIT_NAME).value or "").strip(),
+            "信息报送单位": text(EXCEL_COL_INFO_UNIT),
+            "接入省": text(EXCEL_COL_PROVINCE),
+            "接入地市": text(EXCEL_COL_CITY),
+            "企业名称": text(EXCEL_COL_UNIT_NAME),
         })
-    wb.close()
     return records
 
 

@@ -1,6 +1,6 @@
-"""运营商 A：page_locator 自动化能力。"""
+"""广东移动：page_locator 自动化能力。"""
 
-"""运营商 A 的页面自动化辅助能力；本模块不注册 HTTP 路由。"""
+"""广东移动 的页面自动化辅助能力；本模块不注册 HTTP 路由。"""
 
 import asyncio
 import json

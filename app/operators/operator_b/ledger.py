@@ -65,9 +65,7 @@ from typing import Any
 from app.operators.operator_b.status import (
     STATUS_EMPTY,
     STATUS_SYNCING,
-    STATUS_SYNC_SUCCESS,
     STATUS_UPLOAD_FAILED,
-    is_terminal,
     needs_query,
 )
 
@@ -455,7 +453,6 @@ def apply_query_result(
     """
     from app.operators.operator_b.status import (
         derive_status,
-        receipt_error_code,
         sync_failure_reason,
     )
 

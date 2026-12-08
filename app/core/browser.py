@@ -160,6 +160,12 @@ class BrowserManager:
         self._page.set_default_timeout(timeout_ms)
         return self._page
 
+    async def connect_manual_browser(self, endpoint: str) -> Browser:
+        """连接独立运行的 Chrome，由调用方管理它的会话。"""
+        if self._playwright is None:
+            self._playwright = await async_playwright().start()
+        return await self._playwright.chromium.connect_over_cdp(endpoint, timeout=2500)
+
     def status(self) -> dict:
         connected = bool(
             self._browser

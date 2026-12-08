@@ -6,11 +6,8 @@
 
 各运营商的具体实现放在 app/operators/<operator_id>/ 下，彼此不互相引用。
 
-界面描述（ui）
---------------
-前端不做「每个运营商一套表单」的硬编码，而是从本模块读取当前运营商的
-界面描述后动态渲染。因此新增一个运营商时，只需在这里登记一份描述，
-前端所有子菜单会自动跟随切换。
+已有注册项继续对外提供通用接口和界面描述。上海移动前端使用其中的
+表单和字段配置，其他运营商可在同一工作台提供专用页面。
 """
 
 from __future__ import annotations
@@ -140,10 +137,10 @@ _SH_UPLOAD_FIELDS = (
               accept=".xls,.xlsx", hint="真实发送端口报送模板，.xls / .xlsx"),
     FormField("attachment_file", "授权书 ZIP *", "file", True,
               accept=".zip", hint="码号证书或合同授权书压缩包"),
-    FormField("skip_import", "核对方式", "select", False, full=True,
-              hint="导入完成后到「结果查询」按审批状态批量导出核对状态",
-              options=(("false", "先导入文件（推荐）"),
-                       ("true", "跳过导入，只登记台账"))),
+    FormField("skip_import", "导入方式", "select", False, full=True,
+              hint="导入完成后到「结果查询」按审批状态整档导出核对状态",
+              options=(("false", "导入并登记台账"),
+                       ("true", "仅登记台账"))),
 )
 
 OPERATORS: dict[str, OperatorInfo] = {

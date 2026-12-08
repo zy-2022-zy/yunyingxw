@@ -128,7 +128,10 @@ async def wake_up_sh_browser():
 
     只做连接、窗口摆放和打开登录页，不点页面上的任何按钮。
     """
-    context = await browser_session.connect()
+    try:
+        context = await browser_session.connect()
+    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        raise HTTPException(502, f"打开上海移动专用 Chrome 失败。{exc}") from exc
     # 还没有业务页时把登录页摆出来：用户一眼就知道要做什么，
     # 而不是对着一个空白页等。
     has_business = any(

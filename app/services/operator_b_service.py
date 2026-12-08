@@ -63,14 +63,10 @@ from app.operators.operator_b.query import (
 )
 from app.operators.operator_b.session import reach_business_page
 from app.operators.operator_b.status import (
-    STATUS_EMPTY,
-    STATUS_SYNCING,
-    STATUS_SYNC_SUCCESS,
-    STATUS_UPLOAD_FAILED,
     derive_status,
 )
 
-# 上海移动的完整任务独占同一把锁，避免与 operator_a 抢同一个浏览器。
+# 串行执行上海移动任务，保护其专用浏览器会话和台账。
 _task_manager = TaskManager()
 
 ALLOWED_EXCEL = {".xlsx", ".xls"}
@@ -178,10 +174,13 @@ async def sh_mobile_batch_import_and_verify(
             detail="授权书文件格式暂不支持，请使用 ZIP 压缩包或常见图片格式。",
         )
 
-    task_dir = Path(tempfile.gettempdir()) / "sh_mobile_tasks"
-    task_dir.mkdir(parents=True, exist_ok=True)
-    excel_path = task_dir / _safe_name(excel_file.filename, "待报备数据" + excel_suffix)
-    attachment_path = task_dir / _safe_name(attachment_file.filename, "授权书" + attachment_suffix)
+    task_root = Path(tempfile.gettempdir()) / "sh_mobile_tasks"
+    task_root.mkdir(parents=True, exist_ok=True)
+    task_dir = Path(tempfile.mkdtemp(dir=task_root))
+    excel_path = task_dir / "data" / _safe_name(excel_file.filename, "待报备数据" + excel_suffix)
+    attachment_path = task_dir / "attachment" / _safe_name(attachment_file.filename, "授权书" + attachment_suffix)
+    excel_path.parent.mkdir()
+    attachment_path.parent.mkdir()
 
     await _save_upload(excel_file, excel_path)
     await _save_upload(attachment_file, attachment_path)
@@ -268,7 +267,8 @@ async def sh_mobile_batch_import_and_verify(
             "明细数": len(rows),
         },
         "message": (
-            f"已完成文件导入，本次共 {len(records)} 条已写入台账，"
+            ("本次仅登记台账，" if skip_import else "已完成文件导入，")
+            + f"共 {len(records)} 条已写入台账，"
             f"状态统一为「待审核」。"
             f"请点「状态查询」获取每条记录的最新审批与同步状态。"
         ),

@@ -1,6 +1,6 @@
-"""运营商 A：table_reader 自动化能力。"""
+"""广东移动：table_reader 自动化能力。"""
 
-"""运营商 A 的页面自动化辅助能力；本模块不注册 HTTP 路由。"""
+"""广东移动 的页面自动化辅助能力；本模块不注册 HTTP 路由。"""
 
 import asyncio
 import json
@@ -22,6 +22,7 @@ from playwright.async_api import Error as PlaywrightError
 from app.browser import browser_manager
 from app.action_pacing import wait_between_actions
 from app.config import settings
+from app.core.operation_log import log_event, trace_async_step
 from app.operators.operator_a.page_locator import find_batch_result_frame
 
 
@@ -84,6 +85,7 @@ async def choose_application_calendar_date(frame, target_date: date, panel_index
     await cell.locator(".ant-calendar-date").click(timeout=settings.browser_timeout_ms)
     await wait_between_actions()
 
+@trace_async_step("设置日期查询条件")
 async def fill_range_date_filter(frame, picker, start_value: date, end_value: date, field_label: str = "时间"):
     """在指定的日期范围控件中填入开始/结束日期并校验输入框实际值；只填写、不点击查询。"""
     try:
@@ -294,6 +296,7 @@ async def wait_for_pagination_settled(frame, target_page: int, required_columns=
     )
 
 
+@trace_async_step("顺序读取运营商列表分页")
 async def read_all_visible_table_pages(frame, page_obj, required_columns, not_found_detail, max_pages: int = 500):
     first = await read_visible_table(frame, required_columns, not_found_detail)
     total_pages = (first.get("pagination") or {}).get("total_pages")
@@ -331,6 +334,7 @@ async def read_all_visible_table_pages(frame, page_obj, required_columns, not_fo
         if result["columns"]!=columns:
             raise HTTPException(status_code=502,detail=f"第 {target} 页表头发生变化，已停止汇总。")
         rows=result["rows"]
+        log_event("读取列表分页", page=target, rows=len(rows))
         pages.append({"page":target,"row_count":len(rows),"rows":rows})
         all_rows.extend(rows)
     return pages,all_rows,columns

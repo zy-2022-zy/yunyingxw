@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from playwright.async_api import Browser, BrowserContext, Error as PlaywrightError
 from playwright.async_api import Page, Playwright, async_playwright
 
+from app.config import settings
 from app.operators.operator_b.config import (
     CDP_PROFILE_DIR,
     CDP_URL,
@@ -232,7 +233,6 @@ def restore_chrome_window(keep_topmost: bool = False) -> bool:
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
 
         # 只认挂在本调试端口上的 Chrome 进程，
         # 免得把用户自己的浏览器也一并拉起来。
@@ -318,7 +318,6 @@ def _force_to_front(hwnd, keep_topmost: bool = False) -> bool:
     """
     try:
         import ctypes
-        from ctypes import wintypes
 
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
@@ -696,6 +695,13 @@ class BrowserSession:
           2. CDP 端口已有别的浏览器 → 直接接管
           3. 都没有 → 启动一个带调试端口的 Chrome，等它就绪后接管
         """
+        if cdp_host_port(self._cdp_url)[1] == cdp_host_port(settings.browser_cdp_url)[1]:
+            raise ValueError("上海移动与广东移动必须使用不同的 Chrome 调试端口。")
+        if Path(CDP_PROFILE_DIR).resolve() in {
+            Path(settings.browser_user_data_dir).expanduser().resolve(),
+            settings.beijing_mobile_browser_user_data_dir.expanduser().resolve(),
+        }:
+            raise ValueError("上海移动必须使用独立的 Chrome 用户资料目录。")
         async with self._lock:
             if (
                 self._browser is not None

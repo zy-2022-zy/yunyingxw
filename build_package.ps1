@@ -1,7 +1,12 @@
 ﻿# 一键打包脚本：生成免安装部署包（内嵌 Python 运行时 + 依赖 + 业务代码）。
-# 用法：powershell -ExecutionPolicy Bypass -File build_package.ps1
-# 产物：dist/运营商报备助手/ 目录和 dist/运营商报备助手.zip
+# 用法：在 PowerShell 中执行 & '.\build_package.ps1'
+# 产物：dist/ 下的版本目录和同名 zip，每次构建使用新的时间戳。
 # 业务人员电脑要求：已安装 Google Chrome、已按公司要求连接 VPN；无需安装 Python。
+
+param (
+    [ValidatePattern('^[\p{L}\p{N}][\p{L}\p{N}._-]*$')]
+    [string]$PackageName = "运营商报备助手-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-win64"
+)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -10,13 +15,20 @@ Set-Location $root
 $pyVersion = "3.11.9"
 $embedUrl = "https://www.python.org/ftp/python/$pyVersion/python-$pyVersion-embed-amd64.zip"
 $distDir = Join-Path $root "dist"
-$pkgName = "运营商报备助手"
-$pkgDir = Join-Path $distDir $pkgName
+$pkgDir = Join-Path $distDir $PackageName
+$zipPath = Join-Path $distDir "$PackageName.zip"
 $downloadDir = Join-Path $distDir "_downloads"
 $embedZip = Join-Path $downloadDir "python-$pyVersion-embed-amd64.zip"
 
 Write-Host "== 1/6 准备输出目录 =="
-if (Test-Path $pkgDir) { Remove-Item -Recurse -Force $pkgDir }
+if ((Test-Path -LiteralPath $pkgDir) -or (Test-Path -LiteralPath $zipPath)) {
+    throw "输出已存在，请通过 -PackageName 指定新的包名。"
+}
+$sourcePython = conda run -n yunyingxw python -c "import sys; print(sys.executable)"
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $sourcePython)) {
+    throw "没有找到 yunyingxw 环境的 Python。"
+}
+$sourcePrefix = Split-Path -Parent $sourcePython
 New-Item -ItemType Directory -Force -Path $pkgDir, $downloadDir | Out-Null
 
 Write-Host "== 2/6 下载内嵌 Python $pyVersion =="
@@ -40,51 +52,85 @@ import site
 
 Write-Host "== 4/6 安装依赖到包内（使用 yunyingxw 环境的 pip 解析依赖）=="
 $siteDir = Join-Path $runtimeDir "Lib\site-packages"
-conda run -n yunyingxw python -m pip install --target $siteDir -r (Join-Path $root "requirements.txt") --quiet --no-warn-script-location
+& $sourcePython -m pip install --target $siteDir -r (Join-Path $root "requirements.txt") --quiet --no-warn-script-location --timeout 15 --retries 2 --no-compile
 if ($LASTEXITCODE -ne 0) { throw "依赖安装失败" }
 
 Write-Host "== 5/6 复制业务代码 =="
+# 杭州电信接口使用 OpenSSL 进行 SM2/SM3 运算。附带运行文件和发行许可。
+$opensslMeta = Get-ChildItem -LiteralPath (Join-Path $sourcePrefix "conda-meta") -Filter "openssl-*.json" -File | Select-Object -First 1
+if (-not $opensslMeta) { throw "yunyingxw 环境未安装 OpenSSL。" }
+$opensslPackage = Get-Content -LiteralPath $opensslMeta.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+$opensslSource = Join-Path $sourcePrefix "Library\bin"
+foreach ($file in @("openssl.exe", "libcrypto-3-x64.dll", "libssl-3-x64.dll")) {
+    Copy-Item -LiteralPath (Join-Path $opensslSource $file) -Destination $runtimeDir
+}
+$opensslLicenses = Join-Path $opensslPackage.link.source "info\licenses"
+if (-not (Test-Path -LiteralPath $opensslLicenses -PathType Container)) {
+    throw "未找到 OpenSSL 的发行许可，请恢复 Conda 的 OpenSSL 包缓存。"
+}
+Copy-Item -LiteralPath $opensslLicenses -Destination (Join-Path $runtimeDir "OpenSSL-Licenses") -Recurse
+& (Join-Path $runtimeDir "openssl.exe") version
+if ($LASTEXITCODE -ne 0) { throw "包内 OpenSSL 启动失败。" }
+
 Copy-Item -Recurse -Force (Join-Path $root "app") (Join-Path $pkgDir "app")
 Copy-Item -Force (Join-Path $root "run.py") $pkgDir
 Copy-Item -Force (Join-Path $root "README.md") $pkgDir
-Copy-Item -Force (Join-Path $root ".env.example") (Join-Path $pkgDir ".env")
+Copy-Item -Recurse -Force (Join-Path $root "docs") (Join-Path $pkgDir "docs")
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$envContent = Get-Content -LiteralPath (Join-Path $root ".env.example") -Raw -Encoding UTF8
+$envContent = $envContent -replace '(?m)^HANGZHOU_TELECOM_OPENSSL=[^\r\n]*', 'HANGZHOU_TELECOM_OPENSSL=runtime/openssl.exe'
+[IO.File]::WriteAllText((Join-Path $pkgDir ".env"), $envContent, $utf8NoBom)
 if (Test-Path (Join-Path $root "static")) {
     Copy-Item -Recurse -Force (Join-Path $root "static") (Join-Path $pkgDir "static")
 }
 
 # 清理 __pycache__，减小包体积。
-Get-ChildItem -Path $pkgDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+$packageRoot = (Resolve-Path -LiteralPath $pkgDir).Path.TrimEnd('\') + '\'
+$caches = @(Get-ChildItem -LiteralPath $pkgDir -Recurse -Directory -Filter "__pycache__")
+foreach ($cache in $caches) {
+    $cachePath = (Resolve-Path -LiteralPath $cache.FullName).Path
+    if (-not $cachePath.StartsWith($packageRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "缓存路径超出了打包目录：$cachePath"
+    }
+    Remove-Item -LiteralPath $cachePath -Recurse -Force
+}
 
 # 启动脚本：双击即可启动；报错时窗口不会一闪而过。
 $batPath = Join-Path $pkgDir "启动.bat"
 $batContent = @"
 @echo off
+setlocal
 chcp 65001 >nul
-title 运营商报备自动化助手
-cd /d "%~dp0"
-
-if not exist "%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe" if not exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" (
-    echo [警告] 未检测到 Google Chrome，请先安装 Chrome 再使用本工具。
+title Carrier Registration Workbench
+pushd "%~dp0" || (
+    echo Could not open the deployment folder. Extract the ZIP to a local drive first.
+    pause
+    exit /b 1
 )
 
-echo 请确认已按公司要求连接 VPN，然后保持本窗口开启。
-echo 启动后接口文档地址：http://127.0.0.1:8000/docs
-echo 关闭本窗口即停止服务。
+if not exist "%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe" if not exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" if not exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" (
+    echo [Warning] Google Chrome was not detected. Install Chrome before using this tool.
+)
+
+echo Connect the carrier VPN if required. Keep this window open.
+echo Default workbench URL: http://127.0.0.1:8000/
 echo.
-runtime\python.exe run.py
+"runtime\python.exe" -B run.py
+set "SERVICE_EXIT_CODE=%errorlevel%"
+popd
 
 echo.
-echo 服务已退出。如上方有报错信息，请截图反馈。
+echo The service has stopped. If there is an error above, capture a screenshot for support.
 pause
+exit /b %SERVICE_EXIT_CODE%
 "@
-# cmd.exe 不识别带 BOM 的 bat，且需要 CRLF 换行。
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[IO.File]::WriteAllText($batPath, ($batContent -replace "`n", "`r`n"), $utf8NoBom)
+# 批处理保持 ASCII，避免 cmd.exe 在部分 Windows 环境下误解析 UTF-8 命令行。
+# 仍使用无 BOM 的 CRLF 文件，项目目录和程序日志可使用中文。
+$lineEnding = [Environment]::NewLine
+[IO.File]::WriteAllText($batPath, (($batContent -replace '\r?\n', $lineEnding) + $lineEnding), $utf8NoBom)
 
 Write-Host "== 6/6 压缩为 zip =="
-$zipPath = Join-Path $distDir "$pkgName.zip"
-if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-Compress-Archive -Path $pkgDir -DestinationPath $zipPath -Force
+Compress-Archive -LiteralPath $pkgDir -DestinationPath $zipPath
 
 $sizeMB = [math]::Round((Get-ChildItem $pkgDir -Recurse | Measure-Object Length -Sum).Sum / 1MB, 1)
 Write-Host "打包完成：$pkgDir（约 $sizeMB MB）"

@@ -1,6 +1,7 @@
 """广东移动 上传业务流程；保留原有任务暂存、VPN 检测和网页提交步骤。"""
 
 from app.operators.operator_a.automation import *  # noqa: F401,F403
+from app.core.operation_log import bind_log_task, log_event, log_step
 from app.core.vpn import ensure_customer_site_reachable
 
 
@@ -16,22 +17,27 @@ async def receive_batch_import_task(
     """
     parsed_url = urlsplit(url.strip())
     if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+        log_event("校验运营商入口", outcome="failed", reason="invalid_operator_url")
         raise HTTPException(status_code=400, detail="url 必须是有效的 http 或 https 地址。")
 
     # 上游暂不需要传 task_id，由服务端生成独立任务编号。
     task_id = uuid.uuid4().hex
+    bind_log_task(task_id)
 
     allowed_excel = {".xlsx", ".xls"}
     allowed_attachment = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".rar", ".jpg", ".jpeg", ".png"}
     excel_suffix = Path(excel_file.filename or "").suffix.lower()
     attachment_suffix = Path(attachment_file.filename or "").suffix.lower()
     if excel_suffix not in allowed_excel:
+        log_event("校验上传文件", outcome="failed", reason="unsupported_excel")
         raise HTTPException(status_code=400, detail="批量导入文件仅支持 .xlsx 或 .xls 格式。")
     if attachment_suffix not in allowed_attachment:
+        log_event("校验上传文件", outcome="failed", reason="unsupported_attachment")
         raise HTTPException(status_code=400, detail="附件格式暂不支持，请使用 PDF、Office、压缩包或常见图片格式。")
 
     task_dir = Path(tempfile.gettempdir()) / "yunyingxw_tasks" / task_id
-    task_dir.mkdir(parents=True, exist_ok=False)
+    with log_step("准备上传暂存目录"):
+        task_dir.mkdir(parents=True, exist_ok=False)
 
     async def save_upload(upload: UploadFile, destination: Path) -> int:
         """分块保存上游文件并限制单个文件大小，避免一次性读入内存。"""
@@ -57,8 +63,12 @@ async def receive_batch_import_task(
         # 保留原始文件名：弹窗与业务列表会按文件名展示“批量导入文件名”，改名会影响业务展示。
         excel_path = task_dir / safe_original_name(excel_file.filename, "批量导入" + excel_suffix)
         attachment_path = task_dir / safe_original_name(attachment_file.filename, "业务附件" + attachment_suffix)
-        excel_size = await save_upload(excel_file, excel_path)
-        attachment_size = await save_upload(attachment_file, attachment_path)
+        with log_step("暂存 Excel") as step:
+            excel_size = await save_upload(excel_file, excel_path)
+            step["bytes"] = excel_size
+        with log_step("暂存业务附件") as step:
+            attachment_size = await save_upload(attachment_file, attachment_path)
+            step["bytes"] = attachment_size
 
         # 保存不含账号密码和敏感 URL 参数的任务元数据，供后续网页上传阶段读取。
         task_metadata = {
@@ -70,41 +80,51 @@ async def receive_batch_import_task(
             "attachment_size_bytes": attachment_size,
             "status": "files_received",
         }
-        (task_dir / "task.json").write_text(
-            json.dumps(task_metadata, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        with log_step("保存上传任务记录"):
+            (task_dir / "task.json").write_text(
+                json.dumps(task_metadata, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
 
         # 完整任务独占 task_lock，避免上传与查询并发使用同一个 Chrome 会话。
+        log_event("等待浏览器执行权")
         async with browser_manager.task_lock:
+            log_event("取得浏览器执行权")
             # 先探测客户内网端口；VPN 未连通时不启动 Chrome，也不进入登录流程。
-            await ensure_customer_site_reachable(url)
+            with log_step("检测内网连通性"):
+                await ensure_customer_site_reachable(url)
             async with browser_manager.operation_lock:
                 try:
-                    page = await browser_manager.get_page(settings.browser_timeout_ms)
+                    with log_step("打开专用 Chrome"):
+                        page = await browser_manager.get_page(settings.browser_timeout_ms)
         
-                    await login_to_operator_system(page, url, username, password)
+                    with log_step("登录运营商系统"):
+                        await login_to_operator_system(page, url, username, password)
         
-                    opened, message = await open_product_order_application(
-                        page, settings.browser_timeout_ms
-                    )
-                    if not opened:
-                        raise HTTPException(status_code=502, detail=message)
+                    with log_step("进入产品订购申请"):
+                        opened, message = await open_product_order_application(
+                            page, settings.browser_timeout_ms
+                        )
+                        if not opened:
+                            raise HTTPException(status_code=502, detail=message)
         
-                    submitted, upload_message = await submit_batch_import_popup(
-                        page, excel_path, attachment_path, settings.browser_timeout_ms
-                    )
-                    if not submitted:
-                        raise HTTPException(status_code=502, detail=upload_message)
+                    with log_step("批量上传确认"):
+                        submitted, upload_message = await submit_batch_import_popup(
+                            page, excel_path, attachment_path, settings.browser_timeout_ms
+                        )
+                        if not submitted:
+                            raise HTTPException(status_code=502, detail=upload_message)
                 finally:
-                    await browser_manager.close_browser()
+                    with log_step("释放浏览器"):
+                        await browser_manager.close_browser()
 
         # 更新任务元数据状态，不保存账号密码；文件保留在本机暂存目录以便排查。
         task_metadata["status"] = "submitted"
-        (task_dir / "task.json").write_text(
-            json.dumps(task_metadata, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        with log_step("保存已提交状态"):
+            (task_dir / "task.json").write_text(
+                json.dumps(task_metadata, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
 
         # 不返回本机绝对路径，也不保存账号密码。
         return {
