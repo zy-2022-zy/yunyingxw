@@ -222,10 +222,19 @@ async function runAction(noticeId, progress, execute) {
   activeAction = action;
   setActionsEnabled();
   show(noticeId, progress);
+  const startedAt = Date.now();
+  // 轮询阶段提示，并带上「已等待 N 秒」。
+  // 只靠后端 hint 有两个坑：hint 为空时提示框不刷新（用户登录完了界面
+  // 却一直挂着「请填写登录账号」，以为卡死而反复点查询）；即使 hint 正常，
+  // 一段几十秒的等待在外观上仍然像静止。带上秒数，用户能看出它在动。
   const timer = setInterval(async () => {
     try {
       const status = await request(api + "browser-status", {}, {timeout: 3500});
-      if (activeAction === action && status.busy && status.hint) show(noticeId, status.hint, "warning");
+      if (activeAction !== action) return;
+      const waited = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+      const text = status.busy ? (status.hint || status.stage || "") : "";
+      if (!text || text === "空闲") return;
+      show(noticeId, text + "（已等待 " + waited + " 秒）", "warning");
     } catch {}
   }, 4000);
   try {

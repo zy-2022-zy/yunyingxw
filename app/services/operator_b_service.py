@@ -70,6 +70,23 @@ from app.operators.operator_b.status import (
 # 串行执行上海移动任务，保护其专用浏览器会话和台账。
 _task_manager = TaskManager()
 
+#: 有任务在跑时，新请求直接拒绝而不是排队。
+#: 实测用户因为「登录后界面没反应」连点 5 次查询，五条请求全部静默排队
+#: 在同一把 ``asyncio.Lock`` 上，最长等了 20 分钟才轮到自己，
+#: 期间界面一直挂着登录提示。排队对用户毫无价值——
+#: 他真正需要的是「现在有任务在跑，别重复点」这句明确的话。
+BUSY_MESSAGE = "上海移动已有任务在运行，请等当前任务结束后再试。"
+
+
+def _reject_if_busy() -> None:
+    """有任务在跑就直接报 409，不排队。
+
+    在 ``async with task_lock`` **之前** 调用。检查与抢锁之间没有 await，
+    事件循环不会切走，因此不存在「检查通过了但锁已被别人拿走」的竞态。
+    """
+    if _task_manager.task_lock.locked():
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+
 ALLOWED_EXCEL = {".xlsx", ".xls"}
 ALLOWED_ATTACHMENT = {".zip", ".rar", ".pdf", ".jpg", ".jpeg", ".png", ".doc", ".docx"}
 MAX_FILE_SIZE = 50 * 1024 * 1024
@@ -195,6 +212,8 @@ async def sh_mobile_batch_import_and_verify(
 
     excel_name = excel_path.name
     attachment_name = attachment_path.name
+    # 忙就立刻报 409，别让请求在这把锁上默默排队。
+    _reject_if_busy()
     async with _task_manager.task_lock:
         try:
             # 在同一把锁内验重和登记，避免同名请求同时导入。
@@ -601,6 +620,7 @@ async def sh_mobile_sync_status(
     这是查询技能的**独立入口**：前置的接管浏览器、两段人工登录、
     跳业务页、关「重要提示」弹窗都在这里做，跟上传技能同一套流程。
     """
+    _reject_if_busy()
     async with _task_manager.task_lock:
         try:
             return await run_query_and_update_ledger(filename)
@@ -716,6 +736,7 @@ async def sh_mobile_ad_hoc_query(
     与「状态查询」共用同一套浏览器前置（接管 → 两段登录 → 业务页 → 关弹窗），
     区别只在查完之后：这里只返回结果，不回写台账。
     """
+    _reject_if_busy()
     async with _task_manager.task_lock:
         try:
             return await run_ad_hoc_query(main_port, sub_port)
