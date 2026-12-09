@@ -91,8 +91,82 @@ STATUS_UNVERIFIED = "未校验"
 STATUS_PASSED = "校验通过"
 STATUS_FAILED = "校验不通过"
 
-#: 需要继续跟进的状态（查询技能只查这些）。
+#: 审核状态的五个取值（子端口页 select 实测）。
+AUDIT_FIRST = "初审"
+AUDIT_SECOND = "二审"
+AUDIT_REVIEW = "开通复核"
+AUDIT_PASSED = "审核通过"
+AUDIT_REJECTED = "不通过"
+
+#: 审核状态里的中间态（站点还在审）。
+AUDIT_IN_PROGRESS: tuple[str, ...] = (AUDIT_FIRST, AUDIT_SECOND, AUDIT_REVIEW)
+
+#: 审核状态里的终态。
+AUDIT_FINAL: tuple[str, ...] = (AUDIT_PASSED, AUDIT_REJECTED)
+
+#: 综合状态（业务视角）的取值 —— 台账对外呈现的就是这个。
+#:
+#: 业务上这些状态是**一条前后链路**，不是并列维度：
+#:     待校验 → 校验通过待同步 → 审核中 → 审核通过 / 审核不通过
+#:                  └→ 校验不通过（终态，数据不会同步到子端口页）
+#:
+#: 「同步状态」是审核通过之后才有的附属字段，不参与判据：
+#: 审核没过之前它一直空着，没意义。
+STAGE_PENDING = "待校验"
+STAGE_VERIFIED = "校验通过待同步"
+STAGE_AUDITING = "审核中"
+STAGE_AUDIT_PASSED = "审核通过"
+STAGE_AUDIT_REJECTED = "审核不通过"
+STAGE_VERIFY_FAILED = "校验不通过"
+
+#: 业务终态 —— 到这一步就不用再查了。
+#: 校验不通过算终态：数据不会流转到子端口页，查了也是白查。
+STAGE_FINAL: tuple[str, ...] = (
+    STAGE_VERIFY_FAILED,
+    STAGE_AUDIT_PASSED,
+    STAGE_AUDIT_REJECTED,
+)
+
+#: 需要继续跟进的状态（旧字段，保留给还在读的调用方）。
 PENDING_STATUSES = (STATUS_UNVERIFIED,)
+
+
+def stage_of(record: dict) -> str:
+    """算一条明细的业务状态（综合状态）。
+
+    判定顺序就是业务链路的先后顺序：
+
+    1. 校验状态不是「校验通过」→ 还在集团实名页阶段
+       - 未校验 / 空 → 待校验
+       - 校验不通过 → 终态（不会同步到子端口页）
+    2. 校验通过但子端口页还没这条 → 校验通过待同步（等站点流转）
+    3. 子端口页有了 → 看审核状态
+       - 初审 / 二审 / 开通复核 → 审核中
+       - 审核通过 / 不通过 → 终态
+       - 审核状态空（子端口页有行但列空）→ 仍按审核中算
+
+    注意「校验通过」本身**不是终态** —— 它只说明站点校验完了，
+    数据还要过一段时间才同步到子端口页进入审核。
+    """
+    verify = str(record.get("校验状态") or "").strip()
+    audit = str(record.get("审核状态") or "").strip()
+
+    if verify != STATUS_PASSED:
+        return STAGE_VERIFY_FAILED if verify == STATUS_FAILED else STAGE_PENDING
+
+    if not audit:
+        return STAGE_VERIFIED
+
+    if audit == AUDIT_PASSED:
+        return STAGE_AUDIT_PASSED
+    if audit == AUDIT_REJECTED:
+        return STAGE_AUDIT_REJECTED
+    return STAGE_AUDITING
+
+
+def is_final(record: dict) -> bool:
+    """这条明细是否已到业务终态（到终态就不用再查了）。"""
+    return stage_of(record) in STAGE_FINAL
 
 
 def now_text() -> str:
@@ -278,36 +352,61 @@ def register_import(
 
 
 def stats() -> dict:
-    """台账统计，供前端统计卡片用。"""
+    """台账统计，供前端统计卡片用。
+
+    按业务状态（``stage_of``）分布，不是按原始字段分布 ——
+    「校验通过」和「审核中」是前后关系，混在一起看会误判进度。
+    """
     ledger = load_ledger()
-    total = passed = failed = pending = 0
+    total = 0
+    counts = {
+        STAGE_PENDING: 0,
+        STAGE_VERIFY_FAILED: 0,
+        STAGE_VERIFIED: 0,
+        STAGE_AUDITING: 0,
+        STAGE_AUDIT_PASSED: 0,
+        STAGE_AUDIT_REJECTED: 0,
+    }
     for entry in ledger.get("files", []):
         for record in entry.get("明细", []):
             total += 1
-            status = str(record.get("校验状态") or "")
-            if status == STATUS_PASSED:
-                passed += 1
-            elif status == STATUS_FAILED:
-                failed += 1
-            else:
-                pending += 1
+            counts[stage_of(record)] += 1
+
+    final = sum(counts[s] for s in STAGE_FINAL)
     return {
         "文件数": len(ledger.get("files", [])),
         "明细总数": total,
-        "校验通过": passed,
-        "校验不通过": failed,
-        "待校验": pending,
+        # 业务状态分布
+        STAGE_PENDING: counts[STAGE_PENDING],
+        STAGE_VERIFY_FAILED: counts[STAGE_VERIFY_FAILED],
+        STAGE_VERIFIED: counts[STAGE_VERIFIED],
+        STAGE_AUDITING: counts[STAGE_AUDITING],
+        STAGE_AUDIT_PASSED: counts[STAGE_AUDIT_PASSED],
+        STAGE_AUDIT_REJECTED: counts[STAGE_AUDIT_REJECTED],
+        # 汇总
+        "未终态": total - final,
+        "已终态": final,
+        # 保留旧键给还在读的调用方 —— 注意这三个是**原始字段口径**，
+        # 和上面的业务状态分布不是一回事：「校验通过」按原始字段算会把
+        # 待同步 / 审核中 / 审核通过全算进去（它们原始校验状态都是「校验通过」）。
+        # 前端统计卡片请用业务状态那几个键。
+        "校验通过": sum(
+            1 for e in ledger.get("files", [])
+            for r in e.get("明细", [])
+            if str(r.get("校验状态") or "") == STATUS_PASSED
+        ),
+        "校验不通过": counts[STAGE_VERIFY_FAILED],
+        "待校验": counts[STAGE_PENDING],
     }
 
 
 def pending_records() -> list[dict]:
-    """取出所有还需要跟进的明细（状态不是终态的）。"""
+    """取出所有还需要跟进的明细（业务状态不是终态的）。"""
     ledger = load_ledger()
     out: list[dict] = []
     for entry in ledger.get("files", []):
         for record in entry.get("明细", []):
-            status = str(record.get("校验状态") or "")
-            if status in PENDING_STATUSES or not status:
+            if not is_final(record):
                 row = dict(record)
                 row["文件名"] = entry.get("文件名", "")
                 out.append(row)

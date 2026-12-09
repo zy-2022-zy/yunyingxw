@@ -22,17 +22,19 @@ const titles = {
 };
 
 /* 台账明细列。
- * 前 12 列来自集团实名页表格（去掉 checkbox），后 4 列是子端口页独有的审核维度 ——
- * 两阶段查询后才有值，没流转到子端口页时为空。 */
+ * 「综合状态」是业务视角的前后链路（待校验 → 校验通过待同步 → 审核中 → 审核通过/不通过），
+ * 后面保留站点原始字段方便回站点核对。 */
 const ledgerColumns = [
-  "序号", "所属主端口", "用途", "子端口号", "授权书开始时间", "授权书结束时间",
-  "企业名称", "子端口签名", "入网时间", "校验状态", "入库时间", "失败原因",
+  "序号", "综合状态", "子端口号", "所属主端口", "用途",
+  "企业名称", "子端口签名", "入网时间",
+  "校验状态", "失败原因", "入库时间",
   "审核状态", "审核意见", "同步状态", "终审时间", "状态历史",
 ];
 
-/* 查询结果表列：在台账列基础上把「匹配阶段」放前面，让用户一眼看出数据流转到哪一步。 */
+/* 查询结果表列：把「匹配阶段」放最前，让用户一眼看出数据流转到哪一步。 */
 const queryColumns = [
-  "匹配阶段", "子端口号", "校验状态", "失败原因",
+  "匹配阶段", "综合状态", "子端口号",
+  "校验状态", "失败原因",
   "审核状态", "审核意见", "同步状态", "终审时间",
   "入库时间", "企业名称", "子端口签名", "状态变化",
 ];
@@ -141,12 +143,12 @@ function renderStatistics(summary = {}) {
   if (!operator) return;
   const totals = {
     sTotal: summary["明细总数"],
-    sSuccess: summary["校验通过"],
-    sFailed: summary["校验不通过"],
     sPending: summary["待校验"],
-    sAuditDone: summary["审核完成"],
-    sAuditPending: summary["审核中"],
-    sSynced: summary["已同步"],
+    sVerifyFailed: summary["校验不通过"],
+    sVerified: summary["校验通过待同步"],
+    sAuditing: summary["审核中"],
+    sAuditPassed: summary["审核通过"],
+    sAuditRejected: summary["审核不通过"],
   };
   const cards = $("statCards");
   if (!cards) return;
@@ -166,20 +168,26 @@ function renderStatistics(summary = {}) {
 
 /** 状态用彩色标签，一眼能分出终态 / 中间态 / 异常。
  *
- * 两套状态体系（来自两个不同页面）：
+ * 「综合状态」是业务视角的前后链路（台账主标签）：
+ *   待校验 → 校验通过待同步 → 审核中 → 审核通过 / 审核不通过
+ *              └→ 校验不通过（终态，不会同步到子端口页）
+ *
+ * 后面三个是站点原始字段，保留方便回站点核对：
  *   校验状态（集团实名页）：未校验 / 校验通过 / 校验不通过
  *   审核状态（子端口页）  ：初审 / 二审 / 开通复核 / 审核通过 / 不通过
- *   同步状态（子端口页）  ：未同步 / 已同步 / 同步失败
- * 「通过 / 已同步」绿，「不通过 / 失败」红，中间态蓝。
+ *   同步状态（子端口页）  ：未同步 / 已同步 / 同步失败 —— 审核通过后才有的附属字段
  */
 const GREEN = ["校验通过", "审核通过", "已同步"];
-const RED = ["校验不通过", "不通过", "同步失败"];
+const RED = ["校验不通过", "不通过", "同步失败", "审核不通过"];
+const AMBER = ["校验通过待同步", "审核中"];
 
 function statusTag(value) {
   const text = String(value ?? "").trim();
   if (!text || text === "-") return '<span class="tag">—</span>';
   if (GREEN.includes(text)) return '<span class="tag green">' + esc(text) + "</span>";
   if (RED.includes(text)) return '<span class="tag red">' + esc(text) + "</span>";
+  // 「校验通过待同步」和「审核中」是等待中的中间态，用橙色区别于终态绿和异常红
+  if (AMBER.includes(text)) return '<span class="tag orange">' + esc(text) + "</span>";
   return '<span class="tag blue">' + esc(text) + "</span>";
 }
 
@@ -192,7 +200,9 @@ function stageTag(value) {
 }
 
 function valueCell(key, value) {
-  if (key === "校验状态" || key === "审核状态" || key === "同步状态") return statusTag(value);
+  if (key === "综合状态" || key === "校验状态" || key === "审核状态" || key === "同步状态") {
+    return statusTag(value);
+  }
   if (key === "匹配阶段") return stageTag(value);
   if (key === "状态变化") return value ? '<span class="tag green">已更新</span>' : "—";
   if (key === "状态历史") {

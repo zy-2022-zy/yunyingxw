@@ -49,6 +49,8 @@ logger = logging.getLogger("gx_telecom.query")
 MATCH_KEYS: tuple[str, str] = ("入库时间", "子端口号")
 
 #: 阶段一（子端口页）回填到台账的字段。
+#: 「同步状态」也在里面 —— 它是审核通过后才有的附属字段，照样回填，
+#: 只是不参与「是否还要查」的判据（见 needs_query）。
 SUBPORT_SYNC_FIELDS: tuple[str, ...] = (
     "审核状态",
     "审核意见",
@@ -61,12 +63,6 @@ MINORPORT_SYNC_FIELDS: tuple[str, ...] = ("校验状态", "失败原因", "上�
 
 #: 这两个字段变了要往「状态历史」里追加一条。
 STATUS_FIELDS: tuple[str, ...] = ("校验状态", "审核状态")
-
-#: 校验状态终态（页面 select 选项实测：未校验 / 校验通过 / 校验不通过）。
-VERIFY_FINAL: tuple[str, ...] = (lg.STATUS_PASSED, lg.STATUS_FAILED)
-
-#: 审核状态终态（页面 select 实测：初审 / 二审 / 开通复核 / 审核通过 / 不通过）。
-AUDIT_FINAL: tuple[str, ...] = ("审核通过", "不通过")
 
 #: 阶段一 / 阶段二的页面 key（对应 page_ops.PAGE_SPECS）。
 STAGE_SUBPORT = "subport"
@@ -174,20 +170,21 @@ def apply_page_row(
 def needs_query(detail: dict) -> bool:
     """这条明细还要不要继续查。
 
-    两个状态维度只要有一个没到终态就还要查：
-    - 校验状态（集团实名页）没到 校验通过 / 校验不通过
-    - 审核状态（子端口页）没到 审核通过 / 不通过
+    判据只有一条：**业务状态没到终态就要查**（见 ``ledger.stage_of``）。
 
-    只按校验状态判会漏 —— 数据流转到子端口页后审核状态才出现，
-    台账的校验状态可能早就是「校验通过」了，但审核还在「二审」。
+    业务链路是前后关系，不是并列维度：
+
+        待校验 → 校验通过待同步 → 审核中 → 审核通过 / 审核不通过
+                     └→ 校验不通过（终态，数据不会同步到子端口页）
+
+    所以：
+    - 「校验通过」**不是终态** —— 它只说明站点校验完了，
+      数据还要过一段时间才同步到子端口页进入审核。这段等待期会一直查到。
+    - 「校验不通过」**是终态** —— 数据不会流转到子端口页，再查也是白查。
+    - 「同步状态」**不参与判据** —— 它是审核通过之后才有的附属字段，
+      审核没过之前一直空着，没意义。
     """
-    verify = str(detail.get("校验状态") or "").strip()
-    if verify not in VERIFY_FINAL:
-        return True
-    audit = str(detail.get("审核状态") or "").strip()
-    if audit not in AUDIT_FINAL:
-        return True
-    return False
+    return not lg.is_final(detail)
 
 
 def _batch_day(entry: dict) -> str:
@@ -338,6 +335,8 @@ async def query_file_status(
         result["明细"].append({
             "子端口号": detail.get("子端口号"),
             "入库时间": detail.get("入库时间"),
+            # 综合状态：业务视角的前后链路，原始字段另存
+            "综合状态": lg.stage_of(detail),
             "校验状态": detail.get("校验状态"),
             "失败原因": detail.get("失败原因"),
             "审核状态": detail.get("审核状态", ""),
@@ -404,19 +403,26 @@ def summary(results: list[dict]) -> dict:
     total_matched = sum(r.get("匹配数", 0) for r in results)
     total_changed = sum(r.get("状态变化数", 0) for r in results)
     total_missing = sum(r.get("未匹配台账明细", 0) for r in results)
-    by_status: dict[str, int] = {}
     by_stage: dict[str, int] = {}
+    by_verify: dict[str, int] = {}
+    by_match: dict[str, int] = {}
     for r in results:
         for d in r.get("明细", []):
-            status = str(d.get("校验状态") or "未知")
-            by_status[status] = by_status.get(status, 0) + 1
-            stage = str(d.get("匹配阶段") or "未匹配")
+            # 业务状态（前后链路）
+            stage = str(d.get("综合状态") or "未知")
             by_stage[stage] = by_stage.get(stage, 0) + 1
+            # 站点原始校验状态
+            verify = str(d.get("校验状态") or "未知")
+            by_verify[verify] = by_verify.get(verify, 0) + 1
+            # 哪个阶段匹配上的
+            match = str(d.get("匹配阶段") or "未匹配")
+            by_match[match] = by_match.get(match, 0) + 1
     return {
         "查询文件数": len(results),
         "匹配明细数": total_matched,
         "状态变化数": total_changed,
         "台账查不到数": total_missing,
-        "状态分布": by_status,
-        "匹配阶段分布": by_stage,
+        "状态分布": by_stage,
+        "校验状态分布": by_verify,
+        "匹配阶段分布": by_match,
     }

@@ -261,12 +261,12 @@ OPERATORS: dict[str, OperatorInfo] = {
         ),
         stat_cards=(
             StatCard("sTotal", "台账记录总数", "所有文件累计的明细条数"),
-            StatCard("sSuccess", "校验通过", "集团实名页校验已通过"),
-            StatCard("sFailed", "校验不通过", "集团实名页校验未通过，见失败原因"),
-            StatCard("sPending", "待校验", "集团实名页还没跑校验"),
-            StatCard("sAuditDone", "审核完成", "子端口页已到「审核通过 / 不通过」"),
-            StatCard("sAuditPending", "审核中", "子端口页还在初审 / 二审 / 开通复核，或数据还没流转过去"),
-            StatCard("sSynced", "已同步", "子端口页同步状态为「已同步」"),
+            StatCard("sPending", "待校验", "站点还没跑校验"),
+            StatCard("sVerifyFailed", "校验不通过", "终态：数据不会同步到子端口页，要重报"),
+            StatCard("sVerified", "校验通过待同步", "站点校验完了，等数据同步到子端口页"),
+            StatCard("sAuditing", "审核中", "子端口页在初审 / 二审 / 开通复核"),
+            StatCard("sAuditPassed", "审核通过", "终态：站点已审完"),
+            StatCard("sAuditRejected", "审核不通过", "终态：审核被拒，见审核意见"),
         ),
         notes=(
             ("upload", "1. 点「开始上传」前请先点「打开广西电信 Chrome」并完成登录（需短信验证码）。<br>2. 上传后系统自动在站点「领航接口 → 集团实名」页面完成导入，并按入库时间筛出本批数据写入台账。<br>3. 同名文件会被直接拒绝，避免同一批数据重复报备。<br>4. 导入只登记明细，状态请用「状态查询」获取。"),

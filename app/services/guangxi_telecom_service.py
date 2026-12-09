@@ -97,6 +97,7 @@ def _rows_from_entry(entry: dict | None) -> list[dict]:
         row.setdefault("序号", str(index))
         row["文件名"] = entry.get("文件名", "")
         row["批次入库时间"] = entry.get("批次入库时间", "")
+        row["综合状态"] = lg.stage_of(detail)
         rows.append(row)
     return rows
 
@@ -104,31 +105,11 @@ def _rows_from_entry(entry: dict | None) -> list[dict]:
 def _overview() -> dict:
     """统计卡片数据（台账口径）。
 
-    除了校验状态，再加上审核维度 —— 两阶段查询后审核状态也会落台账，
-    用户需要一眼看出「还有多少条卡在审核中」。
+    直接用 ledger.stats() 的业务状态分布 —— 「校验通过」和「审核中」是
+    前后关系不是并列维度，自己再按原始字段算一遍会把「校验通过待同步」
+    误算成「审核中」。
     """
-    stats = lg.stats()
-    ledger = lg.load_ledger()
-    audit_done = audit_pending = synced = 0
-    for entry in ledger.get("files", []):
-        for record in entry.get("明细", []):
-            audit = str(record.get("审核状态") or "").strip()
-            if audit in qy.AUDIT_FINAL:
-                audit_done += 1
-            else:
-                audit_pending += 1
-            if str(record.get("同步状态") or "").strip() == "已同步":
-                synced += 1
-    return {
-        "文件数": stats["文件数"],
-        "明细总数": stats["明细总数"],
-        "校验通过": stats["校验通过"],
-        "校验不通过": stats["校验不通过"],
-        "待校验": stats["待校验"],
-        "审核完成": audit_done,
-        "审核中": audit_pending,
-        "已同步": synced,
-    }
+    return lg.stats()
 
 
 async def gx_batch_import(
@@ -255,6 +236,7 @@ async def gx_sync_status(filename: str = ""):
             row["查询日期"] = res.get("查询日期", "")
             row["状态变化"] = bool(hit.get("状态变化"))
             row["匹配阶段"] = hit.get("匹配阶段", "")
+            row["综合状态"] = lg.stage_of(detail)
             rows.append(row)
 
     summary = _overview()
@@ -291,6 +273,11 @@ async def gx_get_ledger():
     ledger = lg.load_ledger()
     files = []
     for entry in ledger.get("files", []):
+        details = []
+        for detail in entry.get("明细", []):
+            row = dict(detail)
+            row["综合状态"] = lg.stage_of(detail)
+            details.append(row)
         files.append({
             "文件名": entry.get("文件名", ""),
             "导入时间": entry.get("导入时间", ""),
@@ -298,8 +285,8 @@ async def gx_get_ledger():
             "更新时间": entry.get("更新时间", ""),
             "批次入库时间": entry.get("批次入库时间", ""),
             "最近查询时间": entry.get("最近查询时间", ""),
-            "明细数": len(entry.get("明细", [])),
-            "明细": entry.get("明细", []),
+            "明细数": len(details),
+            "明细": details,
         })
     return {
         "operator": "gx_telecom",
