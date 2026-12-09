@@ -26,6 +26,7 @@
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 <link rel="stylesheet" href="/shanghai-mobile.css">
+<link rel="stylesheet" href="/changsha-mobile.css">
 </head>
 <body>
 <div class="shell">
@@ -48,6 +49,10 @@
     <button type="button" data-sh-view="upload" aria-controls="sh-upload"><span class="ico" aria-hidden="true">↑</span>上报</button>
     <button type="button" data-sh-view="query" aria-controls="sh-query"><span class="ico" aria-hidden="true">⌕</span>状态查询</button>
     <button type="button" data-sh-view="ledger" aria-controls="sh-ledger"><span class="ico" aria-hidden="true">▤</span>报备台账</button>
+  </nav>
+  <nav class="nav" id="changsha-nav" aria-label="长沙移动功能" hidden>
+    <button type="button" data-cs-view="filing" aria-controls="cs-filing" class="active" aria-current="page"><span class="ico" aria-hidden="true">↑</span>报备上报</button>
+    <button type="button" data-cs-view="reject" aria-controls="cs-reject"><span class="ico" aria-hidden="true">⌕</span>集团驳回查询</button>
   </nav></div>
   <div class="side-foot">运营商报备自动化助手<br>本机服务 · 数据来自当前浏览器会话</div>
 </aside>
@@ -59,6 +64,7 @@
   <button type="button" id="tab-beijing" role="tab" aria-selected="false" aria-controls="page-beijing" data-operator-hash="#beijing-mobile" tabindex="-1">北京移动</button>
   <button type="button" id="tab-hangzhou" role="tab" aria-selected="false" aria-controls="page-hangzhou" data-operator-hash="#hangzhou-telecom" tabindex="-1">杭州电信</button>
   <button type="button" id="tab-shanghai" role="tab" aria-selected="false" aria-controls="page-shanghai" data-operator-hash="#shanghai-mobile" tabindex="-1">上海移动</button>
+  <button type="button" id="tab-changsha" role="tab" aria-selected="false" aria-controls="page-changsha" data-operator-hash="#changsha-mobile" tabindex="-1">长沙移动</button>
 </div>
 <div id="operator-a-panel" role="tabpanel" aria-labelledby="tab-operator-a" tabindex="0">
 <section class="page" id="page-upload" aria-labelledby="gdUploadHeading">
@@ -509,13 +515,59 @@
     </div>
   </section>
 </section>
+<section class="page" id="page-changsha" role="tabpanel" aria-labelledby="tab-changsha" tabindex="0">
+  <section id="cs-filing" aria-labelledby="cs-filing-heading">
+    <header class="report-page-head"><h1 id="cs-filing-heading" tabindex="-1">长沙移动报备上报</h1></header>
+    <form class="panel" id="cs-filing-form">
+      <div class="panel-head"><h2>报备文件</h2></div>
+      <div class="field">
+        <label for="cs-files">真实发送端口报送模板</label>
+        <input id="cs-files" name="files" type="file" accept=".xlsx" multiple required aria-describedby="cs-files-hint">
+        <span id="cs-files-hint" class="hint">支持多选 .xlsx，单文件最大 200 MB。超出门户 5,000 条或 2 MB 的文件自动拆分。文件名包含 5G 时走 5G 报备。</span>
+      </div>
+      <div class="actions">
+        <button class="btn" type="submit" value="precheck">仅本地预检</button>
+        <button class="btn primary" type="submit" value="filing">提交门户</button>
+      </div>
+    </form>
+  </section>
+  <section id="cs-reject" aria-labelledby="cs-reject-heading" hidden>
+    <header class="report-page-head"><h1 id="cs-reject-heading" tabindex="-1">长沙移动集团驳回查询</h1></header>
+    <form class="panel" id="cs-reject-form">
+      <div class="panel-head"><h2>驳回时间与批次</h2></div>
+      <p class="cs-help">支持普通端口和视频短信。按驳回时间导出明细，或用完整批次号续查。</p>
+      <div class="form-grid">
+        <div class="field"><label for="cs-start">开始日期（北京时间）</label><input id="cs-start" name="start" type="date"></div>
+        <div class="field"><label for="cs-end">结束日期（北京时间）</label><input id="cs-end" name="end" type="date"></div>
+        <div class="field full"><label for="cs-batch">门户批次号（续查时可用）</label><input id="cs-batch" name="batch_id" type="text" inputmode="numeric" pattern="[0-9]{12,64}" maxlength="64" autocomplete="off"></div>
+      </div>
+      <div class="actions">
+        <button class="btn" type="submit" value="resume">仅续查已有批次</button>
+        <button class="btn primary" type="submit" value="export">查询并导出</button>
+      </div>
+    </form>
+  </section>
+  <div id="cs-notice" class="notice cs-notice" role="status" aria-live="polite"></div>
+  <section class="panel" aria-labelledby="cs-history-heading">
+    <div class="panel-head"><h2 id="cs-history-heading">最近任务</h2><button class="btn" type="button" id="cs-refresh">刷新</button></div>
+    <div id="cs-history" class="cs-history"></div>
+  </section>
+  <section class="panel" id="cs-details-panel" aria-labelledby="cs-details-heading" hidden>
+    <div class="panel-head"><h2 id="cs-details-heading">任务详情</h2><span id="cs-detail-status" class="tag"></span></div>
+    <p class="cs-help" id="cs-detail-summary" aria-live="polite"></p>
+    <div class="table-wrap" id="cs-rows-wrap" role="region" aria-label="报备文件处理明细" tabindex="0" hidden>
+      <table><thead><tr><th scope="col">文件</th><th scope="col">状态</th><th scope="col">门户批次号</th><th scope="col">数据条数</th><th scope="col">通过 / 驳回</th><th scope="col">说明</th></tr></thead><tbody id="cs-rows"></tbody></table>
+    </div>
+    <div class="actions" id="cs-result-actions"></div>
+  </section>
+</section>
 </div>
 </main>
 </div>
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台"};
+const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台", changsha:"长沙移动报备上报"};
 const operatorTabs = [...document.querySelectorAll(".operator-tabs [role='tab']")];
 let operatorAPage = "query";
 
@@ -533,6 +585,7 @@ function go(name) {
   $("crumb").textContent = labels[name];
   if (name === "beijing") $("page-beijing").dispatchEvent(new Event("beijing-tab-shown"));
   if (name === "shanghai") $("page-shanghai").dispatchEvent(new Event("shanghai-tab-shown"));
+  if (name === "changsha") $("page-changsha").dispatchEvent(new Event("changsha-tab-shown"));
 }
 
 function syncOperator() {
@@ -544,6 +597,7 @@ function syncOperator() {
   $("beijing-nav").hidden = selectedTab.id !== "tab-beijing";
   $("hangzhou-nav").hidden = selectedTab.id !== "tab-hangzhou";
   $("shanghai-nav").hidden = selectedTab.id !== "tab-shanghai";
+  $("changsha-nav").hidden = selectedTab.id !== "tab-changsha";
   for (const tab of operatorTabs) {
     const selected = tab === selectedTab;
     tab.setAttribute("aria-selected", String(selected));
@@ -626,5 +680,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js?v=stage-tick"></script>
+<script type="module" src="/changsha-mobile.js"></script>
 </body>
 </html>

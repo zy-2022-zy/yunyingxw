@@ -1,0 +1,18 @@
+.cs-help {
+  margin: 0 0 16px;
+  color: #526174;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.cs-notice { margin: 0 0 18px; }
+.cs-history { overflow-wrap: anywhere; }
+.cs-history table { min-width: 550px; }
+#cs-result-actions:empty { display: none; }
+#cs-result-actions a { text-decoration: none; }
+#cs-rows td:first-child { min-width: 150px; overflow-wrap: anywhere; }
+#cs-rows td:last-child { min-width: 160px; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  #changsha-nav { grid-template-columns: repeat(2, 1fr); }
+}

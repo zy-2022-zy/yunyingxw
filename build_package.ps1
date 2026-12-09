@@ -29,6 +29,12 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $sourcePython)) {
     throw "没有找到 yunyingxw 环境的 Python。"
 }
 $sourcePrefix = Split-Path -Parent $sourcePython
+$nodeCommand = (Get-Command node.exe -ErrorAction Stop).Source
+$nodePath = & $nodeCommand -p "process.arch === 'x64' && Number(process.versions.node.split('.')[0]) >= 20 ? process.execPath : ''"
+if (-not $nodePath -or -not (Test-Path -LiteralPath $nodePath)) {
+    throw "打包长沙移动功能需要 Windows x64 Node.js 20 或以上版本及 npm。"
+}
+$npmCommand = (Get-Command npm.cmd -ErrorAction Stop).Source
 New-Item -ItemType Directory -Force -Path $pkgDir, $downloadDir | Out-Null
 
 Write-Host "== 2/6 下载内嵌 Python $pyVersion =="
@@ -72,7 +78,23 @@ Copy-Item -LiteralPath $opensslLicenses -Destination (Join-Path $runtimeDir "Ope
 & (Join-Path $runtimeDir "openssl.exe") version
 if ($LASTEXITCODE -ne 0) { throw "包内 OpenSSL 启动失败。" }
 
-Copy-Item -Recurse -Force (Join-Path $root "app") (Join-Path $pkgDir "app")
+& robocopy.exe (Join-Path $root "app") (Join-Path $pkgDir "app") /E /XD node_modules dist __pycache__ /NFL /NDL /NJH /NJS /NP
+if ($LASTEXITCODE -ge 8) { throw "复制业务代码失败。" }
+
+Copy-Item -LiteralPath $nodePath -Destination (Join-Path $runtimeDir "node.exe")
+Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $nodePath) "LICENSE") -Destination (Join-Path $runtimeDir "Node-LICENSE.txt")
+Push-Location (Join-Path $pkgDir "app\operators\changsha_mobile\worker")
+try {
+    & $npmCommand ci --ignore-scripts --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "长沙移动依赖安装失败。" }
+    & $npmCommand run build
+    if ($LASTEXITCODE -ne 0) { throw "长沙移动代码构建失败。" }
+    & $npmCommand prune --omit=dev --ignore-scripts --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "长沙移动生产依赖整理失败。" }
+} finally {
+    Pop-Location
+}
+
 Copy-Item -Force (Join-Path $root "run.py") $pkgDir
 Copy-Item -Force (Join-Path $root "README.md") $pkgDir
 Copy-Item -Recurse -Force (Join-Path $root "docs") (Join-Path $pkgDir "docs")
