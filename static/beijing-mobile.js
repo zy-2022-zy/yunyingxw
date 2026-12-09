@@ -1,3 +1,5 @@
+import {downloadNotice, saveWorkbenchDownload} from "/local-storage.js";
+
 const root = document.getElementById("page-beijing");
 const $ = id => root.querySelector("#" + id);
 const reportNavButtons = document.querySelectorAll("#beijing-nav [data-bj-view]");
@@ -130,13 +132,27 @@ function tableWithHeaders(columns) {
 }
 
 function portWorkbookLink(workbookId, filename) {
-  const link = document.createElement("a");
-  link.href = apiBase + "/port-workbooks/" + encodeURIComponent(workbookId);
-  link.download = filename;
-  link.className = "btn bj-workbook-download";
-  link.textContent = "下载回填文件";
-  link.setAttribute("aria-label", "下载回填文件 " + filename);
-  return link;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn bj-workbook-download";
+  button.textContent = "下载回填文件";
+  button.setAttribute("aria-label", "下载回填文件 " + filename);
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const response = await fetch(apiBase + "/port-workbooks/" + encodeURIComponent(workbookId));
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(withLogNumber(data.detail || "下载回填文件失败", response.headers.get("X-Request-ID")));
+      }
+      await saveWorkbenchDownload(await response.blob(), filename, "beijing-mobile");
+    } catch (error) {
+      downloadNotice(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return button;
 }
 
 async function refreshRecentImports() {
