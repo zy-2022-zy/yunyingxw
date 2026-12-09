@@ -1,14 +1,29 @@
 """广西电信：集团实名页面的操作。
 
-页面结构（只读探查得出，细节见 tools_probe/gx_勘察结果.py）
+页面结构（只读探查得出，细节见 tools_probe/gx_probe_*.py）
 ------------------------------------------------------------
-外层 `/index` 只有一个 iframe，内容全在 iframe 里：
+外层 `/index` **预加载了 5 个 iframe**，内容全在 iframe 里：
 
     iframe  src=/system/main          首页仪表盘
-    iframe  src=/linghang/minorport   集团实名（点菜单后 iframe 跳转）
+    iframe  src=/linghang/drainage    引流报备
+    iframe  src=/linghang/minorport   集团实名
+    iframe  src=/port/mainPort        主端口
+    iframe  src=/port/subPort         子端口
 
-**所有元素操作都必须进 iframe**，在外层 document 上查是零结果。
-左侧菜单在**外层**页面，class=`menuItem`。
+**当前只显示其中一个**（`display != none` 的那个），其余是 `display:none`、body 尺寸 0x0。
+左侧菜单在**外层**页面，class=`menuItem`，带 `href`（如 `/port/subPort`）。
+
+⚠️ iframe 定位必须从**可见的 iframe 元素**出发，不能按 URL 在 `page.frames` 里找：
+`page.frames` 里有**重复 URL 的 detached 残留 frame**（实测两个 subPort，一个 body=0x0），
+按 URL 找必然拿到隐藏的那个 → 所有操作静默失败（"element is not visible"）。
+正确做法：`page.query_selector_all('iframe')` → 筛可见 → `element.content_frame()`。
+
+另外注意 `element.getAttribute('src')` 可能和 `content_frame().url` 不一致
+（实测 src=/system/main 的那个 frame 实际 URL 是 subPort），
+所以判断页面身份要用 `frame.url`，不要用元素的 src 属性。
+
+切页面：点外层 `a.menuItem[href=...]` 即可。站点只切 `display`，**不重新加载 iframe**，
+所以切完再取可见 frame 就能操作（等 2.5s 让表格渲染完）。
 
 表格是 Bootstrap Table，和上海移动资产系统同款三段结构
 ------------------------------------------------------
@@ -75,12 +90,14 @@ from playwright.async_api import Download, Frame, Page
 from playwright.async_api import Error as PlaywrightError
 
 from app.operators.guangxi_telecom import config as cfg
-from app.operators.guangxi_telecom.ledger import TABLE_COLUMNS
 
 logger = logging.getLogger("gx_telecom.page")
 
 #: 集团实名页面的 iframe 地址片段。
 MINORPORT_PATH = "/linghang/minorport"
+
+#: 子端口页面的 iframe 地址片段（第一阶段查询用）。
+SUBPORT_PATH = "/port/subPort"
 
 #: 站点根地址，用于拼 iframe 的绝对地址。
 SITE_ORIGIN = "https://sms.gxxcnet.cn"
@@ -91,8 +108,6 @@ TABLE_ROW_SELECTOR = ".fixed-table-body table tbody tr"
 
 #: 按钮按 onclick 精确定位（class 在这个页面会撞车，见模块文档）。
 IMPORT_BUTTON_SELECTOR = 'a[onclick="importExcel()"]'
-SEARCH_BUTTON_SELECTOR = 'a[onclick="$.table.search()"]'
-RESET_BUTTON_SELECTOR = 'a[onclick="$.form.reset()"]'
 
 #: 入库时间筛选的两个输入框（表单字段实测，见 fill_time_range）。
 START_TIME_SELECTOR = "#startTime"
@@ -115,43 +130,166 @@ PAGE_SIZE = 500
 #: 失败明细下载的落地目录。
 DOWNLOAD_DIR = Path(tempfile.gettempdir()) / "gx_telecom_downloads"
 
+#: 两个页面共用的表格列（都以「子端口号」+「入库时间」为匹配键）。
+#: 集团实名页 12 列（页面 13 列去掉 checkbox）。
+MINORPORT_COLUMNS: tuple[str, ...] = (
+    "所属主端口",
+    "用途",
+    "子端口号",
+    "授权书开始时间",
+    "授权书结束时间",
+    "企业名称",
+    "子端口签名",
+    "入网时间",
+    "校验状态",
+    "入库时间",
+    "失败原因",
+    "上传文件名",
+)
 
-async def find_content_frame(page: Page) -> Frame:
-    """找到内容 iframe（站点内容都在里面）。
+#: 子端口页 13 列（页面 14 列去掉 checkbox）。
+#: **没有「用途」列，多出「审核状态 / 审核意见 / 同步状态 / 终审时间」**。
+SUBPORT_COLUMNS: tuple[str, ...] = (
+    "所属主端口号",
+    "子端口号",
+    "授权开始时间",
+    "授权结束时间",
+    "企业名称",
+    "子端口签名",
+    "入库时间",
+    "入网时间",
+    "审核状态",
+    "审核意见",
+    "同步状态",
+    "终审时间",
+    "操作",
+)
 
-    iframe 的 src 会随菜单点击变化（/system/main → /linghang/minorport），
-    所以这里只按「有 src 且不是 about:blank」找，不写死地址。
+#: 两个页面的按钮与字段差异集中在这里，查询流程按页面取用。
+PAGE_SPECS: dict[str, dict] = {
+    "minorport": {
+        "path": MINORPORT_PATH,
+        "label": "集团实名",
+        "columns": MINORPORT_COLUMNS,
+        "search": 'a[onclick="$.table.search()"]',
+        "reset": 'a[onclick="$.form.reset()"]',
+        "search_fn": "$.table.search()",
+        "reset_fn": "$.form.reset()",
+    },
+    "subport": {
+        "path": SUBPORT_PATH,
+        "label": "子端口",
+        "columns": SUBPORT_COLUMNS,
+        "search": 'a[onclick="selectList()"]',
+        "reset": 'a[onclick="formReset()"]',
+        "search_fn": "selectList()",
+        "reset_fn": "formReset()",
+    },
+}
+
+
+async def find_content_frame(page: Page, path: str = "") -> Frame:
+    """找到**当前可见的**内容 iframe（站点内容都在里面）。
+
+    参数 path 传页面地址片段（如 ``/port/subPort``）时，会校验 frame 身份；
+    不传则只要求「有一个可见 iframe」。
+
+    为什么不能按 URL 在 ``page.frames`` 里找（实测踩坑）：
+    站点预加载 5 个 iframe，同一 URL 可能有**两个 Frame 对象**（一个 detached 残留，
+    body 尺寸 0x0）。按 URL 拿第一个 → 拿到隐藏的那个 → 后续所有 click/fill
+    报 "element is not visible"，而且没有任何报错提示是定位错了。
+
+    正确姿势：从外层 document 的 iframe **元素**出发，筛出可见的，
+    再用 ``element.content_frame()`` 拿 Frame ——
+    这样拿到的一定是屏幕上那个。判断页面身份用 ``frame.url``
+    （元素的 src 属性可能和 frame 实际 URL 不一致）。
     """
-    for frame in page.frames:
-        if frame == page.main_frame:
+    infos = await page.evaluate(
+        """() => [...document.querySelectorAll('iframe')].map((el, i) => {
+            const st = window.getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return {
+                i: i,
+                src: el.getAttribute('src') || '',
+                visible: st.display !== 'none' && st.visibility !== 'hidden'
+                         && r.width > 0 && r.height > 0,
+            };
+        })"""
+    )
+    handles = await page.query_selector_all("iframe")
+
+    visible = [info for info in infos if info["visible"]]
+    if not visible:
+        raise RuntimeError(
+            "没有可见的内容 iframe。请确认已登录，并且页面已经加载完成。"
+        )
+
+    for info in visible:
+        try:
+            frame = await handles[info["i"]].content_frame()
+        except (PlaywrightError, IndexError):
             continue
-        url = frame.url or ""
-        if url and url != "about:blank" and "gxxcnet.cn" in url:
+        if frame is None:
+            continue
+        if not path or path in (frame.url or ""):
             return frame
+
+    shown = "、".join(f"{i['src']}(frame={i['i']})" for i in visible)
     raise RuntimeError(
-        "没找到内容 iframe。请确认已登录，并且页面已经加载完成。"
+        f"当前可见的 iframe 里没有 {path!r} 页面（可见的是：{shown}）。"
+        "请先切到对应菜单。"
     )
 
 
-async def goto_minorport(page: Page) -> None:
-    """确保 iframe 停在集团实名页面。
+async def switch_page(page: Page, path: str) -> Frame:
+    """点外层左侧菜单切到指定页面，返回**切换后可见的**内容 iframe。
 
-    不去点左侧菜单 —— 菜单在外层页面，点它要处理展开动画和同名项，
-    直接让 iframe 导航更稳（效果等价于点菜单）。
+    站点切页面只改 iframe 的 ``display``，不重新加载 —— 所以直接点菜单
+    比让 iframe goto 更贴近真人操作，也不会丢掉已加载的表格状态。
     """
-    frame = await find_content_frame(page)
-    if MINORPORT_PATH in (frame.url or ""):
-        return
-    logger.info("iframe 不在集团实名页，导航过去：%s", MINORPORT_PATH)
-    await frame.goto(f"{SITE_ORIGIN}{MINORPORT_PATH}", wait_until="domcontentloaded")
-    await asyncio.sleep(2)
+    clicked = await page.evaluate(
+        """(target) => {
+            for (const el of document.querySelectorAll('a.menuItem')) {
+                if ((el.getAttribute('href') || '') === target) {
+                    el.click();
+                    return true;
+                }
+            }
+            return false;
+        }""",
+        path,
+    )
+    if not clicked:
+        raise RuntimeError(f"左侧菜单里找不到 href={path!r} 的入口，请确认已登录。")
+    logger.info("已点菜单切到 %s", path)
+    await asyncio.sleep(2.5)
+    return await find_content_frame(page, path)
 
 
-async def read_table_rows(frame: Frame) -> list[dict[str, str]]:
+async def goto_minorport(page: Page) -> Frame:
+    """确保可见 iframe 停在集团实名页面，返回该 frame。"""
+    try:
+        return await find_content_frame(page, MINORPORT_PATH)
+    except RuntimeError:
+        return await switch_page(page, MINORPORT_PATH)
+
+
+async def goto_subport(page: Page) -> Frame:
+    """确保可见 iframe 停在子端口页面，返回该 frame。"""
+    try:
+        return await find_content_frame(page, SUBPORT_PATH)
+    except RuntimeError:
+        return await switch_page(page, SUBPORT_PATH)
+
+
+async def read_table_rows(
+    frame: Frame,
+    columns: tuple[str, ...] | list[str] = MINORPORT_COLUMNS,
+) -> list[dict[str, str]]:
     """读表格当前页的所有数据行，按页面列名映射成字典。
 
-    表头实测 13 列，第 0 列是 checkbox 所在的 td，跳过它之后
-    正好对上 TABLE_COLUMNS 的 12 列。
+    第 0 列是 checkbox 所在的 td，跳过它之后正好对上 columns。
+    「没有找到匹配的记录」这类占位行会被 `tds.length < 3` 过滤掉。
     """
     rows = await frame.evaluate(
         """(columns) => {
@@ -171,7 +309,7 @@ async def read_table_rows(frame: Frame) -> list[dict[str, str]]:
             }
             return out;
         }""",
-        list(TABLE_COLUMNS),
+        list(columns),
     )
     return rows or []
 
@@ -196,7 +334,11 @@ async def read_total_count(frame: Frame) -> int:
     return int(m.group(1)) if m else 0
 
 
-async def wait_table_ready(frame: Frame, timeout: int = TABLE_WAIT_SECONDS) -> int:
+async def wait_table_ready(
+    frame: Frame,
+    timeout: int = TABLE_WAIT_SECONDS,
+    columns: tuple[str, ...] | list[str] = MINORPORT_COLUMNS,
+) -> int:
     """等表格加载完成，返回行数。
 
     Bootstrap Table 加载时会显示「正在努力加载数据中」，加载完才出数据行。
@@ -207,7 +349,7 @@ async def wait_table_ready(frame: Frame, timeout: int = TABLE_WAIT_SECONDS) -> i
     stable = 0
     while asyncio.get_event_loop().time() < deadline:
         try:
-            rows = await read_table_rows(frame)
+            rows = await read_table_rows(frame, columns)
         except PlaywrightError:
             await asyncio.sleep(1)
             continue
@@ -223,26 +365,39 @@ async def wait_table_ready(frame: Frame, timeout: int = TABLE_WAIT_SECONDS) -> i
     return max(last_count, 0)
 
 
-async def click_search(frame: Frame) -> None:
-    """点页面上的「搜索」按钮（按 onclick 定位，不靠 class）。"""
-    button = frame.locator(SEARCH_BUTTON_SELECTOR).first
+async def click_search(frame: Frame, spec_key: str = "minorport") -> None:
+    """点页面上的「搜索」按钮（按 onclick 定位，不靠 class）。
+
+    两个页面的搜索函数不一样：集团实名是 ``$.table.search()``，
+    子端口是 ``selectList()`` —— 用 PAGE_SPECS 里的定义，别写死。
+    """
+    spec = PAGE_SPECS[spec_key]
+    button = frame.locator(spec["search"]).first
     await button.wait_for(state="visible", timeout=15_000)
     await button.click()
-    logger.info("已点击搜索")
+    logger.info("已点击搜索（%s）", spec["label"])
     await asyncio.sleep(1)
 
 
-async def reset_search_form(frame: Frame) -> None:
+async def reset_search_form(frame: Frame, spec_key: str = "minorport") -> None:
     """点「重置」清空搜索条件。
 
     每次筛选前都要先重置 —— 否则上一轮的条件会残留在表单里，
     和本轮条件叠加后筛出来的就不是想要的那批了。
+
+    重置走页面自己的 JS 函数（``$.form.reset()`` / ``formReset()``），
+    比点按钮稳：按钮在搜索区折叠时可能不可见，而函数调用不受影响。
     """
-    button = frame.locator(RESET_BUTTON_SELECTOR).first
-    await button.wait_for(state="visible", timeout=15_000)
-    await button.click()
+    spec = PAGE_SPECS[spec_key]
+    await frame.evaluate(
+        """(fn) => {
+            // 页面函数名形如 `$.table.search()` / `formReset()`，按表达式求值
+            try { (0, eval)(fn); return true; } catch (e) { return false; }
+        }""",
+        spec["reset_fn"],
+    )
     await asyncio.sleep(0.8)
-    logger.info("已重置搜索表单")
+    logger.info("已重置搜索表单（%s）", spec["label"])
 
 
 async def fill_time_range(frame: Frame, begin: str, end: str) -> None:
@@ -281,24 +436,35 @@ async def query_by_date(
     begin: str,
     end: str,
     read_all: bool = True,
+    spec_key: str = "minorport",
 ) -> list[dict[str, str]]:
     """按入库时间范围查一整天的记录。
 
-    流程：重置表单 → 填时间 → 点搜索 → 读全表。
+    spec_key 选页面：``"minorport"``（集团实名）或 ``"subport"``（子端口）。
+    流程：切页面 → 重置表单 → 填时间 → 点搜索 → 读全表。
+
     读回来的行里可能混着**别的批次**（同一天别的导入），
     调用方必须再用「入库时间 + 子端口号」双键筛出自己那批。
+
+    ⚠️ 两个页面的「入库时间」格式不同：集团实名是 `2026-12-08 17:44:26`，
+    子端口只有日期 `2026-12-08`。匹配前必须用 ``query.date_text`` 归一化。
     """
-    await goto_minorport(page)
-    frame = await find_content_frame(page)
+    spec = PAGE_SPECS[spec_key]
+    frame = await switch_page(page, spec["path"])
 
-    await reset_search_form(frame)
+    await reset_search_form(frame, spec_key)
     await fill_time_range(frame, begin, end)
-    await click_search(frame)
-    count = await wait_table_ready(frame)
+    await click_search(frame, spec_key)
+    count = await wait_table_ready(frame, columns=spec["columns"])
     total = await read_total_count(frame)
-    logger.info("按 %s~%s 查到 %s 行（总数 %s）", begin, end, count, total)
+    logger.info(
+        "%s：按 %s~%s 查到 %s 行（总数 %s）",
+        spec["label"], begin, end, count, total,
+    )
 
-    return await read_all_rows(frame) if read_all else await read_table_rows(frame)
+    if read_all:
+        return await read_all_rows(frame, columns=spec["columns"])
+    return await read_table_rows(frame, spec["columns"])
 
 
 async def click_import_button(frame: Frame) -> None:
@@ -462,7 +628,7 @@ async def read_watermark(frame: Frame) -> str:
 
     表格按入库时间倒序，第一行就是最新那条。空表返回空串。
     """
-    rows = await read_table_rows(frame)
+    rows = await read_table_rows(frame, MINORPORT_COLUMNS)
     if not rows:
         return ""
     return str(rows[0].get("入库时间") or "").strip()
@@ -485,7 +651,11 @@ def filter_new_rows(
     ]
 
 
-async def read_all_rows(frame: Frame, max_pages: int = 200) -> list[dict[str, str]]:
+async def read_all_rows(
+    frame: Frame,
+    max_pages: int = 200,
+    columns: tuple[str, ...] | list[str] = MINORPORT_COLUMNS,
+) -> list[dict[str, str]]:
     """读表格所有页的数据（站点 pageSize=500，超过要翻页）。
 
     逐页累加，最后按整行去重（和上海移动一样：不能按子端口去重，端口会复用）。
@@ -494,10 +664,10 @@ async def read_all_rows(frame: Frame, max_pages: int = 200) -> list[dict[str, st
     seen: set[tuple] = set()
 
     for page_no in range(1, max_pages + 1):
-        rows = await read_table_rows(frame)
+        rows = await read_table_rows(frame, columns)
         new_count = 0
         for row in rows:
-            key = tuple(row.get(c, "") for c in TABLE_COLUMNS)
+            key = tuple(row.get(c, "") for c in columns)
             if key in seen:
                 continue
             seen.add(key)
@@ -522,7 +692,7 @@ async def read_all_rows(frame: Frame, max_pages: int = 200) -> list[dict[str, st
         except PlaywrightError:
             break
         await asyncio.sleep(1.5)
-        await wait_table_ready(frame)
+        await wait_table_ready(frame, columns=columns)
 
     return all_rows
 
@@ -537,8 +707,7 @@ async def import_and_collect(
     返回 (本批新增行, 导入结果)。导入结果里带：
         code / msg / dwn / 失败明细文件 / 读取行数 / 新增行数 / 校验结论
     """
-    await goto_minorport(page)
-    frame = await find_content_frame(page)
+    frame = await goto_minorport(page)
 
     # 导入前记水位线（表格最新一条的入库时间）和总数
     await click_search(frame)
@@ -565,7 +734,7 @@ async def import_and_collect(
     }
 
     # 重新拿 frame：导入后站点会 refresh 表格，iframe 可能重新加载过
-    frame = await find_content_frame(page)
+    frame = await find_content_frame(page, MINORPORT_PATH)
     await click_search(frame)
     count = await wait_table_ready(frame)
     logger.info("搜索完成，当前页表格 %s 行", count)
@@ -597,10 +766,19 @@ async def import_and_collect(
     return new_rows, result
 
 
-async def collect_only(page: Page, read_all: bool = True) -> list[dict[str, str]]:
-    """只搜索并读表格（不导入），用于后续查状态。"""
-    await goto_minorport(page)
-    frame = await find_content_frame(page)
-    await click_search(frame)
-    await wait_table_ready(frame)
-    return await read_all_rows(frame) if read_all else await read_table_rows(frame)
+async def collect_only(
+    page: Page,
+    read_all: bool = True,
+    spec_key: str = "minorport",
+) -> list[dict[str, str]]:
+    """只搜索并读表格（不导入），用于后续查状态。
+
+    不传时间条件 —— 读的是当前表格的默认视图（全部记录，按入库时间倒序）。
+    """
+    spec = PAGE_SPECS[spec_key]
+    frame = await switch_page(page, spec["path"])
+    await click_search(frame, spec_key)
+    await wait_table_ready(frame, columns=spec["columns"])
+    if read_all:
+        return await read_all_rows(frame, columns=spec["columns"])
+    return await read_table_rows(frame, spec["columns"])

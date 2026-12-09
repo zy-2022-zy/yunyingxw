@@ -3,7 +3,8 @@
  * 四个子视图：工作台 / 上报 / 状态查询 / 报备台账，结构与上海移动对齐。
  *
  * 上报：上传集团实名报备文件 → 服务在站点「领航接口 → 集团实名」完成导入 → 写台账
- * 查询：按文件上传那天的入库时间整档筛选 → 用「入库时间 + 子端口号」双键回填
+ * 查询：两阶段 —— 先查「子端口」拿审核/同步状态，有未匹配再回「集团实名」补校验状态；
+ *       两页都按文件上传那天的入库时间整档筛选，用「入库时间 + 子端口号」双键回填
  *
  * 浏览器由服务进程持有（DETACHED_PROCESS 启动），服务不重启它就不死，
  * 不会被任何命令行会话带走。
@@ -20,10 +21,20 @@ const titles = {
   ledger: "广西电信报备台账",
 };
 
-/* 台账明细列。页面表格去掉 checkbox 后是 12 列，这里再加「状态历史」。 */
+/* 台账明细列。
+ * 前 12 列来自集团实名页表格（去掉 checkbox），后 4 列是子端口页独有的审核维度 ——
+ * 两阶段查询后才有值，没流转到子端口页时为空。 */
 const ledgerColumns = [
   "序号", "所属主端口", "用途", "子端口号", "授权书开始时间", "授权书结束时间",
-  "企业名称", "子端口签名", "入网时间", "校验状态", "入库时间", "失败原因", "状态历史",
+  "企业名称", "子端口签名", "入网时间", "校验状态", "入库时间", "失败原因",
+  "审核状态", "审核意见", "同步状态", "终审时间", "状态历史",
+];
+
+/* 查询结果表列：在台账列基础上把「匹配阶段」放前面，让用户一眼看出数据流转到哪一步。 */
+const queryColumns = [
+  "匹配阶段", "子端口号", "校验状态", "失败原因",
+  "审核状态", "审核意见", "同步状态", "终审时间",
+  "入库时间", "企业名称", "子端口签名", "状态变化",
 ];
 
 let operator;
@@ -133,6 +144,9 @@ function renderStatistics(summary = {}) {
     sSuccess: summary["校验通过"],
     sFailed: summary["校验不通过"],
     sPending: summary["待校验"],
+    sAuditDone: summary["审核完成"],
+    sAuditPending: summary["审核中"],
+    sSynced: summary["已同步"],
   };
   const cards = $("statCards");
   if (!cards) return;
@@ -150,17 +164,37 @@ function renderStatistics(summary = {}) {
     .join("");
 }
 
-/** 校验状态用彩色标签，一眼能分出三种。 */
+/** 状态用彩色标签，一眼能分出终态 / 中间态 / 异常。
+ *
+ * 两套状态体系（来自两个不同页面）：
+ *   校验状态（集团实名页）：未校验 / 校验通过 / 校验不通过
+ *   审核状态（子端口页）  ：初审 / 二审 / 开通复核 / 审核通过 / 不通过
+ *   同步状态（子端口页）  ：未同步 / 已同步 / 同步失败
+ * 「通过 / 已同步」绿，「不通过 / 失败」红，中间态蓝。
+ */
+const GREEN = ["校验通过", "审核通过", "已同步"];
+const RED = ["校验不通过", "不通过", "同步失败"];
+
 function statusTag(value) {
   const text = String(value ?? "").trim();
   if (!text || text === "-") return '<span class="tag">—</span>';
-  if (text === "校验通过") return '<span class="tag green">' + esc(text) + "</span>";
-  if (text === "校验不通过") return '<span class="tag red">' + esc(text) + "</span>";
+  if (GREEN.includes(text)) return '<span class="tag green">' + esc(text) + "</span>";
+  if (RED.includes(text)) return '<span class="tag red">' + esc(text) + "</span>";
+  return '<span class="tag blue">' + esc(text) + "</span>";
+}
+
+/** 「匹配阶段」标签：子端口 = 阶段一命中，集团实名 = 阶段二补查命中。 */
+function stageTag(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return '<span class="tag">未匹配</span>';
+  if (text === "子端口") return '<span class="tag green">' + esc(text) + "</span>";
   return '<span class="tag blue">' + esc(text) + "</span>";
 }
 
 function valueCell(key, value) {
-  if (key === "校验状态") return statusTag(value);
+  if (key === "校验状态" || key === "审核状态" || key === "同步状态") return statusTag(value);
+  if (key === "匹配阶段") return stageTag(value);
+  if (key === "状态变化") return value ? '<span class="tag green">已更新</span>' : "—";
   if (key === "状态历史") {
     const text = String(value ?? "").trim();
     return text ? '<span class="gx-history">' + esc(text) + "</span>" : "—";
@@ -256,7 +290,12 @@ function renderLedger(files) {
         rows.map((row) => ({
           ...row,
           状态历史: (row["状态历史"] || [])
-            .map((item) => [item["时间"], item["状态"]].filter(Boolean).join(" → "))
+            .map((item) => {
+              // 新条目带「来源」，旧条目只有 时间/状态 —— 兼容两种
+              const parts = [item["时间"], item["状态"]].filter(Boolean);
+              const from = item["来源"];
+              return from ? parts.join(" → ") + "（" + from + "）" : parts.join(" → ");
+            })
             .join("；"),
         })),
         "暂无明细。"
@@ -288,6 +327,66 @@ async function loadLedger() {
   }
 }
 
+/** 渲染两阶段执行情况：每个阶段查了多少、匹配多少、有没有状态变化。
+ *
+ * 阶段二只在阶段一有未匹配时才跑 —— 没跑就不显示那一行，
+ * 用户能直接看出「这次没进第二阶段，说明数据都流转过去了」。
+ */
+function renderStages(results) {
+  const panel = $("stagePanel");
+  const view = $("stageView");
+  if (!panel || !view) return;
+  const files = (results || []).filter((r) => !r["错误"] && (r["阶段"] || []).length);
+  if (!files.length) {
+    panel.hidden = true;
+    view.replaceChildren();
+    return;
+  }
+  panel.hidden = false;
+
+  const blocks = files.map((res) => {
+    const box = document.createElement("div");
+    box.className = "gx-stage-file";
+    const head = document.createElement("div");
+    head.className = "gx-stage-head";
+    head.textContent =
+      res["文件名"] + " · 查询日期 " + (res["查询日期"] || "—") +
+      " · 台账 " + (res["台账明细数"] ?? 0) + " 条";
+    box.append(head);
+
+    const list = document.createElement("ol");
+    list.className = "gx-stage-list";
+    (res["阶段"] || []).forEach((stage, index) => {
+      const item = document.createElement("li");
+      const name = document.createElement("strong");
+      name.textContent = "阶段" + (index + 1) + " · " + stage["阶段"];
+      const detail = document.createElement("span");
+      detail.textContent =
+        "页面查到 " + (stage["页面查到行数"] ?? 0) + " 行，" +
+        "本阶段目标 " + (stage["本阶段目标数"] ?? 0) + " 条，" +
+        "匹配 " + (stage["匹配数"] ?? 0) + " 条，" +
+        "状态变化 " + (stage["状态变化数"] ?? 0) + " 条" +
+        (stage["未匹配页面行"]
+          ? "（另有 " + stage["未匹配页面行"] + " 行是同日其它批次，已排除）"
+          : "");
+      item.append(name, detail);
+      list.append(item);
+    });
+    box.append(list);
+
+    if (res["未匹配台账明细"]) {
+      const warn = document.createElement("div");
+      warn.className = "gx-stage-warn";
+      warn.textContent =
+        "有 " + res["未匹配台账明细"] + " 条明细两个页面都查不到（可能数据被删或日期不对）";
+      box.append(warn);
+    }
+    return box;
+  });
+
+  view.replaceChildren(...blocks);
+}
+
 function renderResult(data, label) {
   latestResult = data;
   const rows = data.rows || [];
@@ -302,8 +401,11 @@ function renderResult(data, label) {
   const recordCount = $("recordCount");
   if (recordCount) recordCount.textContent = rows.length + " 条";
   show("resultNotice", withLogNumber(data.message || `共 ${rows.length} 条`, data.logId), "success");
-  renderTable($("recordsTable"), operator.result_columns, rows, "本次操作没有明细。");
+  // 查询结果用带「匹配阶段」的专用列；上传结果仍用运营商通用列
+  const columns = label.includes("查询") ? makeColumns(queryColumns) : operator.result_columns;
+  renderTable($("recordsTable"), columns, rows, "本次操作没有明细。");
   renderStatistics(data.summary || {});
+  renderStages(data.results);
   if (root.classList.contains("active")) showView("ledger");
   else loadLedger();
 }

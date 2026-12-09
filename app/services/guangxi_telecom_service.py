@@ -102,14 +102,32 @@ def _rows_from_entry(entry: dict | None) -> list[dict]:
 
 
 def _overview() -> dict:
-    """统计卡片数据（台账口径）。"""
+    """统计卡片数据（台账口径）。
+
+    除了校验状态，再加上审核维度 —— 两阶段查询后审核状态也会落台账，
+    用户需要一眼看出「还有多少条卡在审核中」。
+    """
     stats = lg.stats()
+    ledger = lg.load_ledger()
+    audit_done = audit_pending = synced = 0
+    for entry in ledger.get("files", []):
+        for record in entry.get("明细", []):
+            audit = str(record.get("审核状态") or "").strip()
+            if audit in qy.AUDIT_FINAL:
+                audit_done += 1
+            else:
+                audit_pending += 1
+            if str(record.get("同步状态") or "").strip() == "已同步":
+                synced += 1
     return {
         "文件数": stats["文件数"],
         "明细总数": stats["明细总数"],
         "校验通过": stats["校验通过"],
         "校验不通过": stats["校验不通过"],
         "待校验": stats["待校验"],
+        "审核完成": audit_done,
+        "审核中": audit_pending,
+        "已同步": synced,
     }
 
 
@@ -189,16 +207,18 @@ async def gx_batch_import(
 
 
 async def gx_sync_status(filename: str = ""):
-    """接口用途：查询技能——按入库时间查校验状态并回填台账。
+    """接口用途：查询技能——两阶段查状态并回填台账。
 
-    查询和导入是同一个页面，区别只在筛选条件：
-        导入：点「导入」选文件提交
-        查询：填「入库时间」范围（文件上传那一整天）→ 点「搜索」
+    两个页面给的是不同视角的状态，数据在两者之间流转有延迟：
 
-    回填时用「入库时间 + 子端口号」双键精确匹配 ——
+        阶段一  子端口   `/port/subPort`        审核状态 / 审核意见 / 同步状态 / 终审时间
+        阶段二  集团实名 `/linghang/minorport`  校验状态 / 失败原因
+
+    先查子端口；**只有有未匹配时才**进集团实名补查（数据还没流转过去）。
+    两个页面都用「入库时间 + 子端口号」双键精确匹配 ——
     按日期筛会带出同一天的其它批次，只用子端口号不行（端口会复用）。
 
-    filename 留空则查台账里所有还有待校验明细的文件。
+    filename 留空则查台账里所有还有未终态明细的文件。
     """
     _reject_if_busy()
     async with _task_manager.task_lock:
@@ -220,31 +240,39 @@ async def gx_sync_status(filename: str = ""):
 
     rows: list[dict] = []
     for res in results:
-        # 明细从台账取完整字段，查询结果只用来判断状态有没有变。
+        # 明细从台账取完整字段，查询结果只用来判断状态有没有变 / 哪个阶段匹配上的。
         # 只带查询结果的精简字段会让前端表格大片空白（企业名称、主端口等都没有）。
         entry = lg.find_file_entry(lg.load_ledger(), res.get("文件名", ""))
-        changed_ports = {
-            str(d.get("子端口号") or "")
+        by_port = {
+            str(d.get("子端口号") or ""): d
             for d in res.get("明细", [])
-            if d.get("状态变化")
         }
         for detail in (entry or {}).get("明细", []):
             row = dict(detail)
+            port = str(detail.get("子端口号") or "")
+            hit = by_port.get(port, {})
             row["文件名"] = res.get("文件名", "")
             row["查询日期"] = res.get("查询日期", "")
-            row["状态变化"] = str(detail.get("子端口号") or "") in changed_ports
+            row["状态变化"] = bool(hit.get("状态变化"))
+            row["匹配阶段"] = hit.get("匹配阶段", "")
             rows.append(row)
 
     summary = _overview()
     summary.update(qy.summary(results))
 
     if not results:
-        message = "台账里没有待校验的记录，无需查询。"
+        message = "台账里所有记录都已是终态，无需查询。"
     else:
         changed = sum(r.get("状态变化数", 0) for r in results)
         matched = sum(r.get("匹配数", 0) for r in results)
+        # 阶段分布：让用户看出数据流转到哪一步了
+        stage_note = ""
+        dist = summary.get("匹配阶段分布") or {}
+        if dist:
+            parts = [f"{k} {v} 条" for k, v in dist.items()]
+            stage_note = "（" + "、".join(parts) + "）"
         message = (
-            f"查询完成：{len(results)} 个文件、匹配 {matched} 条，"
+            f"查询完成：{len(results)} 个文件、匹配 {matched} 条{stage_note}，"
             f"其中 {changed} 条状态有更新。"
         )
 

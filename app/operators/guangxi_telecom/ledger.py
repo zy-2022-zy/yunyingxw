@@ -75,25 +75,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.operators.guangxi_telecom.page_ops import MINORPORT_COLUMNS
+
 # 台账根目录，与上海移动（sh_mobile_ledger）分开。
 LEDGER_DIR = Path(tempfile.gettempdir()) / "gx_telecom_ledger"
 LEDGER_FILE = LEDGER_DIR / "ledger.json"
 
 #: 页面表格的列顺序（不含 checkbox）。导入后按这个顺序读行。
-TABLE_COLUMNS: tuple[str, ...] = (
-    "所属主端口",
-    "用途",
-    "子端口号",
-    "授权书开始时间",
-    "授权书结束时间",
-    "企业名称",
-    "子端口签名",
-    "入网时间",
-    "校验状态",
-    "入库时间",
-    "失败原因",
-    "上传文件名",
-)
+#: 单一事实来源在 page_ops.MINORPORT_COLUMNS —— 这里只做转出，避免两处各改一份。
+#: 子端口页列不同（没有「用途」，多出审核/同步状态），见 page_ops.SUBPORT_COLUMNS。
+TABLE_COLUMNS: tuple[str, ...] = MINORPORT_COLUMNS
 
 #: 校验状态的三个取值（页面上 select 的选项）。
 STATUS_UNVERIFIED = "未校验"

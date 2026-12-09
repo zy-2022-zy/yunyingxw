@@ -223,18 +223,19 @@ async def cmd_run(args) -> int:
 
 
 async def cmd_query(args) -> int:
-    """按入库时间查校验状态并回填台账。
+    """两阶段查状态并回填台账。
 
     用法：
         python -m app.operators.guangxi_telecom.cli --query --name "xxx.xlsx"   # 查单个文件
-        python -m app.operators.guangxi_telecom.cli --query --all               # 查所有待校验的
+        python -m app.operators.guangxi_telecom.cli --query --all               # 查所有未终态的
 
-    查询和导入是同一个页面，区别只在筛选条件：
-        导入：点「导入」选文件提交
-        查询：填「入库时间」范围（文件上传那一整天）→ 点「搜索」
+    两个页面给的是不同视角的状态，数据在两者之间流转有延迟：
+        阶段一  子端口   /port/subPort        审核状态 / 审核意见 / 同步状态 / 终审时间
+        阶段二  集团实名 /linghang/minorport  校验状态 / 失败原因
 
-    页面按日期会筛出同一天的多个批次，所以回填时用
-    「入库时间 + 子端口号」双键精确匹配，不用子端口号单键（端口会复用）。
+    先查子端口，只有有未匹配时才进集团实名补查。
+    两页都按「入库时间」筛文件上传那一整天，回填用「入库时间 + 子端口号」
+    双键精确匹配（只用子端口号不行，端口会复用）。
     """
     from app.operators.guangxi_telecom import query as qy
 
@@ -254,7 +255,7 @@ async def cmd_query(args) -> int:
         return 1
 
     if args.all:
-        print("查询台账里所有还有待校验明细的文件…")
+        print("查询台账里所有还有未终态明细的文件…")
         results = await qy.query_all_pending(page)
     else:
         try:
@@ -264,7 +265,7 @@ async def cmd_query(args) -> int:
             return 3
 
     if not results:
-        print("\n没有需要查询的文件（台账里没有待校验明细）。")
+        print("\n没有需要查询的文件（台账里所有记录都已是终态）。")
         return 0
 
     for res in results:
@@ -273,29 +274,42 @@ async def cmd_query(args) -> int:
             print(f"  [跳过] {res['错误']}")
             continue
         print(f"  查询日期      : {res.get('查询日期')}（一整天）")
-        print(f"  页面查到      : {res.get('页面查到行数')} 行")
         print(f"  台账明细      : {res.get('台账明细数')} 条")
-        print(f"  双键匹配      : {res.get('匹配数')} 条")
-        print(f"  状态变化      : {res.get('状态变化数')} 条")
-        if res.get("未匹配页面行"):
-            print(f"  同日其他批次  : {res['未匹配页面行']} 行（已排除）")
+
+        print("  --- 阶段 ---")
+        for s in res.get("阶段", []):
+            print(f"    [{s['阶段']}] 页面 {s['页面查到行数']} 行 | 目标 {s['本阶段目标数']} | "
+                  f"匹配 {s['匹配数']} | 状态变化 {s['状态变化数']} | "
+                  f"同日其他批次 {s['未匹配页面行']} 行")
+
+        print(f"  合计匹配      : {res.get('匹配数')} 条")
+        print(f"  合计状态变化  : {res.get('状态变化数')} 条")
         if res.get("未匹配台账明细"):
-            print(f"  [警告] 台账查不到 {res['未匹配台账明细']} 条：")
+            print(f"  [警告] 两个页面都查不到 {res['未匹配台账明细']} 条：")
             for d in res.get("未匹配台账清单", []):
                 print(f"           {d.get('子端口号')} 入库={d.get('入库时间')}")
+
+        print("  --- 明细 ---")
         for d in res.get("明细", []):
             mark = "  ← 状态变了" if d.get("状态变化") else ""
-            print(f"    {d.get('子端口号')} 入库={d.get('入库时间')} "
-                  f"状态={d.get('校验状态')} 失败原因={d.get('失败原因')!r}{mark}")
+            audit = d.get("审核状态") or "-"
+            sync = d.get("同步状态") or "-"
+            stage = d.get("匹配阶段") or "未匹配"
+            print(f"    {d.get('子端口号'):<20} 校验={d.get('校验状态') or '-':<8} "
+                  f"审核={audit:<8} 同步={sync:<8} [{stage}]{mark}")
 
     summ = qy.summary(results)
     print("\n=== 汇总 ===")
     print(f"  查询文件数 {summ['查询文件数']}  匹配明细 {summ['匹配明细数']}  "
           f"状态变化 {summ['状态变化数']}  台账查不到 {summ['台账查不到数']}")
     if summ.get("状态分布"):
-        print("  状态分布：")
+        print("  校验状态分布：")
         for status, cnt in sorted(summ["状态分布"].items(), key=lambda x: -x[1]):
             print(f"    {status}: {cnt}")
+    if summ.get("匹配阶段分布"):
+        print("  匹配阶段分布：")
+        for stage, cnt in sorted(summ["匹配阶段分布"].items(), key=lambda x: -x[1]):
+            print(f"    {stage}: {cnt}")
 
     return 0
 

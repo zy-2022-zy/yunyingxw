@@ -72,8 +72,44 @@
   line-height: 1.6;
 }
 
+/* 两阶段执行情况。 */
+.gx-stage-file {
+  padding: 12px 14px;
+  border: 1px solid #dfe7f2;
+  border-radius: 8px;
+  background: #fff;
+}
+.gx-stage-file + .gx-stage-file { margin-top: 10px; }
+.gx-stage-head {
+  margin-bottom: 8px;
+  color: var(--bj-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.gx-stage-list {
+  margin: 0;
+  padding-left: 20px;
+  color: #243244;
+  line-height: 1.9;
+}
+.gx-stage-list strong {
+  display: inline-block;
+  margin-right: 8px;
+  color: #3d79cc;
+}
+.gx-stage-list span { color: #52647a; font-size: 13px; }
+.gx-stage-warn {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fff4e5;
+  color: #9a5b00;
+  font-size: 13px;
+}
+
 @media (max-width: 640px) {
   .gx-connection-row { flex-direction: column; align-items: stretch; }
   .gx-connection-row .btn { width: 100%; }
   .gx-ledger-controls .btn { width: 100%; }
+  .gx-stage-list span { display: block; }
 }

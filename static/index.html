@@ -24,7 +24,7 @@
 .nav[hidden],.top-actions[hidden]{display:none}
 </style>
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
-<link rel="stylesheet" href="/guangxi-telecom.css?v=gx-web1">
+<link rel="stylesheet" href="/guangxi-telecom.css?v=gx-stage2">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 <link rel="stylesheet" href="/shanghai-mobile.css">
 </head>
@@ -552,12 +552,16 @@
   </section>
   <section id="gx-query" hidden aria-label="广西电信状态查询">
     <div class="panel">
-      <div class="panel-head"><h2>查询台账状态</h2><span class="muted">按文件上传那天的入库时间整档筛选</span></div>
+      <div class="panel-head"><h2>查询台账状态</h2><span class="muted">两阶段：先查子端口，未匹配再补查集团实名</span></div>
       <form id="gx-queryForm">
         <div class="form-grid" id="gx-queryFields"></div>
         <div class="actions"><button class="btn primary" id="gx-queryBtn" type="submit" disabled>开始查询</button></div>
       </form>
       <div class="notice" id="gx-queryNotice" role="status"></div>
+    </div>
+    <div class="panel" id="gx-stagePanel" hidden>
+      <div class="panel-head"><div><h2>两阶段执行情况</h2><p class="muted">数据从集团实名流转到子端口有延迟，所以分两步查</p></div></div>
+      <div id="gx-stageView"></div>
     </div>
   </section>
   <section id="gx-ledger" hidden aria-label="广西电信报备台账">
@@ -694,6 +698,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js?v=stage-tick"></script>
-<script type="module" src="/guangxi-telecom.js?v=gx-web1"></script>
+<script type="module" src="/guangxi-telecom.js?v=gx-stage2"></script>
 </body>
 </html>
