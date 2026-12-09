@@ -25,6 +25,7 @@ from playwright.async_api import (
 from app.config import settings
 from app.core import detached_chrome
 from app.core.action_pacing import wait_between_actions
+from app.core.operation_log import log_event, mark_operation_partial
 from app.operators.mobile_yinliu_workbook import AUDIT, PORT
 
 Network = Literal["public", "vpn"]
@@ -704,7 +705,9 @@ def audit_sort_time(row: dict[str, str]) -> datetime:
 async def _read_rejection_or_fallback(page: Page, panel: Locator, index: int) -> str:
     try:
         return await _read_rejection(page, panel, index)
-    except (BrowserError, PortalError):
+    except (BrowserError, PortalError) as exc:
+        mark_operation_partial()
+        log_event("读取驳回详情", outcome="failed", error=exc)
         return REJECTION_FALLBACK
 
 
@@ -739,7 +742,9 @@ async def add_rejection_reasons(page: Page, records: list[dict[str, str]]) -> No
         return
     try:
         panel = await session.report(page)
-    except (BrowserError, PortalError):
+    except (BrowserError, PortalError) as exc:
+        mark_operation_partial()
+        log_event("定位报备页面以补查驳回原因", outcome="failed", error=exc, ports=len(by_port))
         return
     for port, targets in by_port.items():
         reasons: list[set[str]] = [set() for _ in targets]
@@ -752,11 +757,15 @@ async def add_rejection_reasons(page: Page, records: list[dict[str, str]]) -> No
                     reason = await _read_rejection_or_fallback(page, panel, index)
                     for i in matches:
                         reasons[i].add(reason)
-        except (BrowserError, PortalError):
+        except (BrowserError, PortalError) as exc:
+            mark_operation_partial()
+            log_event("按子端口匹配驳回记录", outcome="failed", error=exc)
             continue
         for target, choices in zip(targets, reasons, strict=True):
             if len(choices) == 1:
                 target[REJECTION_COLUMN] = choices.pop()
+    log_event("汇总驳回原因", matched=sum(row[REJECTION_COLUMN] != REJECTION_FALLBACK
+                                      for rows in by_port.values() for row in rows))
 
 
 async def export_audits(

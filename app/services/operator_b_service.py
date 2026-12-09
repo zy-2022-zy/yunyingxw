@@ -22,6 +22,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from playwright.async_api import Error as PlaywrightError
 
+from app.core.operation_log import log_event, log_step, trace_async_step
 from app.core.task_manager import TaskManager
 from app.operators.operator_b.browser import browser_session
 from app.operators.operator_b.flow import (
@@ -88,6 +89,7 @@ async def _save_upload(upload: UploadFile, destination: Path) -> int:
     return total
 
 
+@trace_async_step("登录并定位上海移动业务页面")
 async def _resolve_business_page():
     """拿到业务页面：优先复用已打开的，没有则走两段登录再点入口。
 
@@ -164,62 +166,68 @@ async def sh_mobile_batch_import_and_verify(
 
     task_root = Path(tempfile.gettempdir()) / "sh_mobile_tasks"
     task_root.mkdir(parents=True, exist_ok=True)
-    task_dir = Path(tempfile.mkdtemp(dir=task_root))
-    excel_path = task_dir / "data" / _safe_name(excel_file.filename, "待报备数据" + excel_suffix)
-    attachment_path = task_dir / "attachment" / _safe_name(attachment_file.filename, "授权书" + attachment_suffix)
-    excel_path.parent.mkdir()
-    attachment_path.parent.mkdir()
+    with tempfile.TemporaryDirectory(dir=task_root) as folder:
+        task_dir = Path(folder)
+        excel_path = task_dir / "data" / _safe_name(excel_file.filename, "待报备数据" + excel_suffix)
+        attachment_path = task_dir / "attachment" / _safe_name(attachment_file.filename, "授权书" + attachment_suffix)
+        excel_path.parent.mkdir()
+        attachment_path.parent.mkdir()
 
-    await _save_upload(excel_file, excel_path)
-    await _save_upload(attachment_file, attachment_path)
+        with log_step("暂存报备 Excel 与授权书") as step:
+            step["excel_bytes"] = await _save_upload(excel_file, excel_path)
+            step["attachment_bytes"] = await _save_upload(attachment_file, attachment_path)
 
-    try:
-        records = read_excel_file(str(excel_path))
-    except Exception as exc:
-        raise HTTPException(
-            status_code=400, detail=f"读取 Excel 失败：{str(exc)[:300]}"
-        ) from exc
-    if not records:
-        raise HTTPException(
-            status_code=400,
-            detail="Excel 中没有可导入的数据行（数据应从第 7 行开始，序号列为数字）。",
-        )
-
-    # 导入时间要在提交之前取：它是服务端记录的上报时间，
-    # 也是之后查询时判断「是否在 7 天复用窗口内」的基准。
-    imported_at = now_text()
-
-    async with _task_manager.task_lock:
         try:
-            page = await _resolve_business_page()
-
-            import_result = None
-            if not skip_import:
-                # 只做文件导入。逐条核对已挪到查询技能——
-                # 核对要按端口号一条条查页面，几十条就是几分钟，
-                # 上传结果迟迟出不来。
-                import_result = await submit_batch_import(
-                    page, str(excel_path), str(attachment_path)
-                )
-        except LoginTimeout as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
-        except HTTPException:
-            raise
-        except (PlaywrightError, FileNotFoundError, RuntimeError, ValueError) as exc:
+            with log_step("读取上海移动报备 Excel") as step:
+                records = read_excel_file(str(excel_path))
+                step["rows"] = len(records)
+        except Exception as exc:
             raise HTTPException(
-                status_code=502, detail="上海移动报备任务执行失败：" + str(exc)[:400]
+                status_code=400, detail=f"读取 Excel 失败：{str(exc)[:300]}"
             ) from exc
-        finally:
-            # 无论成功还是异常，阶段提示都要复位——
-            # 不复位的话前端会一直显示上一次的「请完成登录」。
-            browser_session.mark_idle()
+        if not records:
+            raise HTTPException(
+                status_code=400,
+                detail="Excel 中没有可导入的数据行（数据应从第 7 行开始，序号列为数字）。",
+            )
+
+        # 导入时间要在提交之前取：它是服务端记录的上报时间，
+        # 也是之后查询时判断「是否在 7 天复用窗口内」的基准。
+        imported_at = now_text()
+
+        async with _task_manager.task_lock:
+            try:
+                page = await _resolve_business_page()
+
+                import_result = None
+                if not skip_import:
+                    # 只做文件导入。逐条核对已挪到查询技能——
+                    # 核对要按端口号一条条查页面，几十条就是几分钟，
+                    # 上传结果迟迟出不来。
+                    with log_step("提交门户批量导入", rows=len(records)):
+                        import_result = await submit_batch_import(
+                            page, str(excel_path), str(attachment_path)
+                        )
+            except LoginTimeout as exc:
+                raise HTTPException(status_code=401, detail=str(exc)) from exc
+            except HTTPException:
+                raise
+            except (PlaywrightError, FileNotFoundError, RuntimeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=502, detail="上海移动报备任务执行失败：" + str(exc)[:400]
+                ) from exc
+            finally:
+                # 无论成功还是异常，阶段提示都要复位——
+                # 不复位的话前端会一直显示上一次的「请完成登录」。
+                browser_session.mark_idle()
 
     # 写台账是上传的收尾动作：留下「这次报了哪些端口」的明细，
     # 查询就是拿这份明细去页面上查、再更新状态。
     # 状态统一记「待审核」，页面详情等查询时再补。
     excel_name = _safe_name(excel_file.filename, "待报备数据" + excel_suffix)
     attachment_name = _safe_name(attachment_file.filename, "授权书" + attachment_suffix)
-    register_upload(excel_name, attachment_name, imported_at, records)
+    with log_step("登记上海移动台账", rows=len(records), skipped_import=skip_import):
+        register_upload(excel_name, attachment_name, imported_at, records)
 
     # 明细行统一从台账取，保证上传与查询两个接口返回同一形状，
     # 前端一套渲染即可。
@@ -306,6 +314,7 @@ def _query_order_for(target: dict) -> tuple[str, ...]:
     return QUERY_ORDER_KNOWN
 
 
+@trace_async_step("查询门户状态并更新上海移动台账")
 async def run_query_and_update_ledger(
     filename: str = "",
     on_progress=None,
@@ -325,6 +334,7 @@ async def run_query_and_update_ledger(
     """
     ledger = load_ledger()
     targets = _pick_query_targets(ledger, filename)
+    log_event("读取台账待查询记录", targets=len(targets))
     if not targets:
         return _empty_query_result(ledger)
 
@@ -411,6 +421,7 @@ async def run_query_and_update_ledger(
     query_stats = summarize_sync([p["result"] for p in sync_results])
     overview = ledger_overview(ledger)
     changed = sum(1 for r in rows if r["状态"] != r["原状态"])
+    log_event("汇总台账查询结果", rows=len(rows), changed=changed, hits=query_stats["hit"])
 
     # summary 里 total 用本次查询的条数，台账全局统计另放在 ledger_total，
     # 避免两个含义不同的 total 互相覆盖。
@@ -476,6 +487,7 @@ async def sh_mobile_sync_status(
             browser_session.mark_idle()
 
 
+@trace_async_step("按端口查询上海移动门户")
 async def run_ad_hoc_query(
     main_port: str = "",
     sub_port: str = "",
@@ -534,6 +546,7 @@ async def run_ad_hoc_query(
         })
 
     rows.sort(key=lambda r: (r["子端口号"], r["上传时间"]), reverse=False)
+    log_event("汇总上海移动临时查询", rows=len(rows))
     browser_session.set_stage("临时查询完成")
 
     target = "主端口 " + digits_only(main_port) if not digits_only(sub_port) \

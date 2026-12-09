@@ -18,6 +18,7 @@ from playwright.async_api import Error as BrowserError
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from app.core.operation_log import log_event, log_step, mark_operation_partial
 from app.operators import mobile_yinliu as portal
 from app.operators.mobile_yinliu_workbook import AUDIT, PORT, read_original, read_rows, validate_proof
 from app.services import mobile_yinliu_query_history as queries
@@ -56,8 +57,10 @@ async def _browser_operation():
         try:
             yield
         except portal.PortalError as exc:
+            log_event("执行移动集团门户操作", outcome="failed", error=exc)
             raise HTTPException(422, str(exc)) from exc
         except (BrowserError, FileNotFoundError) as exc:
+            log_event("执行移动集团门户操作", outcome="failed", error=exc)
             raise HTTPException(
                 502, "无法完成门户操作。请检查专用 Chrome、入口网络和登录状态，并在传输中心核对已发起的任务。"
             ) from exc
@@ -73,13 +76,15 @@ async def browser_status(response: Response):
 @router.post("/session")
 async def open_browser(request: BrowserRequest):
     async with _browser_operation():
-        return await portal.session.open(request.network)
+        with log_step("打开专用 Chrome"):
+            return await portal.session.open(request.network)
 
 
 @router.post("/workspace")
 async def switch_workspace(request: WorkspaceRequest):
     async with _browser_operation():
-        return await portal.session.switch_workspace(request.account)
+        with log_step("点击公司菜单并确认切换"):
+            return await portal.session.switch_workspace(request.account)
 
 
 async def _save_input(upload: UploadFile, directory: Path, suffix: str) -> Path:
@@ -119,7 +124,9 @@ async def _save_query_result(directory: Path, mode: str, condition: str, result:
     view = queries.snapshot(mode, condition, result)
     try:
         await asyncio.to_thread(queries.save, directory, view)
-    except (OSError, sqlite3.Error):
+    except (OSError, sqlite3.Error) as exc:
+        mark_operation_partial()
+        log_event("保存查询历史", outcome="failed", error=exc)
         view["query_id"] = None
         view["messages"].append("查询历史保存失败，当前结果暂时无法导出。")
     return view
@@ -186,9 +193,10 @@ async def import_reports(
             excel_path = await _save_input(excel, Path(folder), ".xlsx")
             proof_path = await _save_input(proof, Path(folder), ".zip") if proof else None
             try:
-                await asyncio.to_thread(read_original, excel_path)
-                if proof_path:
-                    await asyncio.to_thread(validate_proof, proof_path)
+                with log_step("校验报备 Excel 和证明材料") as step:
+                    step["rows"] = len(await asyncio.to_thread(read_original, excel_path))
+                    if proof_path:
+                        await asyncio.to_thread(validate_proof, proof_path)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             directory = await _history_directory()
@@ -196,22 +204,27 @@ async def import_reports(
             if directory is not None:
                 try:
                     staged = await asyncio.to_thread(history.prepare_upload, directory, excel_path)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    log_event("暂存原始报备表", outcome="warning", error=exc)
             try:
-                result = await portal.import_reports(excel_path, proof_path)
+                with log_step("提交批量导入并等待回执", has_proof=proof_path is not None):
+                    result = await portal.import_reports(excel_path, proof_path)
             except BaseException:
                 if staged is not None:
                     await asyncio.to_thread(history.discard_upload, staged)
                 raise
 
+            if result["status"] == "待确认":
+                mark_operation_partial()
+                log_event("等待提交回执", outcome="warning", reason="submission_unconfirmed")
             result["history_saved"] = False
             if staged is not None:
                 try:
                     record = await asyncio.to_thread(
                         history.save_upload_receipt, staged, excel_path.name, result["time"], result["status"],
                     )
-                except OSError:
+                except OSError as exc:
+                    log_event("保存上传回执", outcome="warning", error=exc)
                     await asyncio.to_thread(history.discard_upload, staged)
                 else:
                     result["history_saved"] = True
@@ -223,7 +236,9 @@ async def _query_original(
     excel: Path, filename: str, work_dir: Path, *, submitted_at: str | None = None, next_submission_at: str | None = None,
 ) -> dict:
     try:
-        originals = await asyncio.to_thread(read_original, excel)
+        with log_step("读取原始报备表") as step:
+            originals = await asyncio.to_thread(read_original, excel)
+            step["rows"] = len(originals)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     downloads = work_dir / "downloads"
@@ -279,8 +294,11 @@ async def query_upload(
 
 async def _audit_preview(page, path: Path) -> dict:
     try:
-        records = [row.values for row in await asyncio.to_thread(read_rows, path, AUDIT)]
+        with log_step("读取门户审核导出") as step:
+            records = [row.values for row in await asyncio.to_thread(read_rows, path, AUDIT)]
+            step["rows"] = len(records)
     except ValueError as exc:
+        mark_operation_partial()
         return {"columns": [], "rows": [], "error": f"页面明细读取失败。{exc}"}
     available = list(records[0]) if records else []
     await portal.add_rejection_reasons(page, records)
@@ -320,7 +338,8 @@ async def _export_file(
         directory = Path(tempfile.mkdtemp(prefix="mobile-yinliu-export-"))
         try:
             page = await portal.session.require_login()
-            path = await portal.export_audits(page, start, end, directory, effective_only=effective_only)
+            with log_step("按报备时间筛选并下载门户导出", effective_only=effective_only):
+                path = await portal.export_audits(page, start, end, directory, effective_only=effective_only)
             if history_dir is not None:
                 result = await _audit_preview(page, path) if path else {"columns": [], "rows": []}
                 view = await _save_query_result(history_dir, "time", f"{start} 至 {end}", result)

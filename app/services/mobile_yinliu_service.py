@@ -7,6 +7,7 @@ from pathlib import Path
 
 from playwright.async_api import Error as BrowserError
 
+from app.core.operation_log import log_event, log_step, mark_operation_partial
 from app.operators import mobile_yinliu as portal
 from app.operators.mobile_yinliu_workbook import AUDIT, FAILURE, PORT, ReportRow, identity_score, read_rows
 
@@ -98,7 +99,9 @@ def _audit_fields(record: dict[str, str]) -> dict:
 
 async def query_audit_ports(ports: list[str]) -> dict:
     page = await portal.session.require_login()
-    evidence = await portal.search_audits(page, set(ports), latest_only=True)
+    with log_step("按子端口查找审核状态", ports=len(ports)) as step:
+        evidence = await portal.search_audits(page, set(ports), latest_only=True)
+        step["found"] = len(evidence)
     await portal.add_rejection_reasons(page, evidence)
     by_port = {record[PORT]: record for record in evidence}
     rows = []
@@ -154,8 +157,10 @@ def _older_audit_start(tasks: list[dict[str, str]], current: datetime, row_count
 async def _export_audit_evidence(
     page, ports: set[str], start: datetime, end: datetime, save_dir: Path,
 ) -> list[dict[str, str]]:
-    path = await portal.export_audits(page, start, end, save_dir)
-    matched = await asyncio.to_thread(read_rows, path, AUDIT, ports=ports) if path else []
+    with log_step("按批次时间导出并核对审核记录", ports=len(ports)) as step:
+        path = await portal.export_audits(page, start, end, save_dir)
+        matched = await asyncio.to_thread(read_rows, path, AUDIT, ports=ports) if path else []
+        step["matched"] = len(matched)
     return [row.values for row in matched]
 
 
@@ -164,7 +169,9 @@ async def query_reports(
     *, submitted_at: str | None = None, next_submission_at: str | None = None,
 ) -> dict:
     page = await portal.session.require_login()
-    panel, tasks = await portal.upload_tasks(page, filename)
+    with log_step("查询上传中心任务", original_rows=len(originals)) as step:
+        panel, tasks = await portal.upload_tasks(page, filename)
+        step["matching_tasks"] = len(tasks)
     # 本机时间在点击提交前记录。同名归档只匹配本次提交之后、下一次提交之前的门户任务。
     lower_bound = _parse_time(submitted_at) if submitted_at else None
     upper_bound = _parse_time(next_submission_at) if next_submission_at else None
@@ -172,6 +179,7 @@ async def query_reports(
     result = {"filename": filename, "rows": [], "messages": []}
     matched = _select_upload_task(tasks, not_before=lower_bound, before=upper_bound, closest=from_history)
     if matched is None:
+        log_event("匹配上传批次", outcome="warning", reason="upload_task_not_found")
         return {**result, "stage": "not_found"}
     operated_at, task = matched
     for _ in range(UPLOAD_RECHECKS):
@@ -189,12 +197,17 @@ async def query_reports(
     result["task"] = summary
     state = summary["status"]
     if state not in UPLOAD_COMPLETE:
+        mark_operation_partial()
+        log_event("核对上传批次状态", outcome="warning",
+                  reason="upload_processing" if state == "处理中" else "upload_state_unknown")
         return {**result, "stage": "processing" if state == "处理中" else "unknown"}
 
     messages = result["messages"]
     counts_match = summary["total"] in {None, 0, len(originals)}
     result["task_count_matches"] = counts_match
     if not counts_match:
+        log_event("核对文件条数", outcome="warning", reason="upload_row_count_mismatch",
+                  original_rows=len(originals), portal_rows=summary["total"])
         messages.append(f"上传中心本批共 {summary['total']} 条，原表共 {len(originals)} 条。审核仍按原表子端口核对。")
 
     failures = {}
@@ -202,13 +215,16 @@ async def query_reports(
     no_failure_file = False
     if state in {"部分成功", "处理失败"}:
         try:
-            path = await portal.download_failures(panel, task, save_dir)
-            if path is None:
-                no_failure_file = True
-            else:
-                failure_evidence = await asyncio.to_thread(read_rows, path, FAILURE)
-                failures = _match_failures(originals, failure_evidence)
+            with log_step("下载并匹配上传失败明细") as step:
+                path = await portal.download_failures(panel, task, save_dir)
+                if path is None:
+                    no_failure_file = True
+                else:
+                    failure_evidence = await asyncio.to_thread(read_rows, path, FAILURE)
+                    failures = _match_failures(originals, failure_evidence)
+                    step.update(failure_rows=len(failure_evidence), matched_failures=len(failures))
         except (portal.PortalError, BrowserError, ValueError):
+            mark_operation_partial()
             messages.append("上传失败明细暂时无法读取。其余记录继续核对审核状态。")
 
     all_failures_matched = (
@@ -234,7 +250,8 @@ async def query_reports(
         checked_at = datetime.now(portal.CHINA_TIME).replace(microsecond=0)
         try:
             if method == "port":
-                evidence = await portal.search_audits(page, ports)
+                with log_step("按原表子端口查询审核状态", ports=len(ports)):
+                    evidence = await portal.search_audits(page, ports)
             else:
                 evidence = await _export_audit_evidence(page, ports, start, checked_at, save_dir)
                 result["audit_range"] = {
@@ -255,8 +272,12 @@ async def query_reports(
                     result["audit_range"]["start"] = older.strftime("%Y-%m-%d %H:%M:%S")
                 audits.update(_audit_results(missing, evidence, older))
         except portal.PortalError as exc:
+            mark_operation_partial()
+            log_event("读取文件审核结果", outcome="failed", error=exc)
             messages.append(str(exc))
-        except (BrowserError, ValueError):
+        except (BrowserError, ValueError) as exc:
+            mark_operation_partial()
+            log_event("读取文件审核结果", outcome="failed", error=exc)
             messages.append("部分审核结果暂时无法读取，可稍后刷新查询。")
 
     evidence_for_details = {id(record): record for record in audits.values()}
@@ -271,4 +292,6 @@ async def query_reports(
             **_audit_fields(record),
             "note": PORT_NOT_FOUND_NOTE if not failed and audit_checked and not record else "",
         })
+    log_event("汇总文件审核结果", source_rows=len(originals), matched_audits=len(audits),
+              upload_failures=sum(row["upload_status"] == "上传失败" for row in result["rows"]))
     return {**result, "stage": "finished", "audit_method": method, "audit_checked": audit_checked}

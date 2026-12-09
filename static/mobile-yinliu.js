@@ -1,3 +1,5 @@
+import {saveWorkbenchDownload} from "/local-storage.js";
+
 const byId = id => document.getElementById(id);
 const api = "/api/mobile-yinliu";
 const page = byId("page-mobile-yinliu");
@@ -98,7 +100,8 @@ async function request(path, options = {}) {
   const response = await fetch(api + path, {cache: "no-store", ...options});
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(typeof data.detail === "string" ? data.detail : "操作失败，请检查输入或服务日志。");
+    const message = typeof data.detail === "string" ? data.detail : "操作失败，请检查输入或服务日志。";
+    throw new Error(withLogNumber(message, response.headers.get("X-Request-ID")));
   }
   return response;
 }
@@ -195,7 +198,8 @@ uploadForm.addEventListener("submit", event => {
     const next = data.history_saved ? "可从「最近 10 次上传」核对上传结果。"
       : "可手动选择原始 Excel 核对上传结果。";
     const detail = pending ? " 提交待确认。门户暂未返回回执，请稍后核对本次任务。" : " 已提交。";
-    notice("my-upload-notice", data.filename + detail + next, pending ? "info" : "success");
+    notice("my-upload-notice", withLogNumber(data.filename + detail + next, response.headers.get("X-Request-ID")),
+      pending ? "info" : "success");
     if (!pending) uploadForm.reset();
     if (data.history_saved) await refreshRecentImports();
   });
@@ -285,8 +289,8 @@ async function refreshRecentQueries() {
       button.textContent = "查看结果";
       button.setAttribute("aria-label", "查看结果 " + item.condition);
       button.addEventListener("click", () => run("my-query-notice", "正在读取查询结果…", async () => {
-        const data = await (await request("/query-history/" + encodeURIComponent(item.query_id))).json();
-        renderQuery(data, time);
+        const response = await request("/query-history/" + encodeURIComponent(item.query_id));
+        renderQuery(await response.json(), response.headers.get("X-Request-ID"), time);
         byId("my-query-result").scrollIntoView({block: "nearest"});
       }));
       row.insertCell().append(button);
@@ -339,12 +343,12 @@ function renderResultPage() {
   byId("my-query-page").textContent = "第 " + (resultPage + 1) + " 页，共 " + Math.ceil(filtered.length / rowsPerPage) + " 页";
 }
 
-function renderQuery(data, historyTime = "") {
+function renderQuery(data, logId, historyTime = "") {
   queryResult = data;
   resultPage = 0;
   selectedStatuses.clear();
   const condition = [data.mode_name, data.condition, historyTime].filter(Boolean).join(" · ");
-  notice("my-query-notice", [condition, ...data.messages].join("\n"));
+  notice("my-query-notice", withLogNumber([condition, ...data.messages].join("\n"), logId));
   notice("my-query-export-notice", "");
   byId("my-query-columns").replaceChildren(...data.columns.map(name => {
     const heading = document.createElement("th");
@@ -379,13 +383,10 @@ queryDownload.addEventListener("click", () => run("my-query-export-notice", "正
   const filters = new URLSearchParams();
   for (const status of selectedStatuses) filters.append("status", status);
   const response = await request("/query-history/" + encodeURIComponent(queryResult.query_id) + "/excel?" + filters);
-  const download = document.createElement("a");
-  download.href = URL.createObjectURL(await response.blob());
   const disposition = response.headers.get("Content-Disposition") || "";
   const filename = disposition.match(/filename\*=UTF-8''([^;]+)/i);
-  download.download = filename ? decodeURIComponent(filename[1]) : "移动集团引流查询结果.xlsx";
-  download.click();
-  setTimeout(() => URL.revokeObjectURL(download.href), 1000);
+  const name = filename ? decodeURIComponent(filename[1]) : "移动集团引流查询结果.xlsx";
+  await saveWorkbenchDownload(await response.blob(), name, "mobile-yinliu");
   notice("my-query-export-notice", "");
 }));
 
@@ -435,8 +436,8 @@ function queryByFile() {
 function queryOriginal(path, options, fromHistory = false) {
   run("my-query-notice", "正在查询上传任务、审核状态及驳回原因…", async () => {
     clearQueryResult();
-    const data = await (await request(path, options)).json();
-    renderQuery(data);
+    const response = await request(path, options);
+    renderQuery(await response.json(), response.headers.get("X-Request-ID"));
     if (fromHistory) await refreshRecentImports();
     await refreshRecentQueries();
   });
@@ -477,7 +478,7 @@ queryForm.addEventListener("submit", event => {
   run("my-query-notice", progress, async () => {
     clearQueryResult();
     const response = await request("/direct-query?result_view=true", jsonPost(params));
-    renderQuery(await response.json());
+    renderQuery(await response.json(), response.headers.get("X-Request-ID"));
     await refreshRecentQueries();
   });
 });

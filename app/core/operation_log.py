@@ -21,6 +21,21 @@ _logger.setLevel(logging.INFO)
 _logger.propagate = False
 _TASK_ID = re.compile(r"[0-9a-f]{32}")
 _BEIJING_TASK = re.compile(r"/api/beijing-mobile/tasks/([^/]+)/(.+)")
+_OPERATION_PATHS = {
+    "GET": (
+        (re.compile(r"/api/beijing-mobile/port-workbooks/[^/]+"), ("北京移动", "下载回填工作簿")),
+        (re.compile(r"/api/mobile-yinliu/query-history/[^/]+"), ("移动集团引流", "查看历史查询")),
+        (re.compile(r"/api/mobile-yinliu/query-history/[^/]+/excel"), ("移动集团引流", "导出查询 Excel")),
+    ),
+    "POST": (
+        (re.compile(r"/api/mobile-yinliu/imports/[^/]+/query"), ("移动集团引流", "按上传记录查询")),
+    ),
+}
+DOWNLOAD_OPERATORS = {
+    "gd-mobile": "广东移动", "beijing-mobile": "北京移动",
+    "sh-mobile": "上海移动", "mobile-yinliu": "移动集团引流",
+}
+OPERATION_LOG_FILE = "operations.jsonl"
 _OPERATIONS = {
     ("POST", "/api/product-order/batch-import"): ("广东移动", "批量上传"),
     ("POST", "/api/pipeline/report-status"): ("广东移动", "报备结果查询"),
@@ -29,11 +44,21 @@ _OPERATIONS = {
     ("GET", "/api/page/table/query"): ("广东移动", "批量处理结果查询"),
     ("GET", "/api/page/table/query-failures"): ("广东移动", "批量处理结果解析"),
     ("POST", "/api/beijing-mobile/login"): ("北京移动", "打开门户"),
+    ("POST", "/api/beijing-mobile/tasks"): ("北京移动", "创建端口报备任务"),
     ("POST", "/api/sh/port/batch-import"): ("上海移动", "批量上报"),
     ("GET", "/api/sh/port/sync-status"): ("上海移动", "台账状态查询"),
     ("GET", "/api/sh/port/ad-hoc-query"): ("上海移动", "端口临时查询"),
+    ("GET", "/api/sh/port/ledger"): ("上海移动", "读取报备台账"),
     ("GET", "/api/sh/port/browser-wakeup"): ("上海移动", "打开门户"),
+    ("POST", "/api/sh/port/export/xlsx"): ("上海移动", "导出台账 Excel"),
     ("POST", "/api/hangzhou-telecom/query"): ("杭州电信", "端口查询"),
+    ("POST", "/api/mobile-yinliu/session"): ("移动集团引流", "打开门户"),
+    ("POST", "/api/mobile-yinliu/workspace"): ("移动集团引流", "切换报备公司"),
+    ("POST", "/api/mobile-yinliu/import"): ("移动集团引流", "批量上报"),
+    ("POST", "/api/mobile-yinliu/query"): ("移动集团引流", "按报备文件查询"),
+    ("POST", "/api/mobile-yinliu/direct-query"): ("移动集团引流", "按子端口或时间查询"),
+    ("POST", "/api/mobile-yinliu/export"): ("移动集团引流", "导出已生效报备"),
+    ("POST", "/api/local-storage/cleanup"): ("工作台", "清理本机文件"),
 }
 _BEIJING_OPERATIONS = {
     "port-status": "录入与管理查询",
@@ -53,6 +78,7 @@ _BEIJING_OPERATIONS = {
     "port-import-status/file-history": "按上传文件查询端口",
     "vpn-check": "内网连通性检测",
     "open-page": "打开登录窗口",
+    "end-session": "结束任务会话",
 }
 
 
@@ -74,12 +100,30 @@ def configure_operation_log(directory: Path) -> None:
         return
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        handler = RotatingFileHandler(directory / "operations.jsonl", maxBytes=5 * 1024 * 1024,
+        handler = RotatingFileHandler(directory / OPERATION_LOG_FILE, maxBytes=5 * 1024 * 1024,
                                       backupCount=5, encoding="utf-8")
     except OSError:
         logging.getLogger("uvicorn.error").warning("无法写入本机业务日志，请检查日志目录的写入权限和磁盘空间。")
         return
     _logger.addHandler(handler)
+
+
+@contextmanager
+def pause_operation_log(directory: Path):
+    """在清理当前日志和轮转文件时暂停写入，下一条记录自动重新打开日志。"""
+    path = (directory / OPERATION_LOG_FILE).resolve()
+    handler = next(
+        (item for item in _logger.handlers if isinstance(item, RotatingFileHandler)
+         and Path(item.baseFilename).resolve() == path), None,
+    )
+    if handler is None:
+        yield
+        return
+    with handler.lock:
+        if handler.stream is not None:
+            handler.stream.close()
+            handler.stream = None
+        yield
 
 
 def bind_log_task(task_id: str) -> None:
@@ -181,6 +225,14 @@ class OperationLogMiddleware:
             return
         method, path = scope["method"], scope["path"]
         operation = _OPERATIONS.get((method, path))
+        if operation is None:
+            for pattern, description in _OPERATION_PATHS.get(method, ()):
+                if pattern.fullmatch(path):
+                    operation = description
+                    break
+        if not operation and method == "POST" and path.startswith("/api/local-storage/downloads/"):
+            if operator := DOWNLOAD_OPERATORS.get(path.rsplit("/", 1)[-1]):
+                operation = operator, "保存下载文件"
         task = _BEIJING_TASK.fullmatch(path) if method == "POST" else None
         if task and task[2] in _BEIJING_OPERATIONS:
             operation = "北京移动", _BEIJING_OPERATIONS[task[2]]
@@ -199,7 +251,8 @@ class OperationLogMiddleware:
             nonlocal status
             if message["type"] == "http.response.start":
                 status = message["status"]
-                message = {**message, "headers": [*message.get("headers", []), (b"x-request-id", trace.request_id.encode())]}
+                headers = [(key, value) for key, value in message.get("headers", []) if key.lower() != b"x-request-id"]
+                message = {**message, "headers": [*headers, (b"x-request-id", trace.request_id.encode())]}
             await send(message)
 
         _write("request.start", None, None, {})

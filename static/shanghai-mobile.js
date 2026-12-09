@@ -1,3 +1,5 @@
+import {saveWorkbenchDownload} from "/local-storage.js";
+
 const root = document.getElementById("page-shanghai");
 const $ = id => root.querySelector("#sh-" + id);
 const navigation = [...document.querySelectorAll("#shanghai-nav [data-sh-view]")];
@@ -282,12 +284,7 @@ async function exportXlsx(headers, rows, filename) {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({headers, rows, filename: filename + ".xlsx"}),
     }, {binary: true});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename + ".xlsx";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    await saveWorkbenchDownload(blob, filename + ".xlsx", "sh-mobile");
   } catch (error) {
     show("exportNotice", "导出失败。" + error.message, "error");
   }

@@ -11,8 +11,10 @@ from fastapi.responses import PlainTextResponse, RedirectResponse
 
 from app.browser import browser_manager
 from app.config import settings
+from app.core.local_storage import LocalStorageMiddleware
 from app.core.operation_log import OperationLogMiddleware, configure_operation_log, log_event
 from app.api.health import router as health_router
+from app.api.local_storage import router as local_storage_router
 from app.api.upload import router as upload_router
 from app.api.debug import router as debug_router
 from app.api.query import router as query_router
@@ -47,6 +49,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=lifespan)
+app.add_middleware(LocalStorageMiddleware)
 app.add_middleware(OperationLogMiddleware)
 
 
@@ -64,6 +67,7 @@ async def invalid_request(request: Request, exc: RequestValidationError):
 
 
 app.include_router(health_router)
+app.include_router(local_storage_router)
 app.include_router(upload_router)
 app.include_router(debug_router)
 app.include_router(query_router)

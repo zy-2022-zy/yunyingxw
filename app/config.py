@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     app_host: str = "127.0.0.1"
     app_port: int = 8000
     operation_log_dir: Path = Path(_default_profile).parent / "yunyingxw" / "logs"
+    workbench_download_dir: Path = Path(_default_profile).parent / "yunyingxw" / "downloads"
     browser_timeout_ms: int = 20_000
     browser_cdp_url: str = "http://127.0.0.1:9222"
     browser_user_data_dir: str = _default_profile
