@@ -51,7 +51,7 @@
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 <link rel="stylesheet" href="/shanghai-mobile.css">
-<link rel="stylesheet" href="/changsha-mobile.css">
+<link rel="stylesheet" href="/changsha-mobile.css?v=separate-history">
 </head>
 <body>
 <div class="shell">
@@ -584,32 +584,47 @@
     </form>
   </section>
   <div id="cs-notice" class="notice cs-notice" role="status" aria-live="polite"></div>
+  <section class="panel" id="cs-details-panel" aria-labelledby="cs-details-heading">
+    <div class="panel-head"><h2 id="cs-details-heading">报备上报详情</h2><span id="cs-detail-status" class="tag" hidden></span></div>
+    <p class="empty" id="cs-current-empty">本次尚未提交报备。</p>
+    <div id="cs-current-detail" hidden></div>
+  </section>
   <section class="panel" aria-labelledby="cs-history-heading">
     <div class="panel-head"><h2 id="cs-history-heading">最近 10 次上报</h2><button class="btn" type="button" id="cs-refresh">刷新</button></div>
+    <p class="muted cs-history-feedback" id="cs-history-feedback" role="status" hidden></p>
+    <div id="cs-history-download-feedback" class="notice cs-history-download" role="status"></div>
     <div id="cs-history" class="cs-history"></div>
   </section>
-  <section class="panel" id="cs-details-panel" aria-labelledby="cs-details-heading" hidden>
-    <div class="panel-head"><h2 id="cs-details-heading">任务详情</h2><span id="cs-detail-status" class="tag"></span></div>
-    <p class="cs-help" id="cs-detail-summary" aria-live="polite"></p>
-    <div class="table-wrap" id="cs-rows-wrap" role="region" aria-label="报备文件处理明细" tabindex="0" hidden>
-      <table><thead><tr><th scope="col">文件</th><th scope="col">状态</th><th scope="col">门户批次号</th><th scope="col">数据条数</th><th scope="col">通过 / 驳回</th><th scope="col">说明</th><th scope="col">明细</th></tr></thead><tbody id="cs-rows"></tbody></table>
+  <dialog id="cs-history-dialog" class="cs-dialog" aria-labelledby="cs-history-detail-heading">
+    <div class="panel-head">
+      <div class="cs-dialog-title"><h2 id="cs-history-detail-heading" tabindex="-1">历史报备上报详情</h2><span id="cs-history-detail-status" class="tag" hidden></span></div>
+      <form method="dialog"><button type="submit" class="btn" autofocus>关闭</button></form>
     </div>
-    <section id="cs-result-detail" class="cs-result-detail" aria-labelledby="cs-result-heading" hidden>
+    <p id="cs-history-detail-feedback" class="cs-help" role="status" hidden></p>
+    <div id="cs-history-detail" hidden></div>
+  </dialog>
+  <template id="cs-job-detail-template">
+    <p class="cs-help" data-cs-part="summary" aria-live="polite"></p>
+    <div class="table-wrap" data-cs-part="rows-wrap" role="region" aria-label="报备文件处理明细" tabindex="0" hidden>
+      <table><thead><tr><th scope="col">文件</th><th scope="col">状态</th><th scope="col">门户批次号</th><th scope="col">数据条数</th><th scope="col">通过 / 驳回</th><th scope="col">说明</th><th scope="col">明细</th></tr></thead><tbody class="cs-rows" data-cs-part="rows"></tbody></table>
+    </div>
+    <section class="cs-result-detail" data-cs-part="preview" aria-label="上报结果" hidden>
       <div class="panel-head cs-result-head">
-        <h3 id="cs-result-heading" tabindex="-1">上报结果</h3>
-        <button class="btn" type="button" id="cs-result-close">关闭明细</button>
+        <h3 data-cs-part="result-heading" tabindex="-1">上报结果</h3>
+        <button class="btn" type="button" data-cs-part="result-close">关闭明细</button>
       </div>
-      <p class="cs-help" id="cs-result-status" role="status"></p>
-      <div class="table-wrap" id="cs-port-wrap" role="region" aria-label="子端口上报结果" tabindex="0" hidden>
-        <table><thead><tr><th scope="col">子端口</th><th scope="col">签名</th><th scope="col">上报结果</th><th scope="col">失败原因</th></tr></thead><tbody id="cs-port-rows"></tbody></table>
+      <p class="cs-help" data-cs-part="result-status" role="status"></p>
+      <div class="table-wrap" data-cs-part="port-wrap" role="region" aria-label="子端口上报结果" tabindex="0" hidden>
+        <table><thead><tr><th scope="col">子端口</th><th scope="col">签名</th><th scope="col">上报结果</th><th scope="col">失败原因</th></tr></thead><tbody class="cs-port-rows" data-cs-part="port-rows"></tbody></table>
       </div>
-      <div class="actions" id="cs-result-page" aria-label="上报结果分页" hidden>
-        <button class="btn" type="button" id="cs-result-prev">上一页</button>
-        <button class="btn" type="button" id="cs-result-next">下一页</button>
+      <div class="actions" data-cs-part="result-page" aria-label="上报结果分页" hidden>
+        <button class="btn" type="button" data-cs-part="result-prev">上一页</button>
+        <button class="btn" type="button" data-cs-part="result-next">下一页</button>
       </div>
     </section>
-    <div class="actions" id="cs-result-actions"></div>
-  </section>
+    <div class="actions cs-result-actions" data-cs-part="actions"></div>
+    <div class="notice" data-cs-part="download-feedback" role="status"></div>
+  </template>
 </section>
 <section class="page" id="page-mobile-yinliu" role="tabpanel" aria-labelledby="tab-mobile-yinliu" tabindex="0">
   <header class="report-page-head"><h1>移动集团引流</h1></header>
@@ -866,7 +881,7 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/beijing-mobile.js?v=local-storage"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
-<script type="module" src="/changsha-mobile.js?v=filing-results"></script>
+<script type="module" src="/changsha-mobile.js?v=separate-history"></script>
 <script type="module" src="/shanghai-mobile.js?v=stage-tick-local-storage"></script>
 <script type="module" src="/local-storage.js"></script>
 <script type="module" src="/mobile-yinliu.js?v=pending-audit"></script>

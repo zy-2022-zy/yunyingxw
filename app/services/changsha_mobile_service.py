@@ -195,7 +195,7 @@ class ChangshaMobileService:
             if request and (kind is None or request["kind"] == kind):
                 jobs.append((request["created_at"], request_path.parent.name))
         return [
-            {key: value for key, value in self.get(job_id).items() if key not in ("rows", "artifacts", "externalChecks")}
+            {key: value for key, value in self.get(job_id).items() if key not in ("rows", "externalChecks")}
             for _, job_id in sorted(jobs, reverse=True)[:RECENT_JOB_LIMIT]
         ]
 

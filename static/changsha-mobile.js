@@ -16,13 +16,16 @@ const clock = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short",
 });
 
-const selection = { filing: "", reject: "" };
-let shownJob = "";
-let preview = null;
+const currentJobs = {};
+const saving = new Set();
+const historyDialog = byId("cs-history-dialog");
+let historyRequest = 0;
+let historySnapshot = "";
 let ready = null;
 let running = false;
 let sending = false;
 let refreshId = 0;
+let refreshing = false;
 let view = "filing";
 
 function node(tag, text, className) {
@@ -44,12 +47,18 @@ function showMessage(message, type = "info") {
 }
 
 function updateButtons() {
-  for (const button of actions) button.disabled = ready === false || sending || running;
-  const retry = byId("cs-retry");
-  if (retry) retry.disabled = ready === false || sending || running;
+  const disabled = ready === false || sending || running;
+  for (const button of actions) button.disabled = disabled;
+  for (const button of page.querySelectorAll("[data-cs-retry]")) button.disabled = disabled;
 }
 
 function showView(next, focus = false) {
+  if (view !== next) {
+    showHistoryFeedback("");
+    showDownloadFeedback(byId("cs-history-download-feedback"), "");
+    byId("cs-history").replaceChildren();
+    historySnapshot = "";
+  }
   view = next;
   byId("cs-filing").hidden = view !== "filing";
   byId("cs-reject").hidden = view !== "reject";
@@ -68,8 +77,8 @@ function showView(next, focus = false) {
   }
 }
 
-async function request(endpoint, options) {
-  const response = await fetch(base + endpoint, options);
+async function request(endpoint, options, prefix = base) {
+  const response = await fetch(prefix + endpoint, { cache: "no-store", ...options });
   const payload = await response.json().catch(() => null);
   if (response.ok && payload) return payload;
   const message = payload?.detail;
@@ -78,7 +87,57 @@ async function request(endpoint, options) {
   throw new Error(logId ? `${error}\n日志编号：${logId}` : error);
 }
 
+function showHistoryFeedback(message, failed = false) {
+  const feedback = byId("cs-history-feedback");
+  feedback.hidden = !message;
+  feedback.textContent = message;
+  feedback.classList.toggle("error", failed);
+}
+
+function showDownloadFeedback(feedback, message, type = "info") {
+  feedback.textContent = message;
+  feedback.className = message ? `notice show ${type}` : "notice";
+  if (!message) delete feedback.dataset.activeDownload;
+}
+
+async function saveResult(jobId, index, feedback) {
+  const key = `${jobId}/${index}`;
+  if (saving.has(key)) return;
+  const setDisabled = (disabled) => page.querySelectorAll(`[data-download-key="${key}"]`).forEach(button => {
+    button.disabled = disabled;
+  });
+  saving.add(key);
+  setDisabled(true);
+  feedback.dataset.activeDownload = key;
+  showDownloadFeedback(feedback, "正在保存到本机文件…");
+  try {
+    const { filename } = await request(`/downloads/changsha-mobile/${key}`, { method: "POST" }, "/api/local-storage");
+    if (feedback.dataset.activeDownload === key) {
+      showDownloadFeedback(feedback, `已保存 ${filename}。可在「本机文件 → 打开下载目录」查看。`, "success");
+    }
+  } catch (error) {
+    if (feedback.dataset.activeDownload === key) showDownloadFeedback(feedback, error.message, "error");
+  } finally {
+    saving.delete(key);
+    setDisabled(false);
+  }
+}
+
+function downloadButton(jobId, file, index, feedback, text = file.label) {
+  const button = node("button", text, "btn");
+  button.type = "button";
+  button.title = "保存 " + file.label + " 到本机文件";
+  if (text !== file.label) button.setAttribute("aria-label", text + " " + file.label);
+  button.dataset.downloadKey = `${jobId}/${index}`;
+  button.disabled = saving.has(button.dataset.downloadKey);
+  button.addEventListener("click", () => saveResult(jobId, index, feedback));
+  return button;
+}
+
 function renderHistory(jobs) {
+  const snapshot = JSON.stringify(jobs);
+  if (historySnapshot === snapshot) return;
+  historySnapshot = snapshot;
   const container = byId("cs-history");
   if (!jobs.length) {
     container.replaceChildren(node("div", view === "filing" ? "暂无正式上报记录。" : "暂无集团驳回查询记录。", "empty"));
@@ -111,9 +170,22 @@ function renderHistory(jobs) {
     const button = node("button", "查看详情", "btn");
     button.type = "button";
     button.setAttribute("aria-label", `查看${names[job.kind]} ${description} ${clock.format(new Date(job.created_at))}`);
-    button.setAttribute("aria-pressed", String(job.id === selection[view]));
+    button.setAttribute("aria-haspopup", "dialog");
     button.dataset.jobId = job.id;
-    tr.insertCell().append(button);
+    button.addEventListener("click", () => openHistory(job));
+    const controls = node("div", null, "cs-history-actions");
+    controls.append(button);
+    const files = job.artifacts ?? [];
+    const feedback = byId("cs-history-download-feedback");
+    if (files.length === 1) controls.append(downloadButton(job.id, files[0], 0, feedback, "下载结果"));
+    if (files.length > 1) {
+      const options = node("details");
+      const list = node("div", null, "cs-download-options");
+      list.append(...files.map((file, index) => downloadButton(job.id, file, index, feedback)));
+      options.append(node("summary", "下载结果", "btn"), list);
+      controls.append(options);
+    }
+    tr.insertCell().append(controls);
   }
   wrapper.append(table);
   const focused = document.activeElement?.dataset.jobId;
@@ -125,49 +197,7 @@ function counts(row) {
   return row?.succeeded == null && row?.failed == null ? "—" : `${row.succeeded ?? "—"} / ${row.failed ?? "—"}`;
 }
 
-function closeResult(focus = false) {
-  const trigger = preview && byId("cs-rows").querySelector(`[data-result-file="${preview.index}"]`);
-  preview = null;
-  byId("cs-result-detail").hidden = true;
-  if (focus) trigger?.focus({ preventScroll: true });
-}
-
-async function showResult(jobId, index, name, pageNumber = 1, focus = false) {
-  const current = { jobId, index, name, page: pageNumber };
-  preview = current;
-  byId("cs-result-detail").hidden = false;
-  byId("cs-result-heading").textContent = name + " · 上报结果";
-  byId("cs-result-status").textContent = "正在读取上报明细…";
-  byId("cs-port-wrap").hidden = true;
-  byId("cs-result-page").hidden = true;
-  if (focus) byId("cs-result-heading").focus();
-  try {
-    const result = await request(`/jobs/${jobId}/results/${index}?page=${pageNumber}`);
-    if (current !== preview) return;
-    byId("cs-port-rows").replaceChildren(...result.rows.map((row) => {
-      const tr = node("tr");
-      tr.insertCell().textContent = row.port ?? "—";
-      tr.insertCell().textContent = row.signature ?? "—";
-      tr.insertCell().append(node("span", row.result, row.result === "失败" ? "tag red" : "tag green"));
-      tr.insertCell().textContent = row.reason ?? "—";
-      return tr;
-    }));
-    byId("cs-port-wrap").hidden = !result.rows.length;
-    byId("cs-result-page").hidden = pageNumber === 1 && !result.has_more;
-    byId("cs-result-prev").disabled = pageNumber === 1;
-    byId("cs-result-next").disabled = !result.has_more;
-    byId("cs-result-status").textContent = result.rows.length ? `第 ${result.page} 页 · ${result.rows.length} 条` : "该页暂无记录。";
-  } catch (error) {
-    if (current === preview) byId("cs-result-status").textContent = error.message;
-  }
-}
-
-function renderDetail(job) {
-  if (shownJob !== job.id) closeResult();
-  shownJob = job.id;
-  byId("cs-details-panel").hidden = false;
-  byId("cs-details-heading").textContent = names[job.kind] + "详情";
-  byId("cs-detail-status").replaceWith(Object.assign(statusTag(job.status), { id: "cs-detail-status" }));
+function detailSummary(job) {
   const summary = [];
   if (job.status === "running") summary.push(job.message || "正在启动任务。");
   const start = job.range?.start ?? job.start;
@@ -182,59 +212,170 @@ function renderDetail(job) {
   if (job.error) summary.push(job.error);
   if (job.request_id) summary.push(`日志编号：${job.request_id}`);
   if (job.externalChecks?.length) summary.push(`需由门户或主数据核验：${job.externalChecks.join("；")}`);
-  const message = summary.join("\n");
-  if (byId("cs-detail-summary").textContent !== message) byId("cs-detail-summary").textContent = message;
-  byId("cs-rows-wrap").hidden = !job.rows?.length;
-  byId("cs-rows").replaceChildren(...(job.rows ?? []).map((row) => {
-    const tr = node("tr");
-    tr.insertCell().textContent = row.name;
-    const status = row.failed > 0 && row.status === "COMPLETED"
-      ? row.succeeded === 0 ? "allRejected" : "rejected" : row.status;
-    tr.insertCell().append(statusTag(status));
-    tr.insertCell().textContent = row.batchId ?? "—";
-    tr.insertCell().textContent = row.count ?? "—";
-    tr.insertCell().textContent = counts(row);
-    tr.insertCell().textContent = row.error ?? "—";
-    const action = tr.insertCell();
-    if (row.resultFile != null) {
-      const button = node("button", "查看上报结果", "btn");
-      button.type = "button";
-      button.dataset.resultFile = row.resultFile;
-      button.addEventListener("click", () => showResult(job.id, row.resultFile, row.name, 1, true));
-      action.append(button);
-    }
-    return tr;
-  }));
-  const links = job.artifacts.map((file) => {
-    const link = node("a", file.label, "btn");
-    link.href = file.url;
-    link.download = "";
-    return link;
-  });
-  if (job.can_retry) {
-    const retry = node("button", "继续原任务", "btn primary");
-    retry.id = "cs-retry";
-    retry.type = "button";
-    retry.addEventListener("click", () => startJob(`/jobs/${job.id}/retry`, { method: "POST" }));
-    links.push(retry);
-  }
-  if (job.kind === "reject" && job.batchId && job.status === "failed") {
-    const resume = node("button", "填写原批次号", "btn");
-    resume.type = "button";
-    resume.addEventListener("click", () => {
-      showView("reject", true);
-      byId("cs-start").value = start ?? "";
-      byId("cs-end").value = end ?? "";
-      byId("cs-batch").value = job.batchId;
-    });
-    links.push(resume);
-  }
-  byId("cs-result-actions").replaceChildren(...links);
-  updateButtons();
+  return summary.join("\n");
 }
 
-async function refresh(id = selection[view]) {
+function createDetail(container, heading, badge, prefix = "") {
+  container.append(byId("cs-job-detail-template").content.cloneNode(true));
+  const part = (name) => container.querySelector(`[data-cs-part="${name}"]`);
+  const downloadFeedback = part("download-feedback");
+  let shownJob = "";
+  let preview = null;
+
+  function closeResult(focus = false) {
+    const trigger = preview && part("rows").querySelector(`[data-result-file="${preview.index}"]`);
+    preview = null;
+    part("preview").hidden = true;
+    if (focus) trigger?.focus({ preventScroll: true });
+  }
+
+  async function showResult(jobId, index, name, pageNumber = 1) {
+    const current = { jobId, index, name, page: pageNumber };
+    preview = current;
+    part("preview").hidden = false;
+    part("result-heading").textContent = name + " · 上报结果";
+    part("result-status").textContent = "正在读取上报明细…";
+    part("port-wrap").hidden = true;
+    part("result-page").hidden = true;
+    part("result-heading").focus();
+    try {
+      const result = await request(`/jobs/${jobId}/results/${index}?page=${pageNumber}`);
+      if (current !== preview) return;
+      part("port-rows").replaceChildren(...result.rows.map((row) => {
+        const tr = node("tr");
+        tr.insertCell().textContent = row.port ?? "—";
+        tr.insertCell().textContent = row.signature ?? "—";
+        tr.insertCell().append(node("span", row.result, row.result === "失败" ? "tag red" : "tag green"));
+        tr.insertCell().textContent = row.reason ?? "—";
+        return tr;
+      }));
+      part("port-wrap").hidden = !result.rows.length;
+      part("result-page").hidden = pageNumber === 1 && !result.has_more;
+      part("result-prev").disabled = pageNumber === 1;
+      part("result-next").disabled = !result.has_more;
+      part("result-status").textContent = result.rows.length ? `第 ${result.page} 页 · ${result.rows.length} 条` : "该页暂无记录。";
+    } catch (error) {
+      if (current === preview) part("result-status").textContent = error.message;
+    }
+  }
+
+  function clear() {
+    shownJob = "";
+    badge.hidden = true;
+    container.hidden = true;
+    closeResult();
+    showDownloadFeedback(downloadFeedback, "");
+  }
+
+  function render(job) {
+    if (shownJob !== job.id) clear();
+    shownJob = job.id;
+    container.hidden = false;
+    heading.textContent = prefix + names[job.kind] + "详情";
+    const [label, color] = statuses[job.status] ?? ["未知", ""];
+    badge.hidden = false;
+    badge.textContent = label;
+    badge.className = `tag ${color}`;
+    const message = detailSummary(job);
+    if (part("summary").textContent !== message) part("summary").textContent = message;
+    part("rows-wrap").hidden = !job.rows?.length;
+    part("rows").replaceChildren(...(job.rows ?? []).map((row) => {
+      const tr = node("tr");
+      tr.insertCell().textContent = row.name;
+      const status = row.failed > 0 && row.status === "COMPLETED"
+        ? row.succeeded === 0 ? "allRejected" : "rejected" : row.status;
+      tr.insertCell().append(statusTag(status));
+      tr.insertCell().textContent = row.batchId ?? "—";
+      tr.insertCell().textContent = row.count ?? "—";
+      tr.insertCell().textContent = counts(row);
+      tr.insertCell().textContent = row.error ?? "—";
+      const action = tr.insertCell();
+      if (row.resultFile != null) {
+        const button = node("button", "查看上报结果", "btn");
+        button.type = "button";
+        button.dataset.resultFile = row.resultFile;
+        button.addEventListener("click", () => showResult(job.id, row.resultFile, row.name));
+        action.append(button);
+      }
+      return tr;
+    }));
+    const resultActions = job.artifacts.map((file, index) => downloadButton(job.id, file, index, downloadFeedback));
+    if (job.can_retry) {
+      const retry = node("button", "继续原任务", "btn primary");
+      retry.dataset.csRetry = "";
+      retry.type = "button";
+      retry.addEventListener("click", () => startJob(`/jobs/${job.id}/retry`, { method: "POST" }));
+      resultActions.push(retry);
+    }
+    if (job.kind === "reject" && job.batchId && job.status === "failed") {
+      const resume = node("button", "填写原批次号", "btn");
+      resume.type = "button";
+      resume.addEventListener("click", () => {
+        if (historyDialog.open) historyDialog.close();
+        byId("cs-start").value = job.range?.start ?? job.start ?? "";
+        byId("cs-end").value = job.range?.end ?? job.end ?? "";
+        byId("cs-batch").value = job.batchId;
+        byId("cs-batch").focus();
+      });
+      resultActions.push(resume);
+    }
+    part("actions").replaceChildren(...resultActions);
+    updateButtons();
+  }
+
+  part("result-close").addEventListener("click", () => closeResult(true));
+  for (const [name, offset] of [["result-prev", -1], ["result-next", 1]]) {
+    part(name).addEventListener("click", () => {
+      if (preview) showResult(preview.jobId, preview.index, preview.name, preview.page + offset);
+    });
+  }
+  return { render, clear };
+}
+
+const currentHeading = byId("cs-details-heading");
+const currentDetail = createDetail(byId("cs-current-detail"), currentHeading, byId("cs-detail-status"));
+const historyHeading = byId("cs-history-detail-heading");
+const historyDetail = createDetail(byId("cs-history-detail"), historyHeading, byId("cs-history-detail-status"), "历史");
+
+function renderCurrent() {
+  const job = currentJobs[view];
+  const empty = byId("cs-current-empty");
+  empty.hidden = Boolean(job);
+  if (job) {
+    currentDetail.render(job);
+  } else {
+    currentDetail.clear();
+    currentHeading.textContent = view === "filing" ? "报备上报详情" : "集团驳回查询详情";
+    empty.textContent = view === "filing" ? "本次尚未提交报备。" : "本次尚未执行集团驳回查询。";
+  }
+}
+
+async function openHistory(entry) {
+  const token = ++historyRequest;
+  const feedback = byId("cs-history-detail-feedback");
+  historyDetail.clear();
+  historyHeading.textContent = "历史" + names[entry.kind] + "详情";
+  feedback.hidden = false;
+  feedback.textContent = "正在读取任务详情…";
+  if (!historyDialog.open) historyDialog.showModal();
+  try {
+    const job = await request(`/jobs/${entry.id}`);
+    if (token !== historyRequest || !historyDialog.open) return;
+    historyDetail.render(job);
+    feedback.hidden = true;
+  } catch (error) {
+    if (token === historyRequest && historyDialog.open) feedback.textContent = error.message;
+  }
+}
+
+async function refresh(manual = false) {
   const token = ++refreshId;
+  const button = byId("cs-refresh");
+  if (!manual && refreshing) showHistoryFeedback("");
+  refreshing = true;
+  button.disabled = manual;
+  button.textContent = manual ? "刷新中…" : "刷新";
+  if (manual) showHistoryFeedback("正在刷新记录…");
   try {
     const { ready: available, jobs, running: active } = await request(`/jobs?kind=${view}`);
     if (token !== refreshId) return;
@@ -242,33 +383,55 @@ async function refresh(id = selection[view]) {
     if (available && ready === false) showMessage("");
     ready = available;
     running = active;
-    selection[view] = id || jobs[0]?.id || "";
     renderHistory(jobs);
     updateButtons();
-    if (selection[view]) {
-      const job = await request(`/jobs/${selection[view]}`);
-      if (token === refreshId) renderDetail(job);
+    if (manual) showHistoryFeedback(`已刷新，共 ${jobs.length} 条记录。`);
+    const current = currentJobs[view];
+    if (current?.status === "running") {
+      const job = await request(`/jobs/${current.id}`);
+      if (token === refreshId && currentJobs[view] === current) {
+        currentJobs[view] = job;
+        renderCurrent();
+      }
     }
   } catch (error) {
-    if (token === refreshId) showMessage(error.message, "error");
+    if (token === refreshId) {
+      if (manual) showHistoryFeedback(error.message, true);
+      else showMessage(error.message, "error");
+    }
+  } finally {
+    if (token === refreshId) {
+      refreshing = false;
+      button.disabled = false;
+      button.textContent = "刷新";
+    }
   }
 }
 
 async function startJob(endpoint, options) {
   if (sending || running) return;
+  const historyToken = historyDialog.open ? historyRequest : null;
   sending = true;
   updateButtons();
   showMessage("正在创建任务…");
   try {
     const job = await request(endpoint, options);
     const jobView = job.kind === "reject" ? "reject" : "filing";
-    selection[jobView] = job.id;
+    currentJobs[jobView] = job;
     running = job.status === "running";
     showMessage("");
-    if (view === jobView) renderDetail(job);
+    if (historyDialog.open && historyToken === historyRequest) historyDialog.close();
+    if (view === jobView) renderCurrent();
     await refresh();
   } catch (error) {
-    showMessage(error.message, "error");
+    if (historyDialog.open && historyToken === historyRequest) {
+      showMessage("");
+      const feedback = byId("cs-history-detail-feedback");
+      feedback.hidden = false;
+      feedback.textContent = error.message;
+    } else {
+      showMessage(error.message, "error");
+    }
   } finally {
     sending = false;
     updateButtons();
@@ -301,25 +464,21 @@ forms[1].addEventListener("submit", (event) => {
 
 for (const button of document.querySelectorAll("[data-cs-view]")) {
   button.addEventListener("click", () => {
-    byId("cs-details-panel").hidden = true;
-    closeResult();
+    if (historyDialog.open) historyDialog.close();
     showView(button.dataset.csView, true);
+    renderCurrent();
     refresh();
   });
 }
-byId("cs-result-close").addEventListener("click", () => closeResult(true));
-for (const [id, offset] of [["cs-result-prev", -1], ["cs-result-next", 1]]) {
-  byId(id).addEventListener("click", () => {
-    if (preview) showResult(preview.jobId, preview.index, preview.name, preview.page + offset, true);
-  });
-}
-byId("cs-history").addEventListener("click", (event) => {
-  const id = event.target.closest("[data-job-id]")?.dataset.jobId;
-  if (id) refresh(id);
+historyDialog.addEventListener("close", () => {
+  if (historyDialog.open) return;
+  historyRequest++;
+  historyDetail.clear();
 });
-byId("cs-refresh").addEventListener("click", () => refresh());
+byId("cs-refresh").addEventListener("click", () => refresh(true));
 page.addEventListener("changsha-tab-shown", () => { showView(view); refresh(); });
 if (page.classList.contains("active")) { showView(view); refresh(); }
 setInterval(() => {
-  if (running && !sending && page.classList.contains("active")) refresh();
+  const needsPoll = running || currentJobs[view]?.status === "running";
+  if (needsPoll && !sending && !refreshing && page.classList.contains("active")) refresh();
 }, 3000);

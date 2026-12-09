@@ -32,6 +32,7 @@ _OPERATION_PATHS = {
     "POST": (
         (re.compile(r"/api/mobile-yinliu/imports/[^/]+/query"), ("移动集团引流", "按上传记录查询")),
         (re.compile(r"/api/changsha-mobile/jobs/[^/]+/retry"), ("长沙移动", "继续上报任务")),
+        (re.compile(r"/api/local-storage/downloads/changsha-mobile/[^/]+/\d+"), ("长沙移动", "保存下载文件")),
     ),
 }
 DOWNLOAD_OPERATORS = {
