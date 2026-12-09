@@ -147,7 +147,10 @@ async def gxd_batch_import(
                 status_code=502, detail="广西电信引流报备任务执行失败：" + str(exc)[:400]
             ) from exc
 
-    if not rows:
+    # 校验不通过**绝不能写台账** —— 筛出来的可能混了站点的历史记录
+    # （实测踩过：上传 1 行，台账多了 3 条 7/8/9 月的历史数据）。
+    if not rows or not result.get("可登记"):
+        reason = result.get("校验结论") or "没在页面上筛出本批新增行"
         return {
             "operator": OPERATOR_ID,
             "operator_name": OPERATOR_NAME,
@@ -157,7 +160,7 @@ async def gxd_batch_import(
             "summary": _overview(),
             "ledger": {"文件名": filename, "明细数": 0},
             "message": (
-                "导入已提交，但没在页面上筛出本批新增行，台账未登记。"
+                f"导入已提交到站点，但**台账未登记**：{reason} "
                 "请人工到站点核对这批数据是否真的导进去了。"
             ),
         }

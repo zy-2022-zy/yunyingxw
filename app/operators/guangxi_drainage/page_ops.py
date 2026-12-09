@@ -493,15 +493,45 @@ async def upload_and_submit(
         page.remove_listener("download", _on_download)
 
 
-async def read_watermark(frame: Frame) -> str:
-    """读表格第一行的入库时间，作为「导入前水位线」。
+def max_create_time(rows: list[dict[str, str]]) -> str:
+    """取一批行里**最大**的入库时间（纯计算，同步）。
 
-    表格按入库时间倒序，第一行就是最新那条。空表返回空串。
+    抽出来是为了能脱离浏览器单测 —— 水位线算法错一次就会把
+    站点的历史数据全塞进台账，必须有回归测试盯着。
+
+    取最大值而不是第一行：引流页表格按入库时间**正序**，
+    集团实名页是倒序，取最大值两边都对。
     """
-    rows = await read_table_rows(frame, DRAINAGE_COLUMNS)
-    if not rows:
+    times = [
+        str(r.get("入库时间") or "").strip()
+        for r in rows
+        if str(r.get("入库时间") or "").strip()
+    ]
+    if not times:
         return ""
-    return str(rows[0].get("入库时间") or "").strip()
+    # `YYYY-MM-DD HH:MM:SS` 格式，字典序比较等价于时间比较
+    return max(times)
+
+
+async def read_watermark(frame: Frame, read_all: bool = True) -> str:
+    """读表格里的**最大**入库时间，作为「导入前水位线」。
+
+    ⚠️ 实测：引流页表格按入库时间**正序**排列（第一行是最旧的 2026-07-31），
+    和集团实名页（倒序，第一行是最新）**相反**。
+
+    所以这里取所有行里**最大**的入库时间，而不是第一行 ——
+    靠「第一行是最新」这个假设取水位线，会拿到最旧那条，
+    导致「入库时间 > 水位线」把站点上全部历史数据都当成本批新增
+    （实测：上传 1 行，台账多了 3 条 7/8/9 月的历史记录）。
+
+    ``read_all=True`` 时翻全表取最大值 —— 历史数据超过一页（pageSize=10）
+    时，最新那条可能在最后一页，只看当前页会取到偏旧的值。
+    """
+    if read_all:
+        rows = await read_all_rows(frame)
+    else:
+        rows = await read_table_rows(frame, DRAINAGE_COLUMNS)
+    return max_create_time(rows)
 
 
 def filter_new_rows(rows: list[dict[str, str]], watermark: str) -> list[dict[str, str]]:
@@ -509,6 +539,9 @@ def filter_new_rows(rows: list[dict[str, str]], watermark: str) -> list[dict[str
 
     水位线为空（导入前表格是空的）时，全部行都算新增。
     入库时间是 `YYYY-MM-DD HH:MM:SS` 格式，字典序比较等价于时间比较。
+
+    ⚠️ 只能筛掉「比水位线旧」的记录，**挡不住同秒或更早导入的其它批次** ——
+    所以 ``import_and_collect`` 里还有一道「新增条数 == 总数增量」的交叉校验。
     """
     if not watermark:
         return list(rows)
@@ -576,19 +609,32 @@ async def import_and_collect(
     result["新增行数"] = len(new_rows)
     result["期望新增"] = max(total_after - total_before, 0)
 
-    # 交叉校验：实际新增条数应当等于总数增量。对不上说明筛选漏了或没读够
+    # 交叉校验：实际新增条数必须**严格等于**总数增量。
+    # 对不上就说明水位线筛错了（漏了本批，或者把历史数据当成了本批）——
+    # 这时**不能把数据写进台账**，否则台账里会混进站点的历史记录
+    # （实测踩过：上传 1 行，台账多了 3 条 7/8/9 月的历史数据）。
     expected = result["期望新增"]
-    if expected and len(new_rows) != expected:
+    if expected == 0:
         result["校验结论"] = (
-            f"警告：新增 {len(new_rows)} 行，但总数只涨了 {expected}。"
-            "可能有同秒导入的记录被水位线漏掉，请人工核对。"
+            "导入后总数没变：站点可能没导进去，或这批数据全是重复记录被站点拒收。"
+            "台账不登记，请人工到站点核对。"
         )
+        result["可登记"] = False
         logger.warning(result["校验结论"])
-    elif expected == 0:
-        result["校验结论"] = "警告：导入后总数没变，导入可能没生效"
+    elif len(new_rows) != expected:
+        result["校验结论"] = (
+            f"校验不通过：按水位线筛出 {len(new_rows)} 行，但站点总数只涨了 {expected} 行。"
+            "两者不一致，说明筛出来的不是本批数据（可能混入了历史记录，"
+            "或同秒导入的记录被水位线漏掉）。台账不登记，请人工到站点核对。"
+        )
+        result["可登记"] = False
+        result["筛出的入库时间"] = sorted(
+            {str(r.get("入库时间") or "") for r in new_rows}
+        )
         logger.warning(result["校验结论"])
     else:
         result["校验结论"] = f"正常：新增 {len(new_rows)} 行"
+        result["可登记"] = True
         logger.info(result["校验结论"])
 
     return new_rows, result

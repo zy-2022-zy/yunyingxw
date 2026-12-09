@@ -230,16 +230,56 @@ check("同端口同模板 → 覆盖不新增", len(entry["明细"]) == 2)
 lg.upsert_record(entry, row(子端口号="P1", 模板名称="模板A", 状态="审核失败"))
 check("状态变了 → 追加历史", len(entry["明细"][0].get("状态历史", [])) >= 2)
 
-print("\n=== 8. 水位线筛选 ===")
-rows = [
-    row(子端口号="P1", 入库时间="2026-12-09 12:00:00"),
-    row(子端口号="P2", 入库时间="2026-12-09 11:00:00"),
-    row(子端口号="P3", 入库时间="2026-12-09 10:00:00"),
+print("\n=== 8. 水位线筛选（表格正序，回归测试）===")
+# ⚠️ 实测：引流页表格按入库时间**正序**（第一行最旧），集团实名是倒序。
+#    水位线必须取**最大值**，取第一行会把全部历史数据当成本批新增
+#    （实测踩过：上传 1 行，台账多了 3 条 7/8/9 月的历史记录）。
+history = [
+    row(子端口号="H1", 入库时间="2026-07-31 16:21:58"),
+    row(子端口号="H2", 入库时间="2026-08-12 15:50:31"),
+    row(子端口号="H3", 入库时间="2026-09-22 14:09:18"),
+    row(子端口号="H4", 入库时间="2026-11-11 14:24:26"),
 ]
-new = po.filter_new_rows(rows, "2026-12-09 11:00:00")
-check("水位线筛出 1 条", len(new) == 1, str(len(new)))
-check("筛出的是最新的", new[0]["子端口号"] == "P1")
-check("水位线为空 → 全算新增", len(po.filter_new_rows(rows, "")) == 3)
+mine = row(子端口号="MINE", 入库时间="2026-12-09 11:34:21")
+after = history + [mine]  # 导入后全表（正序：最旧在前）
+
+# 旧算法：第一行
+old_wm = str(history[0]["入库时间"])
+check("旧算法取第一行 = 最旧的", old_wm == "2026-07-31 16:21:58")
+check("旧算法会把历史当新增（复现 bug）",
+      len(po.filter_new_rows(after, old_wm)) == 4,
+      f"筛出 {len(po.filter_new_rows(after, old_wm))} 行")
+
+# 新算法：最大值（用抽出来的纯函数，和页面读的是同一个实现）
+new_wm = po.max_create_time(history)
+check("新算法取最大 = 最新的", new_wm == "2026-11-11 14:24:26")
+new_rows = po.filter_new_rows(after, new_wm)
+check("新算法只筛出本批 1 行", len(new_rows) == 1, f"筛出 {len(new_rows)} 行")
+check("新算法筛出的就是我的那行", new_rows[0]["子端口号"] == "MINE")
+
+# 正序倒序都成立（纯函数不看顺序）
+check("倒序输入也取到同一个最大值",
+      po.max_create_time(list(reversed(history))) == new_wm)
+check("倒序表格也能正确筛出", len(po.filter_new_rows(list(reversed(after)), new_wm)) == 1)
+
+# 交叉校验能拦住旧算法
+expected = len(after) - len(history)
+check("交叉校验：筛出数 == 总数增量",
+      len(new_rows) == expected == 1,
+      f"筛出 {len(new_rows)} / 增量 {expected}")
+check("交叉校验能拦住旧算法",
+      len(po.filter_new_rows(after, old_wm)) != expected,
+      "旧算法筛出 4 != 增量 1，应被拒绝登记")
+
+# 水位线为空（导入前表格空）
+check("水位线为空 → 全算新增", len(po.filter_new_rows(after, "")) == 5)
+
+# 空时间不参与最大值
+check("空时间被过滤",
+      po.max_create_time([row(入库时间=""), row(入库时间="2026-11-11 14:24:26")])
+      == "2026-11-11 14:24:26")
+check("全空 → 水位线空串", po.max_create_time([row(入库时间=""), row(入库时间="")]) == "")
+check("空列表 → 水位线空串", po.max_create_time([]) == "")
 
 print("\n=== 9. 复用实名工具 ===")
 from app.operators.guangxi_telecom import page_ops as gx_po  # noqa: E402
