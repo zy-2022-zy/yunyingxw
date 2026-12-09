@@ -1,32 +1,49 @@
 const byId = (id) => document.getElementById(id);
 const page = byId("page-changsha");
 const base = "/api/changsha-mobile";
-const forms = [byId("cs-filing-form"), byId("cs-reject-form")];
+const forms = [byId("cs-filing-form"), byId("cs-reject-form"), byId("cs-import-result-form")];
 const actions = forms.flatMap((form) => [...form.querySelectorAll('button[type="submit"]')]);
-const names = { precheck: "本地预检", filing: "报备上报", reject: "集团驳回查询" };
+const names = { precheck: "本地预检", filing: "报备上报", reject: "集团驳回导出", reject_list: "集团驳回查询", import_result: "批次补查" };
+const historyNames = { filing: "上报", reject: "驳回查询" };
+const filingTypes = { STANDARD: "普短 / 视频短信", "5G": "5G 短信" };
 const statuses = {
   running: ["执行中", "blue"], pending: ["门户处理中", "orange"], completed: ["已完成", "green"],
   partial: ["有异常明细", "orange"], failed: ["执行失败", "red"],
   PRECHECKED: ["校验通过", "green"], VALIDATION_FAILED: ["校验失败", "red"],
   COMPLETED: ["已处理", "green"], PROCESSING: ["门户处理中", "orange"], SUBMITTED: ["已提交", "blue"],
   SKIPPED: ["已复用结果", "blue"], FAILED: ["处理失败", "red"], PENDING: ["待提交", "orange"],
-  rejected: ["有驳回", "orange"], allRejected: ["全部驳回", "red"],
+  rejected: ["部分导入失败", "orange"], allRejected: ["全部导入失败", "red"],
+};
+const portalStatusMessages = {
+  closed: "长沙门户窗口未打开。",
+  checking: "正在检查长沙门户登录状态…",
+  login_required: "请在打开的长沙门户窗口完成登录。",
+  expired: "长沙门户登录已失效或已退出，请重新登录后继续。",
+  signed_in: "长沙门户已登录，查询会复用当前窗口。",
+  unknown: "暂时无法读取长沙门户的登录状态。",
 };
 const clock = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short",
 });
 
 const currentJobs = {};
+const connection = { ready: null, running: false };
 const saving = new Set();
 const historyDialog = byId("cs-history-dialog");
 let historyRequest = 0;
 let historySnapshot = "";
-let ready = null;
-let running = false;
 let sending = false;
 let refreshId = 0;
 let refreshing = false;
 let view = "filing";
+let queryMode = "automation";
+let portalSessionJob;
+let portalState = "checking";
+let checkingPortalState = false;
+
+function jobKey(section = view, mode = queryMode) {
+  return `${section}/${mode}`;
+}
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -47,22 +64,65 @@ function showMessage(message, type = "info") {
 }
 
 function updateButtons() {
-  const disabled = ready === false || sending || running;
-  for (const button of actions) button.disabled = disabled;
-  for (const button of page.querySelectorAll("[data-cs-retry]")) button.disabled = disabled;
+  for (const button of actions) {
+    const mode = queryMode;
+    const { ready, running } = connection;
+    button.disabled = ready === false || (mode === "api" && (ready !== true || button.value === "filing")) || running || sending;
+  }
+  for (const button of page.querySelectorAll("[data-cs-retry]")) {
+    button.disabled = connection.ready === false || connection.running || sending;
+  }
+  byId("cs-open-portal").disabled = connection.ready !== true || connection.running || sending;
+}
+
+function showModeStatus() {
+  const status = byId("cs-mode-status");
+  const apiMode = queryMode === "api";
+  const openPortal = byId("cs-open-portal");
+  openPortal.hidden = !apiMode;
+  openPortal.textContent = portalState === "expired" ? "重新登录长沙门户" : "打开长沙门户";
+  byId("cs-filing-api-help").hidden = !apiMode;
+  byId("cs-failure-export-field").hidden = !apiMode;
+  byId("cs-failure-export").disabled = !apiMode;
+  byId("cs-failure-download").textContent = apiMode ? "生成或续查失败明细" : "查询并下载失败明细";
+  const sessionError = portalState !== "signed_in" && portalSessionJob?.status === "failed" ? portalSessionJob.error : "";
+  const sessionProgress = portalSessionJob?.status === "running" && portalState === "closed" ? portalSessionJob.message : "";
+  status.classList.toggle("error", connection.ready === false || (apiMode && Boolean(sessionError || portalState === "expired")));
+  status.textContent = connection.ready === false
+    ? connection.error
+    : connection.ready === null ? "正在检查长沙移动运行环境…"
+      : queryMode === "automation" ? "登录长沙门户后，按页面流程处理。"
+        : sessionError || sessionProgress || portalStatusMessages[portalState] || portalStatusMessages.unknown;
+}
+
+async function refreshPortalSession() {
+  if (queryMode !== "api" || checkingPortalState) return;
+  checkingPortalState = true;
+  try {
+    portalState = (await request("/session")).state;
+  } catch {
+    portalState = "unknown";
+  } finally {
+    checkingPortalState = false;
+    showModeStatus();
+  }
+}
+
+function resetHistory() {
+  showHistoryFeedback("");
+  showDownloadFeedback(byId("cs-history-download-feedback"), "");
+  byId("cs-history").replaceChildren();
+  historySnapshot = "";
 }
 
 function showView(next, focus = false) {
-  if (view !== next) {
-    showHistoryFeedback("");
-    showDownloadFeedback(byId("cs-history-download-feedback"), "");
-    byId("cs-history").replaceChildren();
-    historySnapshot = "";
-  }
+  if (view !== next) resetHistory();
   view = next;
   byId("cs-filing").hidden = view !== "filing";
   byId("cs-reject").hidden = view !== "reject";
-  byId("cs-history-heading").textContent = view === "filing" ? "最近 10 次上报" : "最近 10 次驳回查询";
+  byId("cs-history-heading").textContent = "最近 10 次" + historyNames[view];
+  showModeStatus();
+  updateButtons();
   for (const button of document.querySelectorAll("[data-cs-view]")) {
     const current = button.dataset.csView === view;
     button.classList.toggle("active", current);
@@ -140,7 +200,7 @@ function renderHistory(jobs) {
   historySnapshot = snapshot;
   const container = byId("cs-history");
   if (!jobs.length) {
-    container.replaceChildren(node("div", view === "filing" ? "暂无正式上报记录。" : "暂无集团驳回查询记录。", "empty"));
+    container.replaceChildren(node("div", `暂无${historyNames[view]}记录。`, "empty"));
     return;
   }
   const wrapper = node("div", null, "table-wrap");
@@ -149,9 +209,8 @@ function renderHistory(jobs) {
   wrapper.setAttribute("aria-labelledby", "cs-history-heading");
   const table = node("table");
   const header = table.createTHead().insertRow();
-  const columns = view === "filing"
-    ? ["报备文件", "上报时间", "状态", "通过 / 驳回", "操作"]
-    : ["查询条件", "查询时间", "状态", "导出条数", "操作"];
+  const columns = view === "filing" ? ["报备文件", "报备类型", "上报时间", "状态", "通过 / 导入失败", "操作"]
+    : ["查询条件", "查询时间", "状态", "结果条数", "操作"];
   for (const text of columns) {
     const column = node("th", text);
     column.scope = "col";
@@ -164,9 +223,11 @@ function renderHistory(jobs) {
       ? (job.files[0] ?? "—") + (job.files.length > 1 ? ` 等 ${job.files.length} 个文件` : "")
       : job.start ? `${job.start} 至 ${job.end}` : job.batchId ?? "批次续查";
     tr.insertCell().textContent = description;
+    if (view === "filing") tr.insertCell().textContent = filingTypes[job.filingType] ?? "—";
     tr.insertCell().textContent = clock.format(new Date(job.created_at));
     tr.insertCell().append(statusTag(job.status));
-    tr.insertCell().textContent = job.kind === "filing" ? counts(job.filingSummary) : job.summary?.actualRows ?? "—";
+    tr.insertCell().textContent = job.kind === "filing" ? counts(job.filingSummary)
+      : job.kind === "import_result" ? counts(job.importResult) : job.queryTotal ?? job.summary?.actualRows ?? "—";
     const button = node("button", "查看详情", "btn");
     button.type = "button";
     button.setAttribute("aria-label", `查看${names[job.kind]} ${description} ${clock.format(new Date(job.created_at))}`);
@@ -202,13 +263,29 @@ function detailSummary(job) {
   if (job.status === "running") summary.push(job.message || "正在启动任务。");
   const start = job.range?.start ?? job.start;
   const end = job.range?.end ?? job.end;
-  if (start) summary.push(`驳回时间 ${start} 至 ${end}`);
-  if (job.batchId) summary.push(`${job.kind === "reject" ? "门户批次号" : "本地批次"} ${job.batchId}`);
+  if (start) {
+    const dateLabel = job.queryBasis === "created" || job.portType === "5g" ? "门户创建时间"
+      : job.kind === "reject" ? "原查询日期" : "驳回时间";
+    summary.push(`${dateLabel} ${start} 至 ${end}`);
+  }
+  if (job.filingType) summary.push(`报备类型 ${filingTypes[job.filingType] ?? "—"}`);
+  if (job.batchId) summary.push(`${job.kind === "filing" ? "本地批次" : "门户批次号"} ${job.batchId}`);
+  if (job.importResult) {
+    const result = job.importResult;
+    summary.push(`${result.taskName} · ${result.status} · 共 ${result.total ?? "—"} 条，通过 ${result.succeeded ?? "—"} 条，失败 ${result.failed ?? "—"} 条。`);
+  }
+  if (job.failureExportBatchId) summary.push(`失败明细导出批次号 ${job.failureExportBatchId}`);
+  if (job.rejectPage) {
+    const result = job.rejectPage;
+    summary.push(`门户共 ${result.total} 条，第 ${result.page} 页，当前页 ${result.records.length} 条。`);
+  }
   if (job.summary) summary.push(`共 ${job.summary.actualRows} 条，工作表「${job.summary.sheet}」。`);
   if (job.passed != null) summary.push(`共 ${job.total} 个文件，校验通过 ${job.passed} 个，失败 ${job.failed} 个。`);
   if (job.completed != null) summary.push(`共 ${job.total} 个文件，已处理 ${job.completed} 个，复用 ${job.skipped} 个，处理失败 ${job.failed} 个。`);
-  if (job.filingSummary) summary.push(`已出结果：通过 ${job.filingSummary.succeeded} 条，驳回 ${job.filingSummary.failed} 条。`);
-  if (job.status === "pending") summary.push("门户仍在处理。可点击「继续原任务」按原批次查询。");
+  if (job.filingSummary) summary.push(`已出结果：通过 ${job.filingSummary.succeeded} 条，导入失败 ${job.filingSummary.failed} 条。`);
+  if (job.status === "pending") summary.push(job.kind === "import_result"
+    ? "门户仍在处理，可按同一批次号再次查询。"
+    : "门户仍在处理。可点击「继续原任务」按原批次查询。");
   if (job.error) summary.push(job.error);
   if (job.request_id) summary.push(`日志编号：${job.request_id}`);
   if (job.externalChecks?.length) summary.push(`需由门户或主数据核验：${job.externalChecks.join("；")}`);
@@ -278,6 +355,19 @@ function createDetail(container, heading, badge, prefix = "") {
     badge.className = `tag ${color}`;
     const message = detailSummary(job);
     if (part("summary").textContent !== message) part("summary").textContent = message;
+    const rejectPage = job.rejectPage;
+    const rejectWrap = part("reject-wrap");
+    rejectWrap.hidden = !rejectPage?.records.length;
+    if (rejectPage?.records.length) {
+      const table = node("table");
+      const header = table.createTHead().insertRow();
+      header.append(...rejectPage.columns.map(column => node("th", column)));
+      const body = table.createTBody();
+      for (const record of rejectPage.records) {
+        body.insertRow().append(...rejectPage.columns.map(column => node("td", record[column])));
+      }
+      rejectWrap.replaceChildren(table);
+    }
     part("rows-wrap").hidden = !job.rows?.length;
     part("rows").replaceChildren(...(job.rows ?? []).map((row) => {
       const tr = node("tr");
@@ -301,13 +391,13 @@ function createDetail(container, heading, badge, prefix = "") {
     }));
     const resultActions = job.artifacts.map((file, index) => downloadButton(job.id, file, index, downloadFeedback));
     if (job.can_retry) {
-      const retry = node("button", "继续原任务", "btn primary");
+      const retry = node("button", job.mode === "api" ? "续查原任务" : "继续原任务", "btn primary");
       retry.dataset.csRetry = "";
       retry.type = "button";
       retry.addEventListener("click", () => startJob(`/jobs/${job.id}/retry`, { method: "POST" }));
       resultActions.push(retry);
     }
-    if (job.kind === "reject" && job.batchId && job.status === "failed") {
+  if (job.kind === "reject" && job.queryBasis === "created" && job.batchId && job.status === "failed") {
       const resume = node("button", "填写原批次号", "btn");
       resume.type = "button";
       resume.addEventListener("click", () => {
@@ -336,17 +426,27 @@ const currentHeading = byId("cs-details-heading");
 const currentDetail = createDetail(byId("cs-current-detail"), currentHeading, byId("cs-detail-status"));
 const historyHeading = byId("cs-history-detail-heading");
 const historyDetail = createDetail(byId("cs-history-detail"), historyHeading, byId("cs-history-detail-status"), "历史");
+const batchHeading = byId("cs-batch-result-heading");
+const batchDetail = createDetail(byId("cs-batch-result"), batchHeading, byId("cs-batch-result-status"));
+
+function renderBatchLookup() {
+  const job = currentJobs[jobKey("import_result")];
+  batchHeading.hidden = !job;
+  if (job) batchDetail.render(job);
+  else batchDetail.clear();
+}
 
 function renderCurrent() {
-  const job = currentJobs[view];
+  if (view === "filing") renderBatchLookup();
+  const job = currentJobs[jobKey()];
   const empty = byId("cs-current-empty");
   empty.hidden = Boolean(job);
   if (job) {
     currentDetail.render(job);
   } else {
     currentDetail.clear();
-    currentHeading.textContent = view === "filing" ? "报备上报详情" : "集团驳回查询详情";
-    empty.textContent = view === "filing" ? "本次尚未提交报备。" : "本次尚未执行集团驳回查询。";
+    currentHeading.textContent = (view === "reject" ? names.reject_list : names[view]) + "详情";
+    empty.textContent = view === "filing" ? "本次尚未提交报备。" : "本次尚未发起查询。";
   }
 }
 
@@ -370,27 +470,43 @@ async function openHistory(entry) {
 
 async function refresh(manual = false) {
   const token = ++refreshId;
+  const mode = queryMode;
+  const key = jobKey(view, mode);
   const button = byId("cs-refresh");
   if (!manual && refreshing) showHistoryFeedback("");
   refreshing = true;
   button.disabled = manual;
   button.textContent = manual ? "刷新中…" : "刷新";
   if (manual) showHistoryFeedback("正在刷新记录…");
+  void refreshPortalSession();
   try {
-    const { ready: available, jobs, running: active } = await request(`/jobs?kind=${view}`);
+    const { ready: available, jobs, running: active } = await request(`/jobs?kind=${view}&mode=${mode}`);
     if (token !== refreshId) return;
-    if (!available && ready !== false) showMessage("长沙移动工作进程未就绪，请按项目 README 完成安装和构建。", "error");
-    if (available && ready === false) showMessage("");
-    ready = available;
-    running = active;
+    const environmentError = "长沙移动工作进程未就绪，请按项目 README 完成安装和构建。";
+    if (view === "filing" && !available) showMessage(environmentError, "error");
+    if (view === "filing" && available && connection.ready === false) showMessage("");
+    connection.ready = available;
+    connection.running = active;
+    connection.error = environmentError;
+    showModeStatus();
     renderHistory(jobs);
     updateButtons();
     if (manual) showHistoryFeedback(`已刷新，共 ${jobs.length} 条记录。`);
-    const current = currentJobs[view];
-    if (current?.status === "running") {
+    if (mode === "api" && portalSessionJob?.status === "running") {
+      const pending = portalSessionJob;
+      const job = await request(`/jobs/${pending.id}`);
+      if (token === refreshId && portalSessionJob === pending) {
+        portalSessionJob = job;
+        showModeStatus();
+      }
+    }
+    const keys = view === "filing" ? [key, jobKey("import_result", mode)] : [key];
+    for (const taskKey of keys) {
+      const current = currentJobs[taskKey];
+      if (current?.status !== "running") continue;
       const job = await request(`/jobs/${current.id}`);
-      if (token === refreshId && currentJobs[view] === current) {
-        currentJobs[view] = job;
+      if (token === refreshId && currentJobs[taskKey] === current) {
+        currentJobs[taskKey] = job;
         renderCurrent();
       }
     }
@@ -409,19 +525,28 @@ async function refresh(manual = false) {
 }
 
 async function startJob(endpoint, options) {
-  if (sending || running) return;
+  const mode = queryMode;
+  if (sending || connection.running || connection.ready === false || (mode === "api" && connection.ready !== true)) return;
   const historyToken = historyDialog.open ? historyRequest : null;
   sending = true;
   updateButtons();
   showMessage("正在创建任务…");
   try {
     const job = await request(endpoint, options);
-    const jobView = job.kind === "reject" ? "reject" : "filing";
-    currentJobs[jobView] = job;
-    running = job.status === "running";
+    if (job.kind === "session") {
+      portalSessionJob = job;
+      connection.running = job.status === "running";
+      showMessage("");
+      showModeStatus();
+      await refresh();
+      return;
+    }
+    const jobView = job.kind.startsWith("reject") ? "reject" : job.kind === "import_result" ? "import_result" : "filing";
+    currentJobs[jobKey(jobView, job.mode || mode)] = job;
+    connection.running = job.status === "running";
     showMessage("");
     if (historyDialog.open && historyToken === historyRequest) historyDialog.close();
-    if (view === jobView) renderCurrent();
+    if ((view === jobView || (view === "filing" && jobView === "import_result")) && queryMode === (job.mode || mode)) renderCurrent();
     await refresh();
   } catch (error) {
     if (historyDialog.open && historyToken === historyRequest) {
@@ -441,24 +566,38 @@ async function startJob(endpoint, options) {
 forms[0].addEventListener("submit", (event) => {
   event.preventDefault();
   const kind = event.submitter?.value === "filing" ? "filing" : "precheck";
-  startJob(`/files/${kind}`, { method: "POST", body: new FormData(forms[0]) });
+  const body = new FormData(forms[0]);
+  body.set("mode", queryMode);
+  startJob(`/files/${kind}`, { method: "POST", body });
 });
 
 forms[1].addEventListener("submit", (event) => {
   event.preventDefault();
-  const { start, end, batch_id } = Object.fromEntries(new FormData(forms[1]));
-  const resultsOnly = event.submitter?.value !== "export";
-  if (Boolean(start) !== Boolean(end) || (start && start > end) || (!start && (!resultsOnly || !batch_id))) {
-    showMessage("请填写有效的日期范围。仅续查时也可以只填写完整批次号。", "error");
+  const { start, end, batch_id, page } = Object.fromEntries(new FormData(forms[1]));
+  const resultsOnly = event.submitter?.value === "resume";
+  const exporting = event.submitter?.value === "export";
+  if (resultsOnly ? !batch_id : !start || !end || start > end) {
+    showMessage(resultsOnly ? "请填写已有真实端口导出批次号。" : "请填写有效的日期范围。", "error");
     return;
   }
-  if (!resultsOnly && batch_id) {
-    showMessage("填写批次号后请点击「仅续查已有批次」。", "error");
-    return;
-  }
-  startJob("/group-reject", {
+  const payload = resultsOnly ? { batch_id, results_only: true }
+    : exporting ? { start, end } : { start, end, page: Number(page || 1) };
+  startJob(resultsOnly || exporting ? "/group-reject" : "/group-reject/list", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ start: start || null, end: end || null, batch_id: batch_id || null, results_only: resultsOnly }),
+    body: JSON.stringify({ ...payload, mode: queryMode }),
+  });
+});
+
+forms[2].addEventListener("submit", (event) => {
+  event.preventDefault();
+  const { batch_id, export_batch_id } = Object.fromEntries(new FormData(forms[2]));
+  const download_failures = event.submitter?.value === "failures";
+  startJob("/import-result", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      batch_id, download_failures, mode: queryMode,
+      export_batch_id: download_failures && queryMode === "api" ? export_batch_id?.trim() || undefined : undefined,
+    }),
   });
 });
 
@@ -476,9 +615,23 @@ historyDialog.addEventListener("close", () => {
   historyDetail.clear();
 });
 byId("cs-refresh").addEventListener("click", () => refresh(true));
+byId("cs-open-portal").addEventListener("click", () => startJob("/session", { method: "POST" }));
+byId("cs-query-mode").addEventListener("change", (event) => {
+  if (event.target.name !== "cs-mode") return;
+  queryMode = event.target.value;
+  resetHistory();
+  showMessage("");
+  showModeStatus();
+  updateButtons();
+  renderCurrent();
+  refresh();
+});
 page.addEventListener("changsha-tab-shown", () => { showView(view); refresh(); });
 if (page.classList.contains("active")) { showView(view); refresh(); }
 setInterval(() => {
-  const needsPoll = running || currentJobs[view]?.status === "running";
-  if (needsPoll && !sending && !refreshing && page.classList.contains("active")) refresh();
+  if (!page.classList.contains("active")) return;
+  const needsPoll = connection.running || currentJobs[jobKey()]?.status === "running"
+    || (queryMode === "api" && portalSessionJob?.status === "running");
+  if (needsPoll && !sending && !refreshing) refresh();
+  else if (!needsPoll) void refreshPortalSession();
 }, 3000);

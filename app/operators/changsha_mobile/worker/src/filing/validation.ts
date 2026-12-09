@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import XLSX from 'xlsx';
 import { ValidationError, describeValidationFailure } from './validation-report.js';
-import { filingTypeForFile } from './filing-type.js';
+import { filingTypeForFile, type FilingType } from './filing-type.js';
 
 export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 export const MAX_DATA_ROWS = 5_000;
@@ -113,6 +113,7 @@ type ProvinceCityReference = {
 type DataRow = { excelRow: number; values: unknown[] };
 
 export type UploadFileValidation = {
+  filingType: FilingType;
   absolutePath: string;
   fileName: string;
   dataRows: number;
@@ -377,15 +378,15 @@ function validateTemplate(rows: unknown[][], is5G: boolean): { dataRows: number;
   return { dataRows: data.length, externalChecks: [...externalChecks] };
 }
 
-export async function validateUploadFile(filePath: string, errorDirectory?: string): Promise<UploadFileValidation> {
-  try { return await validateUploadFileInternal(filePath); }
+export async function validateUploadFile(filePath: string, errorDirectory?: string, filingType?: FilingType): Promise<UploadFileValidation> {
+  try { return await validateUploadFileInternal(filePath, filingType ?? filingTypeForFile(filePath)); }
   catch (error) {
     if (!errorDirectory) throw error;
     throw new Error((await describeValidationFailure(filePath, error, errorDirectory)).error);
   }
 }
 
-async function validateUploadFileInternal(filePath: string): Promise<UploadFileValidation> {
+async function validateUploadFileInternal(filePath: string, filingType: FilingType): Promise<UploadFileValidation> {
   const absolutePath = path.resolve(filePath);
   const extension = path.extname(absolutePath).toLowerCase();
   if (extension !== '.xlsx') throw new Error('仅支持 .xlsx Excel 文件，请先转换后再导入。');
@@ -395,10 +396,11 @@ async function validateUploadFileInternal(filePath: string): Promise<UploadFileV
   if (metadata.size === 0) throw new Error('Excel 文件为空，已取消导入。');
   if (metadata.size > MAX_UPLOAD_BYTES) throw new Error(`Excel 文件为 ${metadata.size} 字节，超过本地配置的 2 MB 限制。`);
 
-  const result = validateTemplate(readRows(absolutePath), filingTypeForFile(absolutePath) === '5G');
+  const result = validateTemplate(readRows(absolutePath), filingType === '5G');
   const digest = createHash('sha256').update(await readFile(absolutePath)).digest('hex');
   return {
     absolutePath,
+    filingType,
     fileName: path.basename(absolutePath),
     dataRows: result.dataRows,
     sha256: digest,

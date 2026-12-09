@@ -6,28 +6,27 @@ import { dateFolder } from './dates.js';
 import { readState, saveState, stateKey, type ExportState } from './state.js';
 import { inspectWorkbook } from './workbook.js';
 import { generateSedpWorkbook } from './sedp.js';
-import { RejectPortal } from './portal.js';
 import { acquireRunLock } from './run-lock.js';
 
 export interface Portal {
   login(): Promise<void>;
-  prepare(range: DateRange): Promise<void>;
-  createExport(): Promise<string>;
-  waitAndDownload(batchId: string): Promise<string>;
+  createExport(range: DateRange): Promise<string>;
+  waitAndDownload(batchId: string, range?: DateRange): Promise<string>;
   close(): Promise<void>;
 }
 type RunOptions = {
   range?: DateRange; batchId?: string; resultsOnly?: boolean; headerRow?: number; noSedp?: boolean;
+  downloadMode: 'api' | 'automation';
   onProgress?: (phase: 'login' | 'filter' | 'download', batchId?: string) => Promise<void>;
 };
 
-export async function run(config: Config, options: RunOptions, launch?: () => Promise<Portal>): Promise<ExportState> {
+export async function run(config: Config, options: RunOptions, launch: (config: Config) => Promise<Portal>): Promise<ExportState> {
   const unlock = await acquireRunLock(config.authDir);
   let portal: Portal | undefined;
   try {
     const origin = new URL(config.baseUrl).origin;
-    let file = options.range ? path.join(config.stateDir, `${stateKey(options.range, origin)}.json`) : '';
-    if (!file && options.batchId) {
+    let file = options.range && !options.batchId ? path.join(config.stateDir, `${stateKey(options.range, origin)}.json`) : '';
+    if (options.batchId) {
       const names = await readdir(config.stateDir).catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return []; throw e; });
       for (const name of names.filter(n => n.endsWith('.json'))) {
         const candidate = path.join(config.stateDir, name);
@@ -42,13 +41,14 @@ export async function run(config: Config, options: RunOptions, launch?: () => Pr
     if (!file) throw new Error('请指定导出日期或续查批次号。');
     let state = await readState(file);
     if (state && state.origin !== origin) throw new Error('状态文件门户地址不匹配。');
+    if (!options.batchId && state?.phase === 'completed') state = undefined;
     if (options.batchId) {
       if (state?.batchId && state.batchId !== options.batchId) throw new Error('指定批次号与已保存状态不一致。');
       state = { ...(state ?? { version: 1, origin, range: options.range, updatedAt: '' }), phase: 'submitted', batchId: options.batchId,
         ...(state?.batchId === options.batchId ? { phase: state.phase } : {}) };
       await saveState(file, state);
     }
-    if (state?.downloadPath) {
+    if (state?.downloadPath && state.method === 'real-port' && state.downloadMode === options.downloadMode) {
       try {
         const summary = await inspectWorkbook(state.downloadPath, options.headerRow);
         state = { ...state, phase: 'completed', summary, ...(await buildSedp(state.downloadPath, options.headerRow, options.noSedp)) };
@@ -59,25 +59,28 @@ export async function run(config: Config, options: RunOptions, launch?: () => Pr
         // 已下载文件被移走时，只重新下载原批次。
       }
     }
-    if (state?.phase === 'submitting' && !state.batchId) throw new Error('上次导出提交结果不确定。请在门户核实“驳回端口导出”任务批次号，再用 results --batch-id <批次号> 并指定原日期续查；不会自动重建任务。');
+    if (state?.phase === 'submitting' && !state.batchId) {
+      throw new Error('上次导出未取得受理回执。请在门户核对“真实端口”导出批次号，再按该批次续查。');
+    }
     if (options.resultsOnly && !state?.batchId) throw new Error('尚无导出批次，results 不会创建新任务。');
     await options.onProgress?.('login', state?.batchId);
-    portal = await (launch ? launch() : RejectPortal.launch({ ...config, downloadDir: path.join(config.downloadDir, dateFolder(state?.range ?? options.range)) }));
+    portal = await launch({
+      ...config, downloadDir: path.join(config.downloadDir, dateFolder(state?.range ?? options.range), options.downloadMode),
+    });
     await portal.login();
     if (!state?.batchId) {
       await options.onProgress?.('filter');
-      if (!options.range) throw new Error('新导出必须有日期范围。');
-      await portal.prepare(options.range);
+      if (!options.range) throw new Error('创建真实端口导出需要指定日期范围。');
       state = { version: 1, origin, range: options.range, phase: 'submitting', updatedAt: '' };
       // 在可能产生门户任务的第一次点击前持久化，响应丢失时不自动重提。
       await saveState(file, state);
-      const batchId = await portal.createExport();
+      const batchId = await portal.createExport(options.range);
       state = { ...state, batchId, phase: 'submitted' };
       await saveState(file, state);
     }
     await options.onProgress?.('download', state!.batchId);
-    const downloadPath = await portal.waitAndDownload(state!.batchId!);
-    state = { ...state!, phase: 'downloaded', downloadPath };
+    const downloadPath = await portal.waitAndDownload(state!.batchId!, options.range ?? state?.range);
+    state = { ...state!, phase: 'downloaded', downloadPath, downloadMode: options.downloadMode, method: 'real-port' };
     await saveState(file, state);
     const summary = await inspectWorkbook(downloadPath, options.headerRow);
     state = { ...state, phase: 'completed', summary, ...(await buildSedp(downloadPath, options.headerRow, options.noSedp)) };

@@ -1,13 +1,19 @@
 import path from 'node:path';
 import { completeArchive } from './recovery.js';
 import { loadConfig } from './config.js';
-import { MobilePortal, type ImportResult } from './portal.js';
+import type { ImportResult, MobilePortal, UploadSubmission } from './portal.js';
 import { generateSedpWorkbook } from './sedp.js';
-import { stateForResult, stateForTask, writeFilingState, type FilingState } from './state.js';
+import { stateForResult, writeFilingState, type FilingState } from './state.js';
 import { ensureFilingDirectories, moveArtifact } from './directories.js';
 import { trySendRemoteLog } from './remote-log.js';
+import type { FilingType } from './filing-type.js';
 
-export type FilingFile = { absolutePath: string; fileName: string; sha256: string };
+export type FilingFile = { absolutePath: string; fileName: string; sha256: string; filingType: FilingType };
+export type FilingDriver = {
+  upload?: (filePath: string, filingType: FilingType) => Promise<UploadSubmission>;
+  findResult: (fileName: string, onFound?: (batchId: string) => Promise<void>, batchId?: string) => Promise<ImportResult | undefined>;
+  download: (result: ImportResult, onCreated?: (exportId: string) => Promise<void>) => Promise<ImportResult | undefined>;
+};
 
 /** 门户仍在异步处理；保留任务状态，后续启动可按同一批次继续查询。 */
 export class ResultPendingError extends Error {
@@ -40,33 +46,17 @@ export async function waitForManualLogin(portal: MobilePortal): Promise<void> {
 export async function finishResult(
   config: ReturnType<typeof loadConfig>,
   file: FilingFile,
-  portal: MobilePortal,
+  download: FilingDriver['download'],
   state: FilingState,
-  options: { sedpOutputPath?: string; result?: ImportResult } = {},
+  result: ImportResult,
+  sedpOutputPath: string,
 ): Promise<FilingState> {
   await ensureFilingDirectories(config);
-  let workingState = state;
-  let result = options.result;
-  if (!result) {
-    try {
-      result = await portal.waitForImportResult(file.fileName, async (batchId) => {
-        workingState = stateForTask(workingState, batchId);
-        await writeFilingState(config.stateDir, workingState);
-      }, workingState.batchId);
-    } catch (error: unknown) {
-      if (error instanceof Error && error.message.includes('等待导入结果超时')) {
-        await writeFilingState(config.stateDir, workingState);
-        throw new ResultPendingError(workingState, error);
-      }
-      throw error;
-    }
-  }
-  const artifacts = await portal.downloadArtifacts({ ...result, failureExportBatchId: workingState.failureExportBatchId }, async (exportId) => {
-    workingState.failureExportBatchId = exportId;
+  const artifacts = await download({ ...result, failureExportBatchId: state.failureExportBatchId }, async (exportId) => {
     state.failureExportBatchId = exportId;
-    await writeFilingState(config.stateDir, workingState);
+    await writeFilingState(config.stateDir, state);
   });
-  if (!artifacts) throw new ResultPendingError(workingState, new Error('导出任务处理中，继续轮询。'));
+  if (!artifacts) throw new ResultPendingError(state, new Error('导出任务处理中，继续轮询。'));
   const downloadPath = await moveArtifact(artifacts.downloadPath, config.completedDir);
   // 失败明细只作为生成报备结果资料的中间输入，不再归档到独立的“错误信息”目录。
   // 原始下载文件保留在内部 downloads 目录，便于失败重试和技术排查。
@@ -77,9 +67,9 @@ export async function finishResult(
     errorsPath: failureExportPath,
     expectedTotal: result.total,
     expectedFailed: result.failed,
-    outputPath: options.sedpOutputPath ?? path.join(config.reportResultDir, `${path.basename(file.fileName, path.extname(file.fileName))}-报备结果.xlsx`),
+    outputPath: sedpOutputPath,
   });
-  let completed = stateForResult(workingState, {
+  let completed = stateForResult(state, {
     batchId: result.batchId,
     total: generated.total,
     succeeded: generated.succeeded,

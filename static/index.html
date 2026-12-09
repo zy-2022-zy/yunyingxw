@@ -51,7 +51,7 @@
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 <link rel="stylesheet" href="/shanghai-mobile.css">
-<link rel="stylesheet" href="/changsha-mobile.css?v=separate-history">
+<link rel="stylesheet" href="/changsha-mobile.css?v=query-modes">
 </head>
 <body>
 <div class="shell">
@@ -552,34 +552,75 @@
   </section>
 </section>
 <section class="page" id="page-changsha" role="tabpanel" aria-labelledby="tab-changsha" tabindex="0">
+  <fieldset class="panel cs-query-mode" id="cs-query-mode">
+    <legend>处理方式</legend>
+    <div class="cs-mode-options">
+      <label><input type="radio" name="cs-mode" value="automation" checked> 自动化模式</label>
+      <label><input type="radio" name="cs-mode" value="api"> 接口模式</label>
+    </div>
+    <button class="btn" id="cs-open-portal" type="button" hidden>打开长沙门户</button>
+    <p class="muted cs-history-feedback" id="cs-mode-status" role="status"></p>
+  </fieldset>
   <section id="cs-filing" aria-labelledby="cs-filing-heading">
     <header class="report-page-head"><h1 id="cs-filing-heading" tabindex="-1">长沙移动报备上报</h1></header>
     <form class="panel" id="cs-filing-form">
       <div class="panel-head"><h2>报备文件</h2></div>
       <div class="field">
+        <label for="cs-filing-type">报备类型</label>
+        <select class="btn" id="cs-filing-type" name="filing_type" required>
+          <option value="">请选择类型</option>
+          <option value="STANDARD">普短 / 视频短信</option>
+          <option value="5G">5G 短信</option>
+        </select>
+      </div>
+      <div class="field">
         <label for="cs-files">真实发送端口报送模板</label>
         <input id="cs-files" name="files" type="file" accept=".xlsx" multiple required aria-describedby="cs-files-hint">
-        <span id="cs-files-hint" class="hint">支持多选 .xlsx，单文件最大 200 MB。超出门户 5,000 条或 2 MB 的文件自动拆分。文件名包含 5G 时走 5G 报备。</span>
+        <span id="cs-files-hint" class="hint">请上传所选类型的模板。同一批次可多选 .xlsx，单文件最大 200 MB。超出门户 5,000 条或 2 MB 自动拆分。</span>
       </div>
       <div class="actions">
         <button class="btn" type="submit" value="precheck">仅本地预检</button>
         <button class="btn primary" type="submit" value="filing">提交门户</button>
       </div>
+      <p class="cs-help" id="cs-filing-api-help" hidden>普短和 5G 的新报备尚未接入直连提交接口。当前可进行本地预检和已有批次查询。</p>
     </form>
+    <details class="panel" id="cs-batch-lookup">
+      <summary>按门户批次号补查</summary>
+      <form id="cs-import-result-form">
+      <p class="cs-help">补查未出现在上报记录中的门户批次。已上报文件可直接查看本次结果或历史详情。</p>
+      <div class="field">
+        <label for="cs-import-batch">导入批次号</label>
+        <input id="cs-import-batch" name="batch_id" inputmode="numeric" pattern="[0-9]{12,64}" maxlength="64" autocomplete="off" required>
+      </div>
+      <div class="field" id="cs-failure-export-field" hidden>
+        <label for="cs-failure-export">已有失败明细导出批次号</label>
+        <input id="cs-failure-export" name="export_batch_id" inputmode="numeric" maxlength="64" autocomplete="off" disabled>
+        <p class="cs-help">已有导出任务时填写批次号续查。留空时复用本机记录，或按原导入批次创建失败明细导出任务。</p>
+      </div>
+      <div class="actions">
+        <button class="btn primary" type="submit" value="status">查询报备状态</button>
+        <button class="btn" id="cs-failure-download" type="submit" value="failures">查询并下载失败明细</button>
+      </div>
+      </form>
+      <h2 id="cs-batch-result-heading" hidden></h2><span class="tag" id="cs-batch-result-status" hidden></span>
+      <div id="cs-batch-result" hidden></div>
+    </details>
   </section>
   <section id="cs-reject" aria-labelledby="cs-reject-heading" hidden>
     <header class="report-page-head"><h1 id="cs-reject-heading" tabindex="-1">长沙移动集团驳回查询</h1></header>
     <form class="panel" id="cs-reject-form">
-      <div class="panel-head"><h2>驳回时间与批次</h2></div>
-      <p class="cs-help">支持普通端口和视频短信。按驳回时间导出明细，或用完整批次号续查。</p>
+      <div class="panel-head"><h2>真实端口集团驳回</h2></div>
+      <p class="cs-help">按方法一查询或导出普短和视频短信的集团驳回记录。日期以门户创建时间为准。</p>
       <div class="form-grid">
         <div class="field"><label for="cs-start">开始日期（北京时间）</label><input id="cs-start" name="start" type="date"></div>
         <div class="field"><label for="cs-end">结束日期（北京时间）</label><input id="cs-end" name="end" type="date"></div>
-        <div class="field full"><label for="cs-batch">门户批次号（续查时可用）</label><input id="cs-batch" name="batch_id" type="text" inputmode="numeric" pattern="[0-9]{12,64}" maxlength="64" autocomplete="off"></div>
+        <div class="field"><label for="cs-reject-page">页码</label><input id="cs-reject-page" name="page" type="number" min="1" step="1" value="1"></div>
+        <div class="field full"><label for="cs-batch">已有真实端口导出批次号（续查时使用）</label><input id="cs-batch" name="batch_id" type="text" inputmode="numeric" pattern="[0-9]{12,64}" maxlength="64" autocomplete="off"></div>
       </div>
       <div class="actions">
         <button class="btn" type="submit" value="resume">仅续查已有批次</button>
-        <button class="btn primary" type="submit" value="export">查询并导出</button>
+        <button class="btn" type="submit" value="export">按日期导出</button>
+        <button class="btn primary" type="submit" value="list">查询列表</button>
       </div>
     </form>
   </section>
@@ -605,8 +646,9 @@
   </dialog>
   <template id="cs-job-detail-template">
     <p class="cs-help" data-cs-part="summary" aria-live="polite"></p>
+    <div class="table-wrap" data-cs-part="reject-wrap" role="region" aria-label="集团驳回查询明细" tabindex="0" hidden></div>
     <div class="table-wrap" data-cs-part="rows-wrap" role="region" aria-label="报备文件处理明细" tabindex="0" hidden>
-      <table><thead><tr><th scope="col">文件</th><th scope="col">状态</th><th scope="col">门户批次号</th><th scope="col">数据条数</th><th scope="col">通过 / 驳回</th><th scope="col">说明</th><th scope="col">明细</th></tr></thead><tbody class="cs-rows" data-cs-part="rows"></tbody></table>
+      <table><thead><tr><th scope="col">文件</th><th scope="col">状态</th><th scope="col">门户批次号</th><th scope="col">数据条数</th><th scope="col">通过 / 导入失败</th><th scope="col">说明</th><th scope="col">明细</th></tr></thead><tbody class="cs-rows" data-cs-part="rows"></tbody></table>
     </div>
     <section class="cs-result-detail" data-cs-part="preview" aria-label="上报结果" hidden>
       <div class="panel-head cs-result-head">
@@ -881,7 +923,7 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/beijing-mobile.js?v=local-storage"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
-<script type="module" src="/changsha-mobile.js?v=separate-history"></script>
+<script type="module" src="/changsha-mobile.js?v=portal-session-status"></script>
 <script type="module" src="/shanghai-mobile.js?v=stage-tick-local-storage"></script>
 <script type="module" src="/local-storage.js"></script>
 <script type="module" src="/mobile-yinliu.js?v=pending-audit"></script>

@@ -2,10 +2,13 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { parsePortalCounts } from './portal-counts.js';
-import { uploadNavigation } from './filing-type.js';
+import { filingTypeForFile, uploadNavigation, type FilingType } from './filing-type.js';
 import { requestContainsBatch, hasExactBatch } from './task-query.js';
-import { chromium, type Browser, type BrowserContext, type Cookie, type Locator, type Page } from 'playwright';
+import { nonnegativeInteger, openReceiptDetails, readExportTask, readPortalDownload, readPortalReceipt, readPortalRows } from '../portal-response.js';
+import { chromium, type Browser, type BrowserContext, type Cookie, type Frame, type Locator, type Page, type Request } from 'playwright';
 import type { AppConfig } from './config.js';
+import { withPortalComponent } from '../portal-frame.js';
+import { isPortalSignedIn } from '../portal-session.js';
 
 export type ImportResult = {
   taskName: string;
@@ -25,6 +28,11 @@ export type UploadSubmission = {
 };
 
 type StoredValue = { name: string; value: string };
+type ImportQueryController = {
+  activeName: string;
+  queryImpForm: { taskId?: string; taskName?: string; pageNum: number };
+  getList: () => void;
+};
 
 type SavedAuthState = {
   version: 1;
@@ -58,10 +66,15 @@ function findColumnValue(headers: string[], cells: string[], header: string): st
 
 export class MobilePortal {
   private constructor(
-    private readonly browser: Browser,
+    private readonly browser: Browser | undefined,
     private readonly context: BrowserContext,
     private readonly config: AppConfig,
+    private readonly residentPage?: Page,
   ) {}
+
+  static fromPage(page: Page, config: AppConfig): MobilePortal {
+    return new MobilePortal(undefined, page.context(), config, page);
+  }
 
   static async launch(config: AppConfig): Promise<MobilePortal> {
     await mkdir(config.profileDir, { recursive: true });
@@ -128,12 +141,14 @@ export class MobilePortal {
   }
 
   async close(): Promise<void> {
+    if (!this.browser) return;
     await this.saveAuthenticationState().catch(() => undefined);
     await this.context.close().catch(() => undefined);
     await this.browser.close().catch(() => undefined);
   }
 
   private async page(): Promise<Page> {
+    if (this.residentPage) return this.residentPage;
     const [page] = this.context.pages();
     return page ?? await this.context.newPage();
   }
@@ -167,13 +182,12 @@ export class MobilePortal {
   }
 
   async isAuthenticated(): Promise<boolean> {
-    const page = await this.page();
-    return await page.getByText(/^(?:5G)?端口上报管理$/).first().isVisible().catch(() => false);
+    return isPortalSignedIn(await this.page(), this.config.baseUrl);
   }
 
-  async goToRealPortData(filePath: string): Promise<Page> {
+  async goToRealPortData(filingType: FilingType): Promise<Page> {
     const page = await this.page();
-    const navigation = uploadNavigation(filePath);
+    const navigation = uploadNavigation(filingType);
     for (const label of navigation) {
       await clickFirstVisible(page, [
         page.getByText(label, { exact: true }),
@@ -184,8 +198,8 @@ export class MobilePortal {
     return page;
   }
 
-  async uploadExcel(filePath: string): Promise<UploadSubmission> {
-    const page = await this.goToRealPortData(filePath);
+  private async openUploadDialog(filingType: FilingType) {
+    const page = await this.goToRealPortData(filingType);
     await clickFirstVisible(page, [
       page.getByRole('button', { name: text('批量导入') }),
       page.getByText('批量导入', { exact: true }),
@@ -193,7 +207,32 @@ export class MobilePortal {
 
     const dialog = page.locator('.el-dialog, [role="dialog"]').filter({ hasText: /批量导入.*真实端口/ }).last();
     await dialog.waitFor({ state: 'visible' });
-    const input = dialog.locator('input[type="file"]').last();
+    return { page, dialog };
+  }
+
+  private async selectUploadFile(dialog: Locator, filePath: string) {
+    await dialog.locator('input[type="file"]').last().setInputFiles(filePath);
+    // 部分门户会在选择文件后异步上传到临时区。
+    await dialog.page().waitForTimeout(1_000);
+    const confirmButton = dialog.locator('.el-dialog__footer button').filter({ hasText: /确\s*定/ }).last();
+    await confirmButton.waitFor({ state: 'visible' });
+    if (await confirmButton.isDisabled()) throw new Error('导入确认按钮当前不可用，请确认数据文件已选择完成。');
+    return confirmButton;
+  }
+
+  private async confirmUpload(page: Page, confirmButton: Locator) {
+    await confirmButton.click();
+    const dialog = page.locator('.el-message-box, [role="dialog"]').filter({ hasText: /您确定要导入/ }).last();
+    const visible = await dialog.isVisible().catch(() => false);
+    if (!visible) return;
+    const second = dialog.locator('.el-message-box__btns button, button').filter({ hasText: /确\s*定/ }).last();
+    await second.waitFor({ state: 'visible' });
+    if (await second.isDisabled()) throw new Error('门户二次确认按钮当前不可用。');
+    await second.click();
+  }
+
+  async uploadExcel(filePath: string, filingType = filingTypeForFile(filePath)): Promise<UploadSubmission> {
+    const { page, dialog } = await this.openUploadDialog(filingType);
     const networkTrace: string[] = [];
     const browserDiagnostics: string[] = [];
     const traceUrl = (urlValue: string): string => {
@@ -221,31 +260,13 @@ export class MobilePortal {
     page.on('pageerror', capturePageError);
     let submittedBatchId: string | undefined;
     try {
-      await input.setInputFiles(filePath);
-      // 部分门户会在选择文件后先异步上传到临时区；等待其完成后再点击提交。
-      await page.waitForTimeout(1_000);
-      // 页面将“确定”渲染为“确 定”，不能使用严格的“确定”文本匹配；
-      // 仅定位当前导入弹窗底部的原生按钮，避免误点上传控件的内部元素。
-      const confirmButton = dialog.locator('.el-dialog__footer button').filter({ hasText: /确\s*定/ }).last();
-      await confirmButton.waitFor({ state: 'visible' });
-      if (await confirmButton.isDisabled()) throw new Error('导入确认按钮当前不可用，请确认数据文件已选择完成。');
+      const confirmButton = await this.selectUploadFile(dialog, filePath);
       const buttonState = await confirmButton.evaluate((element) => ({
         text: element.textContent?.replace(/\s+/g, ' ').trim(),
         disabled: (element as HTMLButtonElement).disabled,
         className: element.className,
       }));
-      await confirmButton.click();
-      // 门户的第一个“确定”只会打开“您确定要导入…”二次确认框；
-      // 真正调用上传接口的是二次确认中的“确定”。
-      const secondaryConfirmDialog = page.locator('.el-message-box, [role="dialog"]')
-        .filter({ hasText: /您确定要导入/ }).last();
-      if (await secondaryConfirmDialog.isVisible().catch(() => false)) {
-        const secondaryConfirmButton = secondaryConfirmDialog.locator('.el-message-box__btns button, button')
-          .filter({ hasText: /确\s*定/ }).last();
-        await secondaryConfirmButton.waitFor({ state: 'visible' });
-        if (await secondaryConfirmButton.isDisabled()) throw new Error('门户二次确认按钮当前不可用。');
-        await secondaryConfirmButton.click();
-      }
+      await this.confirmUpload(page, confirmButton);
       // 只有弹窗关闭（或页面出现明确成功提示）才认为提交动作已经被系统接受，
       // 防止把“点击上传文件”或仍在校验中的状态误报为成功。
       await Promise.race([
@@ -302,22 +323,34 @@ export class MobilePortal {
     return page;
   }
 
-  private async searchTaskByBatchId(page: Page, batchId: string): Promise<void> {
+  private async searchTaskByBatchId(page: Page, batchId: string, endpoint?: 'importTask' | 'exportTask') {
     const taskName = page.locator('.el-form-item:visible').filter({ hasText: '任务名称' }).locator('input').first();
     if (await taskName.count()) await taskName.fill('');
+    return this.searchTask(page, 'taskId', batchId, request => endpoint
+      ? this.isTaskList(request, endpoint) && new URL(request.url()).searchParams.get('taskId') === batchId
+      : requestContainsBatch(request.url(), request.postData(), batchId));
+  }
+
+  private isTaskList(request: Request, endpoint: 'importTask' | 'exportTask') {
+    const url = new URL(request.url());
+    return url.origin === new URL(this.config.baseUrl).origin && request.method() === 'GET'
+      && url.pathname.endsWith('/file/' + endpoint + '/pageList');
+  }
+
+  private async searchTask(page: Page, field: 'taskId' | 'taskName', value: string, matches: (request: Request) => boolean) {
     const batchField = page.locator('.el-form-item')
-      .filter({ has: page.locator('label[for="taskId"]') })
+      .filter({ has: page.locator(`label[for="${field}"]`) })
       .locator('input:visible')
       .first();
     await batchField.waitFor({ state: 'visible' });
-    await batchField.fill(batchId);
+    await batchField.fill(value);
     const queryButton = page.locator('button.el-button--primary:visible')
       .filter({ hasText: text('查询') })
       .first();
     await queryButton.waitFor({ state: 'visible' });
-    const requests = new Set<import('playwright').Request>();
-    const capture = (request: import('playwright').Request) => {
-      if (['xhr', 'fetch'].includes(request.resourceType()) && requestContainsBatch(request.url(), request.postData(), batchId)) requests.add(request);
+    const requests = new Set<Request>();
+    const capture = (request: Request) => {
+      if (['xhr', 'fetch'].includes(request.resourceType()) && matches(request)) requests.add(request);
     };
     page.on('request', capture);
     try {
@@ -325,13 +358,14 @@ export class MobilePortal {
         page.waitForResponse((response) => requests.has(response.request()), { timeout: 20_000 }),
         queryButton.click({ noWaitAfter: true }),
       ]);
-      if (!response.ok()) throw new Error(`查询批次 ${batchId} 返回 HTTP ${response.status()}。`);
+      if (!response.ok()) throw new Error(`查询任务返回 HTTP ${response.status()}。`);
       const failure = await response.finished();
-      if (failure) throw new Error(`查询批次 ${batchId} 响应中断。`);
+      if (failure) throw new Error('查询任务响应中断。');
       await page.locator('.el-loading-mask:visible').first().waitFor({ state: 'hidden', timeout: 20_000 });
       // Wait for the framework to paint the completed response, including unchanged/empty results.
       await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-      if (await batchField.inputValue() !== batchId) throw new Error('查询期间批次号发生变化，停止读取结果。');
+      if (await batchField.inputValue() !== value) throw new Error('查询期间任务条件发生变化，停止读取结果。');
+      return response;
     } finally { page.off('request', capture); }
   }
 
@@ -341,6 +375,10 @@ export class MobilePortal {
     // 否则会把导入批次号误填到导出结果查询页。
     const page = await this.goToImportResults();
     if (expectedBatchId) await this.searchTaskByBatchId(page, expectedBatchId);
+    return this.findTaskRow(page, fileName, expectedBatchId);
+  }
+
+  private async findTaskRow(page: Page | Frame, fileName: string, expectedBatchId?: string): Promise<Locator | undefined> {
     const bareName = path.basename(fileName, path.extname(fileName));
     const rows = page.locator('tbody tr, .el-table__body tr');
     const count = await rows.count();
@@ -355,6 +393,91 @@ export class MobilePortal {
   }
 
   /** 单次查询，不等待；供批量调度器轮流检查多个门户批次。 */
+  async readImportBatchFromResponse(batchId: string): Promise<ImportResult | undefined> {
+    return this.queryImportFromResponse('taskId', batchId);
+  }
+
+  async readImportFileFromResponse(fileName: string): Promise<ImportResult | undefined> {
+    return this.queryImportFromResponse('taskName', fileName);
+  }
+
+  private async queryImportFromResponse(field: 'taskId' | 'taskName', value: string) {
+    const page = await this.page();
+    return withPortalComponent(page, this.config.baseUrl, {
+      hash: '/taskquery?activeName=first', component: 'Taskquery', method: 'getList', label: '批量导入结果查询',
+    }, async (frame, controller) => {
+      const [response] = await Promise.all([
+        page.waitForResponse(response => {
+          const request = response.request();
+          return this.isTaskList(request, 'importTask') && request.frame() === frame
+            && new URL(request.url()).searchParams.get(field) === value;
+        }, { timeout: 20_000 }),
+        controller.evaluate((instance, { field, value }) => {
+          const component = instance as ImportQueryController;
+          component.activeName = 'first';
+          component.queryImpForm.pageNum = 1;
+          component.queryImpForm.taskId = field === 'taskId' ? value : undefined;
+          component.queryImpForm.taskName = field === 'taskName' ? value : undefined;
+          component.getList();
+        }, { field, value }),
+      ]);
+      return this.readImportTask(frame, response, entry => entry[field] === value);
+    });
+  }
+
+  private async readImportTask(page: Page | Frame, response: import('playwright').Response, matches: (entry: Record<string, unknown>) => boolean) {
+    const { total: matched, rows } = await readPortalRows(response);
+    if (matched === 0 && rows.length === 0) return undefined;
+    const entry = rows[0];
+    if (matched !== 1 || rows.length !== 1 || !matches(entry)
+      || typeof entry.taskId !== 'string' || !/^\d{12,64}$/.test(entry.taskId)
+      || typeof entry.taskName !== 'string' || !entry.taskName.trim()) {
+      throw new Error('无法唯一确认门户导入任务，请按门户批次号续查。');
+    }
+    const batchId = entry.taskId;
+    const complete = String(entry.taskStatus) === '30';
+    const total = nonnegativeInteger(entry.totalNum);
+    let succeeded = nonnegativeInteger(entry.succNum);
+    let failed = nonnegativeInteger(entry.failNum);
+    if (complete && failed === undefined && entry.failNum === null && total !== undefined && total === succeeded) {
+      failed = 0;
+    }
+    if (complete && succeeded === undefined && total !== undefined && failed !== undefined && failed <= total) {
+      succeeded = total - failed;
+    }
+    let status = '处理完成';
+    if (!complete) {
+      await page.locator('.el-loading-mask:visible').first().waitFor({ state: 'hidden', timeout: 10_000 });
+      const row = await this.findTaskRow(page, '', batchId);
+      const rendered = row ? await this.readTaskStatus(page, row) : undefined;
+      if (!rendered) throw new Error('无法识别门户返回的任务状态。');
+      status = rendered;
+    }
+    return { taskName: entry.taskName, status, batchId, total, succeeded, failed };
+  }
+
+  async readImportBatch(batchId: string): Promise<ImportResult | undefined> {
+    const page = await this.page();
+    const row = await this.locateTaskRow('', batchId);
+    if (!row) return undefined;
+    const headers = await page.locator('.el-table__header-wrapper th, thead th').allTextContents();
+    const cells = await row.locator('td').allTextContents();
+    const taskName = findColumnValue(headers, cells, '任务名称');
+    const status = findColumnValue(headers, cells, '状态');
+    if (!taskName || !status) throw new Error('批量导入结果缺少任务名称或状态，请核对门户表头。');
+    const counts = parsePortalCounts(findColumnValue(headers, cells, '数据总量'),
+      findColumnValue(headers, cells, '成功数量'), findColumnValue(headers, cells, '失败数量'), status === '处理完成');
+    if (status === '处理完成' && counts.total !== undefined && counts.failed !== undefined && counts.failed <= counts.total) {
+      counts.succeeded ??= counts.total - counts.failed;
+    }
+    return { taskName, status, batchId, ...counts };
+  }
+
+  private async readTaskStatus(page: Page | Frame, row: Locator): Promise<string | undefined> {
+    const headers = await page.locator('.el-table__header-wrapper th, thead th').allTextContents();
+    return findColumnValue(headers, await row.locator('td').allTextContents(), '状态');
+  }
+
   async queryImportResult(
     fileName: string,
     onTaskFound?: (batchId: string) => Promise<void>,
@@ -536,18 +659,52 @@ export class MobilePortal {
     }
   }
 
-  private async exportFailureDetails(
-    row: Locator,
-    taskName: string,
-    importBatchId?: string,
-    onCreated?: (id: string) => Promise<void>,
-  ): Promise<string> {
+  async downloadExistingFailureExport(importId: string, exportId: string, count: number): Promise<string | undefined> {
+    const page = await this.page();
+    const exportTab = page.getByText('批量导出结果查询', { exact: true });
+    await exportTab.evaluate((element: HTMLElement) => element.click());
+    await page.locator('th:visible').filter({ hasText: '已导数量' }).first().waitFor({ state: 'visible', timeout: 15_000 });
+    const task = await readExportTask(await this.searchTaskByBatchId(page, exportId, 'exportTask'), exportId);
+    if (!task) throw new Error('未找到该导出批次，请确认批次号和当前账号的查询权限。');
+    if (String(task.dataCategory) !== '6' || typeof task.exportParams !== 'string'
+      || !requestContainsBatch(new URL(this.config.baseUrl).origin, task.exportParams, importId)) {
+      throw new Error('该导出批次与指定导入批次的失败明细不匹配。');
+    }
+    const row = await this.findTaskRow(page, '', exportId);
+    if (!row) throw new Error('未找到已核对导出任务的下载操作。');
+    if (String(task.taskStatus) !== '30') {
+      const status = await this.readTaskStatus(page, row);
+      if (status && /失败|异常|取消/.test(status)) throw new Error('失败明细导出任务处理失败，请在门户核对。');
+      return undefined;
+    }
+    if (nonnegativeInteger(task.exportNum) !== count) throw new Error('门户的已导数量与导入失败数量不一致。');
+    const button = await this.visibleRowAction(row, '下载导出数据文件', '下载');
+    if (!button) throw new Error('失败明细导出任务已完成，但未找到“下载导出数据文件”按钮。');
+    const body = await readPortalDownload(page.context(), this.config.baseUrl, 'downloadFile', async () => {
+      await button.click();
+      await this.confirmDialog(page, /确定要/);
+    });
+    const output = path.join(this.config.downloadDir, importId + '-失败明细.xlsx');
+    await writeFile(output, body);
+    return output;
+  }
+
+  private async triggerFailureExport(row: Locator): Promise<void> {
     const page = await this.page();
     const exportButton = await this.visibleRowAction(row, '导出失败数据', '导出');
     if (!exportButton) throw new Error('存在失败数据但未找到导出按钮，停止生成结果。');
     await exportButton.scrollIntoViewIfNeeded().catch(() => undefined);
     await exportButton.click();
     await this.confirmDialog(page, /确定要导出失败数据/);
+  }
+
+  private async exportFailureDetails(
+    row: Locator,
+    importBatchId?: string,
+    onCreated?: (id: string) => Promise<void>,
+  ): Promise<string> {
+    const page = await this.page();
+    await this.triggerFailureExport(row);
     // 导入提交成功的弹窗和失败明细导出的完成弹窗都包含“批次号为”。
     // 导出任务号必须与当前导入批次号不同，不能将导入批次误带入“批量导出结果查询”。
     const deadline = Date.now() + 30_000;
@@ -580,6 +737,30 @@ export class MobilePortal {
     await detailButton.evaluate((element: HTMLButtonElement) => element.click());
     await page.waitForTimeout(300);
     return taskId;
+  }
+
+  async ensureFailureExport(importId: string): Promise<string> {
+    const folder = path.join(this.config.filingRootDir, 'result-queries');
+    await mkdir(folder, { recursive: true });
+    const file = path.join(folder, importId + '.json');
+    const saved = await readFile(file, 'utf8').then(JSON.parse, (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    }) as { exportBatchId?: string } | undefined;
+    if (saved?.exportBatchId) return saved.exportBatchId;
+    if (saved) throw new Error('上次失败明细导出未取得受理回执，请核对后按已有导出批次号续查。');
+    const page = await this.goToImportResults();
+    await this.searchTaskByBatchId(page, importId, 'importTask');
+    const row = await this.findTaskRow(page, '', importId);
+    if (!row) throw new Error('未找到该导入任务的失败明细导出操作。');
+    await writeFile(file, '{}', { flag: 'wx', mode: 0o600 });
+    const exportBatchId = await readPortalReceipt(page, this.config.baseUrl, 'POST',
+      'file/importTask/submitFailDataExportTask/' + importId + '/false', () => this.triggerFailureExport(row));
+    if (exportBatchId === importId) throw new Error('门户返回的导出批次号与导入批次号相同。');
+    await writeFile(file + '.tmp', JSON.stringify({ exportBatchId }), { mode: 0o600 });
+    await rename(file + '.tmp', file);
+    await openReceiptDetails(page);
+    return exportBatchId;
   }
 
   private async saveRowDownload(row: Locator, label: '下载', taskName: string): Promise<string | undefined> {
@@ -616,7 +797,7 @@ export class MobilePortal {
     // 只有门户明确给出失败数量时，才创建失败明细导出任务。成功批次不应产生无意义的导出任务。
     if ((result.failed ?? 0) <= 0) return result;
     // “导出” -> 确定 -> 保存导出任务批次号 -> 批量导出结果查询精确检索 -> 处理完成后下载。
-    const taskId = result.failureExportBatchId ?? await this.exportFailureDetails(row, result.taskName, result.batchId, onCreated);
+    const taskId = result.failureExportBatchId ?? await this.exportFailureDetails(row, result.batchId, onCreated);
     if (taskId === result.batchId) throw new Error('导出任务号不能等于导入批次号。');
     const exportRow = await this.waitForExportTask(taskId);
     if (!exportRow) return undefined;

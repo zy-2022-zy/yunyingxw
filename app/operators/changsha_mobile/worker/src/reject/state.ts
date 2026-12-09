@@ -8,10 +8,12 @@ export type ExportState = {
   version: 1; range?: DateRange; origin: string;
   phase: 'submitting' | 'submitted' | 'downloaded' | 'completed';
   batchId?: string; downloadPath?: string; summary?: WorkbookSummary;
+  downloadMode?: 'api' | 'automation';
+  method?: 'real-port';
   sedpPath?: string; sedpTotal?: number; sedpFailed?: number; sedpError?: string; updatedAt: string;
 };
 export function stateKey(range: DateRange, origin: string): string {
-  return createHash('sha256').update(JSON.stringify([origin, range.start, range.end, '集团驳回', '驳回端口导出'])).digest('hex').slice(0, 24);
+  return createHash('sha256').update(JSON.stringify([origin, range.start, range.end, '集团驳回', '真实端口'])).digest('hex').slice(0, 24);
 }
 export async function readState(file: string): Promise<ExportState | undefined> {
   try {

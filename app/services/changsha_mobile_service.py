@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+import os
 import shutil
+import subprocess
 from collections import Counter
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
@@ -74,8 +76,32 @@ def write_json(path: Path, data: dict) -> None:
 class ChangshaMobileService:
     def __init__(self, root: Path):
         self.root = root.resolve()
+        self.portal_worker = self.root / "api-session" / "worker"
+        self.portal_queue = self.portal_worker / "queue"
         self.active: asyncio.Task | None = None
         self.active_id: str | None = None
+        self.resident: subprocess.Popen | None = None
+
+    def resident_alive(self) -> bool:
+        try:
+            return time() - (self.portal_worker / "heartbeat.json").stat().st_mtime < 12
+        except FileNotFoundError:
+            return False
+
+    def portal_session_state(self) -> str:
+        if not self.resident_alive():
+            return "closed"
+        state = read_json(self.portal_worker / "heartbeat.json").get("session_state")
+        return state if state in ("closed", "checking", "login_required", "expired", "signed_in") else "unknown"
+
+    def queued(self, job_id: str = "*") -> bool:
+        return self.resident_alive() and any(
+            next(self.portal_queue.glob(f"{job_id}.{suffix}"), None) is not None for suffix in ("queued", "active")
+        )
+
+    @property
+    def running(self) -> bool:
+        return self.active_id is not None or self.queued()
 
     def command(self) -> tuple[str, Path] | None:
         bundled = PROJECT / "runtime/node.exe"
@@ -89,7 +115,7 @@ class ChangshaMobileService:
         command = self.command()
         if command is None:
             raise HTTPException(503, "长沙移动运行环境未就绪，请按 README 安装并构建工作进程。")
-        if self.active and not self.active.done():
+        if self.running:
             raise HTTPException(409, "已有长沙移动任务正在执行，请在任务记录中查看进度。")
         return command
 
@@ -99,29 +125,55 @@ class ChangshaMobileService:
         return self.root / "jobs" / job_id
 
     def start(self, request: dict, job_id: str | None = None) -> dict:
+        mode = request.get("mode", "automation")
         command = self.check_ready()
         job_id = job_id or uuid4().hex
         folder = self.directory(job_id)
         folder.mkdir(parents=True, exist_ok=True)
         bind_log_task(job_id)
-        request = {**request, "created_at": datetime.now(timezone.utc).isoformat(),
+        request = {**request, "mode": mode, "created_at": datetime.now(timezone.utc).isoformat(),
                    "request_id": operation_request_id()}
         write_json(folder / "request.json", request)
         self.active_id = job_id
-        self.active = asyncio.create_task(self.run(folder, command))
+        self.active = asyncio.create_task(self.run(folder, command, mode, request["kind"]))
         return self.get(job_id)
 
-    async def run(self, folder: Path, command: tuple[str, Path]) -> None:
+    async def ensure_resident_worker(self, command: tuple[str, Path]) -> None:
+        if self.resident_alive():
+            return
+        if self.resident is None or self.resident.poll() is not None:
+            node, entry = command
+            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+            # Use independent stdio and process groups so Uvicorn shutdown cannot close the portal.
+            self.resident = subprocess.Popen(
+                [node, str(entry), str(self.root), "--portal-process", settings.changsha_mobile_browser],
+                cwd=WORKER, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=flags, start_new_session=os.name != "nt",
+            )
+        deadline = monotonic() + 15
+        while not self.resident_alive():
+            if monotonic() >= deadline:
+                raise TimeoutError("长沙门户会话进程未就绪。")
+            await asyncio.sleep(0.2)
+
+    async def run(self, folder: Path, command: tuple[str, Path], mode: str, kind: str) -> None:
         node, entry = command
         process = None
+        use_resident = mode == "api" and kind != "precheck"
         started = monotonic()
-        log_event("启动长沙移动工作进程")
+        log_event("启动长沙移动工作进程", mode=mode)
         try:
-            process = await asyncio.create_subprocess_exec(
-                node, str(entry), str(self.root), str(folder), settings.changsha_mobile_browser,
-                cwd=WORKER, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-            )
-            await process.wait()
+            if use_resident:
+                await self.ensure_resident_worker(command)
+                write_json(self.portal_queue / f"{folder.name}.queued", {})
+                while self.resident_alive() and not (folder / "result.json").is_file():
+                    await asyncio.sleep(0.25)
+            else:
+                process = await asyncio.create_subprocess_exec(
+                    node, str(entry), str(self.root), str(folder), settings.changsha_mobile_browser,
+                    cwd=WORKER, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                )
+                await process.wait()
             result = read_json(folder / "result.json")
             if not result:
                 write_json(folder / "result.json", {"status": "failed", "error": "长沙移动工作进程异常退出，请检查 Node.js 和依赖安装后重试。"})
@@ -138,8 +190,15 @@ class ChangshaMobileService:
                 metrics.update(portal_succeeded=summary["succeeded"], portal_failed=summary["failed"])
             if result.get("summary"):
                 metrics["exported_rows"] = result["summary"].get("actualRows")
+            if result.get("importResult"):
+                metrics["portal_total"] = result["importResult"].get("total")
+                metrics["portal_failed"] = result["importResult"].get("failed")
+            if result.get("rejectPage"):
+                metrics["portal_total"] = result["rejectPage"]["total"]
+                metrics["page_rows"] = len(result["rejectPage"]["records"])
             log_event("长沙移动任务结果", outcome=outcome, reason=reason,
-                      elapsed_ms=round((monotonic() - started) * 1000), exit_code=process.returncode, **metrics)
+                      elapsed_ms=round((monotonic() - started) * 1000),
+                      exit_code=process.returncode if process is not None else None, mode=mode, **metrics)
         except asyncio.CancelledError:
             if process is not None and process.returncode is None:
                 try:
@@ -147,8 +206,11 @@ class ChangshaMobileService:
                 except ProcessLookupError:
                     pass
                 await process.wait()
-            log_event("长沙移动任务结果", outcome="cancelled", reason="service_shutdown",
-                      elapsed_ms=round((monotonic() - started) * 1000))
+            if use_resident and self.queued(folder.name):
+                log_event("工作台退出，长沙门户继续处理", mode=mode)
+            elif not (folder / "result.json").is_file():
+                log_event("长沙移动任务结果", outcome="cancelled", reason="service_shutdown",
+                          elapsed_ms=round((monotonic() - started) * 1000))
             raise
         except (OSError, ValueError) as exc:
             log_event("长沙移动任务结果", outcome="failed", reason="worker_error", error=exc,
@@ -166,7 +228,7 @@ class ChangshaMobileService:
         progress = read_json(folder / "progress.json")
         if not result:
             result = (
-                {"status": "running"} if self.active_id == job_id else
+                {"status": "running"} if job_id == self.active_id or self.queued(job_id) else
                 {"status": "failed", "error": "服务在任务结束前停止，请按原文件或批次续查。"}
             )
         if request["kind"] == "filing" and "rows" in result:
@@ -182,20 +244,26 @@ class ChangshaMobileService:
         )
         return {
             "id": job_id, "kind": request["kind"], "created_at": request["created_at"],
+            "mode": request.get("mode", "automation"),
             "request_id": request.get("request_id"),
             "files": [file["name"] for file in request.get("files", [])],
             "start": request.get("start"), "end": request.get("end"),
+            "batchId": request.get("batch_id"), "portType": request.get("port_type"),
+            "filingType": request.get("filing_type"),
+            "queryBasis": request.get("query_basis"),
             **progress, **result, "artifacts": artifacts, "can_retry": can_retry,
         }
 
-    def recent(self, kind: str | None = None) -> list[dict]:
+    def recent(self, kind: str | None = None, mode: str | None = None) -> list[dict]:
         jobs = []
         for request_path in (self.root / "jobs").glob("*/request.json"):
             request = read_json(request_path)
-            if request and (kind is None or request["kind"] == kind):
+            if not request or request["kind"] == "session" or (mode is not None and request.get("mode", "automation") != mode):
+                continue
+            if kind is None or request["kind"] == kind or (kind == "reject" and request["kind"] == "reject_list"):
                 jobs.append((request["created_at"], request_path.parent.name))
         return [
-            {key: value for key, value in self.get(job_id).items() if key not in ("rows", "externalChecks")}
+            {key: value for key, value in self.get(job_id).items() if key not in ("rows", "externalChecks", "rejectPage")}
             for _, job_id in sorted(jobs, reverse=True)[:RECENT_JOB_LIMIT]
         ]
 
@@ -235,9 +303,9 @@ class ChangshaMobileService:
         return {"rows": entries, "page": page, "has_more": len(page_rows) > RESULT_PAGE_SIZE}
 
     async def close(self) -> None:
-        if self.active and not self.active.done():
-            self.active.cancel()
-            await asyncio.gather(self.active, return_exceptions=True)
+        if (task := self.active) and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 changsha_mobile_service = ChangshaMobileService(settings.changsha_mobile_data_dir)

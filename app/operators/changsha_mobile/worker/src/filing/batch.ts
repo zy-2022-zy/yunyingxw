@@ -2,7 +2,6 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { access, readdir } from 'node:fs/promises';
 import { loadConfig } from './config.js';
-import { MobilePortal } from './portal.js';
 import { finishResult, ResultPendingError, type FilingFile } from './runner.js';
 import { readFilingState, stateForError, stateForSubmission, stateForTask, writeFilingState, type FilingState } from './state.js';
 import { batchItemSourcePath, buildBatchId, findResumableBatch, hasBatchResult, isBatchSource, matchesBatchInput, readBatchState, summarizeBatch, writeBatchState, type BatchItemState, type BatchState } from './batch-state.js';
@@ -13,6 +12,7 @@ import { splitWorkbookIfNeeded, type SplitWorkbookOptions } from './splitter.js'
 import { appendRunLog, newRunId, setLastNotificationState } from './run-log.js';
 import { mergeSedpWorkbooks } from './sedp.js';
 import { describeValidationFailure } from './validation-report.js';
+import type { FilingType } from './filing-type.js';
 
 export type PreparedBatchItem = {
   sourcePath: string;
@@ -44,7 +44,9 @@ export async function collectBatchFiles(input: { dir?: string; files?: string[] 
   return [...new Set(paths.map((file) => path.resolve(file)))].sort((a, b) => a.localeCompare(b));
 }
 
-export async function prepareBatchFiles(paths: string[], splitOptions: SplitWorkbookOptions = {}, errorDirectory?: string): Promise<PreparedBatchItem[]> {
+export async function prepareBatchFiles(
+  paths: string[], splitOptions: SplitWorkbookOptions = {}, errorDirectory?: string, filingType?: FilingType,
+): Promise<PreparedBatchItem[]> {
   const prepared: PreparedBatchItem[] = [];
   for (const sourcePath of paths) {
     try {
@@ -55,7 +57,7 @@ export async function prepareBatchFiles(paths: string[], splitOptions: SplitWork
           prepared.push({
             sourcePath: part.path,
             fileName: part.fileName,
-            file: await validateUploadFile(part.path),
+            file: await validateUploadFile(part.path, undefined, filingType),
             parentSourcePath: split.split ? split.sourcePath : undefined,
             splitPart: split.split ? { index: part.index, total: part.total, sizeBytes: part.sizeBytes } : undefined,
           });
@@ -154,13 +156,13 @@ function newBatchState(items: PreparedBatchItem[], batchId: string, mode: 'prech
  */
 export async function runBatch(input: {
   config: ReturnType<typeof loadConfig>;
-  portal?: MobilePortal;
+  driver?: import('./runner.js').FilingDriver;
   items: PreparedBatchItem[];
   submit: boolean;
   force: boolean;
   onPolling?: () => Promise<void>;
 }): Promise<BatchState> {
-  const { config, portal, submit, force } = input;
+  const { config, driver, submit, force } = input;
   let items = input.items;
   const startedAt = new Date().toISOString();
   const runId = newRunId();
@@ -178,7 +180,7 @@ export async function runBatch(input: {
       finalState = prechecked;
       return prechecked;
     }
-    if (!portal) throw new Error('批量提交需要浏览器会话。');
+    if (!driver) throw new Error('批量提交需要浏览器会话。');
 
     const resumed = force ? undefined : await findResumableBatch(config.stateDir, items);
     const previous = resumed ?? (force ? undefined : await readBatchState(config.stateDir, batchId));
@@ -274,10 +276,11 @@ export async function runBatch(input: {
         || (filingState.status === 'FAILED' && !filingState.batchId)
         || (filingState.status === 'COMPLETED' && !sameSourceFile);
       if (needsUpload) {
+        if (!driver.upload) throw new Error('普短和 5G 的新报备尚未接入直连提交接口。请按已有门户批次号续查。');
         filingState = stateForSubmission({ sha256: filingFile.sha256, fileName: filingFile.fileName, sourcePath: filingFile.absolutePath });
         filingState.submissionUncertain = true;
         await writeFilingState(config.stateDir, filingState);
-        const submission = await portal.uploadExcel(filingFile.absolutePath);
+        const submission = await driver.upload(filingFile.absolutePath, filingFile.filingType);
         filingState.submissionUncertain = !submission.batchId;
         if (submission.batchId) filingState = stateForTask(filingState, submission.batchId);
         await writeFilingState(config.stateDir, filingState);
@@ -326,7 +329,7 @@ export async function runBatch(input: {
         const itemState = state.items[index];
         let filingState = await readFilingState(config.stateDir, filingFile.sha256, filingFile.absolutePath) ?? pending.filingState;
         try {
-          const result = await portal.queryImportResult(filingFile.fileName, async (portalBatchId) => {
+          const result = await driver.findResult(filingFile.fileName, async (portalBatchId) => {
             filingState = stateForTask(filingState, portalBatchId);
             itemState.batchId = portalBatchId;
             pending.filingState = filingState;
@@ -334,7 +337,7 @@ export async function runBatch(input: {
           }, filingState.batchId);
           if (!result) continue;
           const sedpOutputPath = path.join(resultDirectory(config.reportResultDir, filingFile.absolutePath), `${path.parse(filingFile.fileName).name}-报备结果.xlsx`);
-          const completed = await finishResult(config, filingFile, portal, filingState, { sedpOutputPath, result });
+          const completed = await finishResult(config, filingFile, driver.download, filingState, result, sedpOutputPath);
         itemState.status = 'COMPLETED';
         itemState.sourcePath = completed.sourcePath;
         itemState.batchId = completed.batchId;

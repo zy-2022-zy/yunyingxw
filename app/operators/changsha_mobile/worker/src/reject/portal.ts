@@ -5,8 +5,26 @@ import type { Config } from './config.js';
 import type { DateRange } from './dates.js';
 import { requestContainsBatch } from './task-query.js';
 import { isCompleteXlsx, mergeWorkbooks, repairXlsx } from './workbook.js';
+import { nonnegativeInteger, readExportTask, readPortalDownload } from '../portal-response.js';
+import { createPortalRejectExport, matchesRejectFilters, queryPortalRejects, realPortListPath } from './portal-query.js';
 
 const exact = (label: string) => new RegExp(`^\\s*${label}\\s*$`);
+export type RejectPage = { columns: string[]; records: Record<string, string>[]; total: number; page: number; pageSize: number };
+type SaveFile = (button: Locator, target: string, fileId?: string) => Promise<void>;
+const rejectColumns = ['子端口号', '主端口号', '状态', '创建时间'];
+
+function readPortNumber(value: unknown): string | undefined {
+  if (typeof value === 'string' && /^\d+$/.test(value)) return value;
+  return nonnegativeInteger(value)?.toString();
+}
+
+function readExportFilters(value: unknown) {
+  let decoded: unknown = value;
+  if (typeof value === 'string') {
+    try { decoded = JSON.parse(value); } catch { return undefined; }
+  }
+  return decoded && typeof decoded === 'object' && !Array.isArray(decoded) ? decoded as Record<string, unknown> : undefined;
+}
 export function parseBatch(text: string): string | undefined {
   return text.match(/批次号(?:为)?\s*[：:]\s*(\d{12,})/)?.[1];
 }
@@ -79,6 +97,10 @@ export class RejectPortal {
   private async clickText(label: string): Promise<void> {
     const menu = this.page.locator('.el-menu:visible').first().getByText(label, { exact: true }).filter({ visible: true });
     // 菜单与面包屑可能具有相同文本，优先限定左侧 Element UI 菜单。
+    const toggle = this.page.locator('#hamburger-container:visible');
+    if (!await menu.count() && await this.page.locator('.el-menu--collapse:visible').count() && await toggle.count() === 1) {
+      await toggle.click();
+    }
     const target = await menu.count() ? menu : this.page.getByText(label === '自定义:' ? /^\s*自定义\s*[:：]?\s*$/ : label, { exact: true }).filter({ visible: true });
     await target.first().waitFor({ state: 'visible', timeout: 10_000 });
     if (await target.count() !== 1) throw new Error(`无法唯一定位“${label}”，请核对门户页面结构。`);
@@ -91,11 +113,13 @@ export class RejectPortal {
     return button;
   }
 
-  private async query(batchId?: string): Promise<void> {
+  private async query(batchId?: string, matches?: (url: URL) => boolean): Promise<Response> {
     const button = await this.button(this.page, '查询');
     const requests = new Set<Request>();
     const capture = (r: Request) => {
-      if (['xhr', 'fetch'].includes(r.resourceType()) && (!batchId || requestContainsBatch(r.url(), r.postData(), batchId))) requests.add(r);
+      if (['xhr', 'fetch'].includes(r.resourceType())
+          && (!batchId || requestContainsBatch(r.url(), r.postData(), batchId))
+          && (!matches || matches(new URL(r.url())))) requests.add(r);
     };
     this.page.on('request', capture);
     try {
@@ -105,31 +129,34 @@ export class RejectPortal {
       if (!response.ok() || await response.finished()) throw new Error('门户查询请求失败。');
       await this.page.locator('.el-loading-mask:visible').first().waitFor({ state: 'hidden', timeout: 20_000 });
       await this.page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      return response;
     } finally { this.page.off('request', capture); }
   }
 
-  async prepare(range: DateRange): Promise<void> {
-    // 门户实测：文档所述“真实端口数据管理 + 状态=集团驳回”当前查不出任何记录，
-    // 真正的集团驳回数据在“驳回端口查询”里，以“驳回类型=集团驳回”“驳回时间”筛选。
-    await this.clickText('端口上报管理');
-    await this.clickText('驳回端口查询');
+  async prepare(range: DateRange): Promise<Response> {
+    if (range.start.slice(0, 7) !== range.end.slice(0, 7)) throw new Error('长沙门户的真实端口查询不支持跨月。');
+    if (!await this.sidebarEntryVisible('端口信息报送')) await this.clickText('端口上报管理');
+    await this.clickText('端口信息报送');
+    await this.page.getByRole('tab', { name: '真实端口数据管理', exact: true }).click();
     const reset = this.page.locator('button').filter({ hasText: exact('重置'), visible: true });
     await reset.first().waitFor({ state: 'visible', timeout: 15_000 });
     if (await reset.count() === 1) await reset.click();
     else throw new Error('未找到唯一的重置按钮，不能确保没有残留查询条件。');
-    // 重置后表单会重新渲染，必须等筛选条件就位再填写，否则会读到旧控件。
-    const rejectTime = this.page.locator('.el-form-item:visible').filter({ hasText: /驳回时间/ });
-    await rejectTime.first().waitFor({ state: 'visible', timeout: 15_000 });
-    // 驳回时间范围（门户实测该项可编辑，无需走日历）
-    const rangeInput = rejectTime
-      .locator('.el-date-editor--daterange, .el-date-editor--datetimerange');
+    await this.page.getByRole('button', { name: /^自定义\s*[:：]?$/ }).filter({ visible: true }).click();
+    const status = this.page.locator('.el-form-item:visible')
+      .filter({ has: this.page.locator('.el-form-item__label').filter({ hasText: /^\s*状态\s*[:：]?\s*$/ }) });
+    const statusInput = status.locator('.el-select input');
+    await statusInput.click();
+    await this.page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: exact('集团驳回') }).click();
+    if (await statusInput.inputValue() !== '集团驳回') throw new Error('集团驳回筛选未生效。');
+    // 通过门户日历选择日期，确保输入框和实际查询条件同步。
+    const rangeInput = this.page.locator('.el-date-editor--daterange:visible, .el-date-editor--datetimerange:visible');
     const inputs = rangeInput.locator('input');
     if (await inputs.count() !== 2) throw new Error('找不到唯一驳回时间范围，请核对日期控件。');
-    if (await inputs.nth(0).getAttribute('readonly') !== null) {
-      await inputs.nth(0).click();
-      const picker = this.page.locator('.el-date-range-picker:visible');
-      await picker.waitFor({ state: 'visible' });
-      for (const date of [range.start, range.end]) {
+    await inputs.nth(0).click();
+    const picker = this.page.locator('.el-date-range-picker:visible');
+    await picker.waitFor({ state: 'visible' });
+    for (const date of [range.start, range.end]) {
         const [year, month, day] = date.split('-').map(Number);
         const left = picker.locator('.el-date-range-picker__content.is-left');
         for (let attempt = 0; ; attempt++) {
@@ -144,31 +171,124 @@ export class RejectPortal {
           await picker.locator(difference < 0 ? '.is-left button.el-icon-arrow-left' : '.is-left button.el-icon-arrow-right').click();
         }
         await left.locator('td.available:not(.prev-month):not(.next-month):not(.disabled)').filter({ hasText: exact(String(day)) }).click();
-      }
-    } else {
-      await inputs.nth(0).fill(range.start);
-      await inputs.nth(1).fill(range.end);
-      await inputs.nth(1).press('Tab');
     }
     const assertDate = async () => {
       const start = await inputs.nth(0).inputValue();
       const end = await inputs.nth(1).inputValue();
-      if (start !== range.start || end !== range.end) throw new Error(`驳回时间范围未生效（当前 ${start} ~ ${end}），停止导出。`);
+      if (start !== range.start || end !== range.end) throw new Error('日期范围未生效，停止查询。');
     };
     await assertDate();
-    await this.query();
+    const response = await this.query(undefined, url => url.origin === new URL(this.config.baseUrl).origin
+      && url.pathname.endsWith(realPortListPath) && url.searchParams.get('pageNum') === '1');
+    if (!matchesRejectFilters(new URL(response.url()), range)) {
+      throw new Error('门户未按指定日期发出查询请求，请重新选择日期。');
+    }
     await assertDate();
+    return response;
   }
 
-  async createExport(): Promise<string> {
-    await (await this.button(this.page, '批量导出')).click();
+  private async jumpToPage(range: DateRange, requestedPage: number) {
+    const pager = this.page.locator('.el-pagination:visible');
+    const jump = pager.locator('.el-pagination__jump input');
+    await jump.fill(String(requestedPage));
+    const [response] = await Promise.all([
+      this.page.waitForResponse(value => {
+        const url = new URL(value.url());
+        return url.origin === new URL(this.config.baseUrl).origin && matchesRejectFilters(url, range)
+          && url.searchParams.get('pageNum') === String(requestedPage);
+      }, { timeout: 20_000 }),
+      jump.press('Enter'),
+    ]);
+    if (!response.ok() || await response.finished()) throw new Error('门户翻页失败。');
+    await this.page.locator('.el-loading-mask:visible').first().waitFor({ state: 'hidden', timeout: 20_000 });
+    await this.page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    if ((await pager.locator('.el-pager .active').innerText()).trim() !== String(requestedPage)) {
+      throw new Error('门户未切换到指定页码。');
+    }
+    return response;
+  }
+
+  async readRejectPage(range: DateRange, page: number) {
+    await this.prepare(range);
+    const pager = this.page.locator('.el-pagination:visible').first();
+    const totalText = await pager.locator('.el-pagination__total').textContent();
+    const total = nonnegativeInteger(totalText?.match(/共\s*([\d,]+)\s*条/)?.[1].replaceAll(',', ''));
+    const sizeText = await pager.locator('.el-pagination__sizes input').inputValue();
+    const pageSize = nonnegativeInteger(sizeText.match(/^(\d+)\s*条/)?.[1]);
+    if (total === undefined || !pageSize) throw new Error('无法识别门户分页总数或分页大小。');
+    if (page > Math.max(1, Math.ceil(total / pageSize))) throw new Error('查询页码超过结果页数。');
+    if (page > 1) await this.jumpToPage(range, page);
+    return this.checkRejectPage(range, page, pageSize, total, await this.readRejectTable());
+  }
+
+  async readRejectPageFromResponse(range: DateRange, page: number) {
+    const result = await queryPortalRejects(this.page, this.config.baseUrl, range, page);
+    const { pageSize } = result;
+    if (page > Math.max(1, Math.ceil(result.total / pageSize))) throw new Error('查询页码超过结果页数。');
+    const records = result.rows.map(entry => {
+      const realPort = readPortNumber(entry.realPortNo);
+      if (!realPort || String(entry.portStatus) !== '31' || typeof entry.createTime !== 'string') {
+        throw new Error('真实端口接口记录缺少子端口号或创建时间，或与集团驳回筛选不一致。');
+      }
+      return {
+        '子端口号': realPort, '主端口号': readPortNumber(entry.masterPortNo) ?? '', '状态': '集团驳回',
+        '创建时间': entry.createTime,
+      };
+    });
+    return this.checkRejectPage(range, page, pageSize, result.total, records);
+  }
+
+  private async readRejectTable() {
+    const columns = rejectColumns;
+    const portColumn = columns[0];
+    const table = this.page.locator('.el-table:visible').filter({
+      has: this.page.locator('.el-table__header-wrapper th').filter({ hasText: exact(portColumn) }),
+    });
+    if (await table.count() !== 1) throw new Error('无法唯一定位驳回结果表格。');
+    const headers = (await table.locator('.el-table__header-wrapper th').allTextContents()).map(value => value.trim());
+    const indices = columns.map(column => headers.indexOf(column));
+    if (indices.some(index => index < 0)) throw new Error('驳回结果表头缺失，停止读取。');
+    const rows = await table.locator('.el-table__body-wrapper tr.el-table__row').evaluateAll(elements =>
+      elements.map(row => Array.from(row.querySelectorAll('td'), td => td.textContent?.trim() ?? '')));
+    return rows.map(row => Object.fromEntries(columns.map((column, index) => [column, row[indices[index]] ?? ''])));
+  }
+
+  private checkRejectPage(
+    range: DateRange, page: number, pageSize: number, total: number, records: Record<string, string>[],
+  ): RejectPage {
+    if (records.some(row => row['状态'] !== '集团驳回' || !row['子端口号']
+      || row['创建时间'].slice(0, 10) < range.start || row['创建时间'].slice(0, 10) > range.end)) {
+      throw new Error('门户返回了不符合当前筛选条件的记录。');
+    }
+    if (records.length !== Math.min(pageSize, Math.max(0, total - (page - 1) * pageSize))) {
+      throw new Error('驳回列表数量与门户分页不一致，请重新查询。');
+    }
+    return { columns: rejectColumns, records, total, page, pageSize };
+  }
+
+  private sidebarEntryVisible(label: string) {
+    return this.page.locator('.el-menu:visible').first().getByText(label, { exact: true }).filter({ visible: true }).first().isVisible();
+  }
+
+  private async submitExport(): Promise<void> {
     const dialogs = this.page.locator('.el-message-box:visible, [role="dialog"]:visible:not(:has(.el-message-box))');
-    const confirmation = dialogs.filter({ hasText: /确定.*导出|是否.*导出/ });
+    const confirmation = dialogs.filter({ hasText: /确定.*导出|是否.*导出/ }).filter({ hasNotText: /批次号/ });
     // 有些版本直接创建任务，有些版本先弹确认框。
+    await (await this.button(this.page, '批量导出')).click();
     await this.page.waitForFunction(() => Array.from(document.querySelectorAll('.el-message-box, [role="dialog"]')).some(e =>
       (e as HTMLElement).offsetHeight > 0 && /批次号|确定.*导出|是否.*导出/.test((e as HTMLElement).innerText)), undefined, { timeout: 15_000 });
     if (await confirmation.count() === 1) await (await this.button(confirmation, '确定')).click();
-    const notice = dialogs.filter({ hasText: /批次号/ });
+  }
+
+  createExportFromResponse(range: DateRange): Promise<string> {
+    return createPortalRejectExport(this.page, this.config.baseUrl, range);
+  }
+
+  async createExport(range: DateRange): Promise<string> {
+    await this.prepare(range);
+    await this.submitExport();
+    const notice = this.page.locator('.el-message-box:visible, [role="dialog"]:visible:not(:has(.el-message-box))')
+      .filter({ hasText: /批次号/ });
     const exportError = this.page.locator('.el-message:visible, .el-notification:visible')
       .filter({ hasText: /操作异常|导出失败|系统错误|无符合|暂无.*数据/ });
     await notice.or(exportError).first().waitFor({ state: 'visible', timeout: 30_000 });
@@ -190,11 +310,15 @@ export class RejectPortal {
     await this.page.locator('th:visible').filter({ hasText: exact('已导数量') }).first().waitFor();
   }
 
-  async findTask(batchId: string): Promise<Locator | undefined> {
+  private async queryExportTask(batchId: string, matches?: (url: URL) => boolean) {
     const field = this.page.locator('.el-form-item:visible').filter({ hasText: /批次号/ }).locator('input');
     await field.fill(batchId);
-    await this.query(batchId);
+    const response = await this.query(batchId, matches);
     if (await field.inputValue() !== batchId) throw new Error('查询批次号已改变，停止下载。');
+    return response;
+  }
+
+  private async findExportRow(batchId: string) {
     const rows = this.page.locator('.el-table__body-wrapper tr:visible, table tbody tr:visible');
     const matches: Locator[] = [];
     const signatures = new Set<string>();
@@ -212,16 +336,32 @@ export class RejectPortal {
     const cells = (await row.locator('td').allTextContents()).map(v => v.trim());
     const nameIndex = headers.indexOf('任务名称'), statusIndex = headers.indexOf('状态');
     if (nameIndex < 0 || statusIndex < 0) throw new Error('导出任务表头缺失。');
-    // 门户实测：从“驳回端口查询”导出的任务名称是“驳回端口导出”，数据类别“驳回端口”。
-    if (cells[nameIndex] !== '驳回端口导出') throw new Error(`该批次任务名称不是“驳回端口导出”，停止下载。`);
+    if (cells[nameIndex] !== '真实端口') throw new Error('该批次不是方法一的真实端口导出任务。');
     const state = taskStatus(cells[statusIndex] ?? '');
     if (state === 'failed') throw new Error('导出任务失败，请在门户核查。');
-    if (state === 'pending') return undefined;
-    return row;
+    return state === 'complete' ? row : undefined;
+  }
+
+  private async findTask(batchId: string, range?: DateRange) {
+    const response = await this.queryExportTask(batchId, url =>
+      url.origin === new URL(this.config.baseUrl).origin && url.pathname.endsWith('/file/exportTask/pageList'));
+    const task = await readExportTask(response, batchId);
+    if (!task) return undefined;
+    const filters = readExportFilters(task.exportParams);
+    if (task.taskName !== '真实端口' || String(filters?.portType) !== '2' || String(filters?.portStatus) !== '31'
+      || typeof filters?.createTimeStart !== 'string' || !/^\d{4}-\d{2}-\d{2} 00:00:00$/.test(filters.createTimeStart)
+      || typeof filters.createTimeEnd !== 'string' || !/^\d{4}-\d{2}-\d{2} 23:59:59$/.test(filters.createTimeEnd)
+      || (range && (filters.createTimeStart !== range.start + ' 00:00:00'
+        || filters.createTimeEnd !== range.end + ' 23:59:59'))) {
+      throw new Error('该批次不是指定日期范围内方法一的真实端口集团驳回导出任务。');
+    }
+    const row = await this.findExportRow(batchId);
+    if (!row || String(task.taskStatus) !== '30') return undefined;
+    return { row, singleFile: Boolean(task.dataFilePath) };
   }
 
   /** 点击批次行的“下载”，门户会弹出该批次导出的文件列表。 */
-  private async openFileList(row: Locator): Promise<Locator> {
+  private async exportDownloadButton(row: Locator): Promise<Locator> {
     let button = row.getByRole('button', { name: /下载/ }).or(row.getByRole('link', { name: /下载/ })).filter({ visible: true });
     if (await button.count() === 0) {
       // Element UI 固定操作列独立渲染，必须按行号回退定位，不能取全页首个下载。
@@ -230,7 +370,11 @@ export class RejectPortal {
       button = fixed.locator('button, a').filter({ hasText: /下载/ }).filter({ visible: true });
     }
     if (await button.count() !== 1) throw new Error('无法唯一定位该批次的下载按钮。');
-    await button.first().click();
+    return button.first();
+  }
+
+  private async openFileList(row: Locator): Promise<Locator> {
+    await (await this.exportDownloadButton(row)).click();
     const dialog = this.page.locator('.el-message-box:visible, [role="dialog"]:visible:not(:has(.el-message-box))')
       .filter({ hasText: /文件标识|文件列表/ });
     await dialog.first().waitFor({ state: 'visible', timeout: 15_000 });
@@ -241,7 +385,7 @@ export class RejectPortal {
   }
 
   /** 门户按分片导出，一次导出会有多个 xlsx，需要逐个下载后合并。 */
-  private async downloadParts(dialog: Locator, batchId: string): Promise<string[]> {
+  private async downloadParts(dialog: Locator, batchId: string, saveFile: SaveFile): Promise<string[]> {
     await mkdir(this.config.downloadDir, { recursive: true });
     const seen = new Set<string>();
     const saved: string[] = [];
@@ -262,7 +406,7 @@ export class RejectPortal {
         if (await button.count() !== 1) throw new Error(`无法定位分片 ${fileId} 的下载按钮。`);
         const part = path.join(this.config.downloadDir, `集团驳回-${batchId}-${fileId}.xlsx`);
         // 续查时复用已完整下载的分片，只补齐缺失或损坏的。
-        if (!await this.hasValidShard(part)) await this.downloadOne(button.first(), part);
+        if (!await this.hasValidShard(part)) await saveFile(button.first(), part, fileId);
         saved.push(part);
       }
       const next = dialog.locator('.el-pagination:visible').first().locator('button.btn-next, .el-pagination button.el-icon-arrow-right').first();
@@ -316,12 +460,7 @@ export class RejectPortal {
     context.on('page', capturePage);
     context.on('response', captureResponse);
     try {
-      await button.click();
-      const confirmation = this.page.locator('.el-message-box:visible, [role="dialog"]:visible:not(:has(.el-message-box))')
-        .filter({ hasText: /确定.*下载/ });
-      if (await confirmation.waitFor({ state: 'visible', timeout: 3_000 }).then(() => true).catch(() => false)) {
-        await (await this.button(confirmation, '确定')).click();
-      }
+      await this.clickShardDownload(button);
       const deadline = Date.now() + 60_000;
       while (Date.now() < deadline) {
         if (nativeDownload) {
@@ -355,22 +494,54 @@ export class RejectPortal {
     }
   }
 
-  async download(row: Locator, batchId: string): Promise<string> {
+  private async clickShardDownload(button: Locator): Promise<void> {
+    await button.click();
+    const confirmation = this.page.locator('.el-message-box:visible, [role="dialog"]:visible:not(:has(.el-message-box))')
+      .filter({ hasText: /确定.*下载/ });
+    if (await confirmation.waitFor({ state: 'visible', timeout: 3_000 }).then(() => true).catch(() => false)) {
+      await (await this.button(confirmation, '确定')).click();
+    }
+  }
+
+  private async saveFileFromResponse(button: Locator, target: string, fileId?: string): Promise<void> {
+    const bytes = await readPortalDownload(this.page.context(), this.config.baseUrl, fileId ? 'downloadFileByFileId' : 'downloadFile',
+      () => this.clickShardDownload(button));
+    await writeFile(target + '.part', bytes);
+    await rename(target + '.part', target);
+  }
+
+  private async download(row: Locator, batchId: string, singleFile: boolean, saveFile: SaveFile): Promise<string> {
+    const target = path.join(this.config.downloadDir, `集团驳回-${batchId}.xlsx`);
+    if (singleFile) {
+      await mkdir(this.config.downloadDir, { recursive: true });
+      await saveFile(await this.exportDownloadButton(row), target);
+      return target;
+    }
     const dialog = await this.openFileList(row);
-    const parts = await this.downloadParts(dialog, batchId);
+    const parts = await this.downloadParts(dialog, batchId, saveFile);
     // 门户按分片导出，多个文件需要合并成一份结果。
-    const merged = await mergeWorkbooks(parts, path.join(this.config.downloadDir, `集团驳回-${batchId}.xlsx`));
+    const merged = await mergeWorkbooks(parts, target);
     // 合并成功后清理分片，只保留最终结果。
     if (parts.length > 1) for (const part of parts) await unlink(part).catch(() => undefined);
     return merged;
   }
 
-  async waitAndDownload(batchId: string): Promise<string> {
+  async waitAndDownload(batchId: string, range?: DateRange): Promise<string> {
+    return this.waitForExport(batchId, this.downloadOne.bind(this), range);
+  }
+
+  async waitAndDownloadFromResponse(batchId: string, range?: DateRange): Promise<string> {
+    return this.waitForExport(batchId, this.saveFileFromResponse.bind(this), range);
+  }
+
+  private async waitForExport(
+    batchId: string, saveFile: SaveFile, range?: DateRange,
+  ): Promise<string> {
     await this.openResults();
     const deadline = Date.now() + this.config.pollTimeoutMs;
     do {
-      const row = await this.findTask(batchId);
-      if (row) return this.download(row, batchId);
+      const task = await this.findTask(batchId, range);
+      if (task) return this.download(task.row, batchId, task.singleFile, saveFile);
       await this.page.waitForTimeout(Math.min(this.config.pollIntervalMs, Math.max(1, deadline - Date.now())));
     } while (Date.now() < deadline);
     throw new Error(`导出批次 ${batchId} 尚未完成；用 results --batch-id ${batchId} 继续查询。`);

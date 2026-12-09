@@ -40,24 +40,22 @@ function loadBusinessRows(filePath: string, headerRow?: number): { header: strin
 }
 
 /**
- * 把门户导出的“驳回端口”结果转换成 SEDP 上传格式。
- * 集团驳回记录代表再次上传报备必然失败，因此报备结果固定为“失败”，
- * 备注按要求统一写“集团驳回”；签名列按要求留空。
- * 门户导出的“端口”既有真实端口也有局数据端口，SEDP 的“子端口”列两者都要，
- * 因此逐行原样带出，不按端口类型筛选。
+ * 把门户导出的真实端口集团驳回结果转换成 SEDP。
  */
 export function buildSedpRows(sourcePath: string, headerRow?: number): {
   header: string[]; rows: unknown[][]; byPortType: Record<string, number>;
 } {
   const { header, rows } = loadBusinessRows(sourcePath, headerRow);
-  const portIndex = header.indexOf('端口');
-  const typeIndex = header.indexOf('驳回类型');
+  const portIndex = header.findIndex(column => ['端口', '子端口号', '真实发送端口号', '真实端口号', '真实端口'].includes(column));
+  const typeIndex = header.findIndex(column => ['驳回类型', '状态', '端口状态'].includes(column));
   const portTypeIndex = header.indexOf('端口类型');
-  if (portIndex < 0) throw new Error('下载文件缺少“端口”列。');
+  if (portIndex < 0) throw new Error('下载文件缺少真实端口号列。');
+  if (header[portIndex] !== '端口' && typeIndex < 0) throw new Error('无法从真实端口导出文件确认集团驳回状态。');
   if (typeIndex >= 0) {
     const types = new Set(rows.map(row => asText(row[typeIndex])));
-    if (types.size > 1) throw new Error(`下载文件包含多种驳回类型（${[...types].join('、')}），只处理集团驳回。`);
-    if (types.size === 1 && !types.has('集团驳回')) throw new Error(`下载文件的驳回类型是“${[...types][0]}”，不是集团驳回，停止转换。`);
+    if ([...types].some(value => value !== '集团驳回' && value !== '31')) {
+      throw new Error('真实端口导出文件包含其他状态，已停止转换为集团驳回结果。');
+    }
   }
   const byPortType: Record<string, number> = {};
   const records = rows.map(row => {

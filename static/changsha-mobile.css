@@ -11,6 +11,13 @@
 .cs-history table { min-width: 550px; }
 .cs-history-feedback { margin: 0 0 12px; }
 .cs-history-feedback.error { color: #b53f46; }
+.cs-query-mode { min-width: 0; padding-top: 12px; }
+.cs-query-mode legend { font-size: 13px; font-weight: 650; padding: 0 6px; }
+.cs-mode-options { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+.cs-mode-options label { font-size: 13px; display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.cs-mode-options input { accent-color: #265ea7; }
+#cs-open-portal { margin-top: 10px; }
+.cs-query-mode .cs-history-feedback { margin: 10px 0 0; }
 .cs-history-download { margin: 0 0 12px; }
 .cs-history-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
 .cs-history-actions summary { cursor: pointer; }
@@ -27,6 +34,9 @@
 .cs-dialog::backdrop { background: #17283f55; }
 .cs-dialog-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .cs-dialog .tag[hidden], #cs-detail-status[hidden] { display: none; }
+#cs-failure-export-field[hidden], #cs-batch-result-status[hidden] { display: none; }
+#cs-filing-type { align-self: flex-start; }
+#cs-batch-lookup summary { cursor: pointer; }
 .cs-result-actions:empty { display: none; }
 .cs-rows td:first-child { min-width: 150px; overflow-wrap: anywhere; }
 .cs-rows td:nth-child(6), .cs-port-rows td:last-child { min-width: 160px; overflow-wrap: anywhere; }
@@ -34,5 +44,5 @@
 .cs-result-head h3 { font-size: 14px; margin: 0; overflow-wrap: anywhere; }
 [data-cs-part="result-page"][hidden] { display: none; }
 @media (max-width: 640px) {
-  #changsha-nav { grid-template-columns: repeat(2, 1fr); }
+  #changsha-nav { grid-template-columns: repeat(3, 1fr); }
 }
