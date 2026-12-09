@@ -158,7 +158,7 @@ async def load_query_result(query_id: UUID, response: Response):
 
 @router.get("/query-history/{query_id}/excel")
 async def download_query_result(
-    query_id: UUID, status: Annotated[list[Literal["已生效", "已驳回"]] | None, Query()] = None,
+    query_id: UUID, status: Annotated[list[Literal["已生效", "已驳回", "待审核"]] | None, Query()] = None,
 ):
     view = await _saved_query(query_id)
     workbook = await asyncio.to_thread(queries.excel, view, status or [])

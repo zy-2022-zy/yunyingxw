@@ -20,6 +20,7 @@ const queryEnd = byId("my-query-end");
 const queryDownload = byId("my-query-download");
 const historyRows = byId("my-query-history-rows");
 const statusFilters = [...document.querySelectorAll("#my-query-result [data-my-audit-filter]")];
+const auditTones = new Map([["已生效", "green"], ["已驳回", "red"], ["待审核", "orange"]]);
 const selectedStatuses = new Set();
 const rowsPerPage = 50;
 let busy = false;
@@ -315,6 +316,13 @@ function renderResultPage() {
     const tr = document.createElement("tr");
     row.forEach((value, index) => {
       const cell = tr.insertCell();
+      if (index === auditIndex && auditTones.has(value)) {
+        const tag = document.createElement("span");
+        tag.className = "tag " + auditTones.get(value);
+        tag.textContent = value;
+        cell.append(tag);
+        return;
+      }
       switch (columns[index]) {
       case "驳回原因": cell.className = "my-rejection-reason"; break;
       case "驳回原因总结": cell.className = "my-rejection-summary"; break;

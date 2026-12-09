@@ -613,6 +613,7 @@
       <div class="actions" role="group" aria-label="审核状态筛选">
         <button class="btn" type="button" data-my-audit-filter="已生效" aria-pressed="false">已生效</button>
         <button class="btn" type="button" data-my-audit-filter="已驳回" aria-pressed="false">已驳回</button>
+        <button class="btn" type="button" data-my-audit-filter="待审核" aria-pressed="false">待审核</button>
         <span class="muted" id="my-query-count" aria-live="polite"></span>
         <button class="btn" id="my-query-download" type="button">下载 Excel</button>
       </div>
@@ -798,6 +799,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js?v=local-storage"></script>
 <script type="module" src="/local-storage.js"></script>
-<script type="module" src="/mobile-yinliu.js?v=local-storage"></script>
+<script type="module" src="/mobile-yinliu.js?v=pending-audit"></script>
 </body>
 </html>
