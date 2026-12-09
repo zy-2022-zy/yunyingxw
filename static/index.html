@@ -536,13 +536,12 @@
   <header class="report-page-head"><h1>移动集团引流</h1></header>
   <section class="panel" aria-labelledby="my-session-heading">
     <div class="panel-head"><h2 id="my-session-heading">短彩自服务平台</h2></div>
-    <p class="muted">在专用 Chrome 完成短信验证并选好地区账号，返回这里刷新登录状态。</p>
+    <p class="muted">在专用 Chrome 完成短信登录后，返回这里刷新登录状态并选择报备公司。</p>
     <div class="toolbar">
       <div class="field"><label for="my-network">访问入口</label><select class="btn" id="my-network"><option value="public">公网</option><option value="vpn">VPN</option></select></div>
       <button class="btn" id="my-open" type="button">打开门户 Chrome</button>
       <button class="btn" id="my-refresh" type="button">刷新登录状态</button>
-      <div class="field"><label for="my-workspace">工作区域</label><select class="btn" id="my-workspace" disabled><option value="">请先登录</option></select></div>
-      <button class="btn" id="my-workspace-open" type="button" disabled>登录其他区域</button>
+      <div class="field"><label for="my-workspace">报备公司</label><select class="btn" id="my-workspace" disabled><option value="">请先登录</option></select></div>
     </div>
     <div class="notice show info" id="my-session-notice" role="status">请打开门户 Chrome。</div>
   </section>
@@ -749,6 +748,6 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js"></script>
-<script type="module" src="/mobile-yinliu.js?v=rejection-summary"></script>
+<script type="module" src="/mobile-yinliu.js?v=company-switch"></script>
 </body>
 </html>

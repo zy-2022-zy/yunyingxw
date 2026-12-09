@@ -33,7 +33,7 @@ class BrowserRequest(BaseModel):
 
 
 class WorkspaceRequest(BaseModel):
-    account: str = ""
+    account: str
 
 
 class ExportRequest(BaseModel):
@@ -111,7 +111,7 @@ async def _history_directory() -> Path | None:
 async def _require_history_directory() -> Path:
     directory = await _history_directory()
     if directory is None:
-        raise HTTPException(422, "请先登录门户并选择工作区域。")
+        raise HTTPException(422, "请先登录门户并确认当前报备公司。")
     return directory
 
 
@@ -139,7 +139,7 @@ async def _saved_query(query_id: UUID) -> dict:
         directory = await _require_history_directory()
         result = await asyncio.to_thread(queries.get, directory, query_id)
     if result is None:
-        raise HTTPException(404, "当前工作区域的最近查询中找不到这条结果。")
+        raise HTTPException(404, "当前公司的最近查询中找不到这条结果。")
     return result
 
 

@@ -5,7 +5,6 @@ const uploadForm = byId("my-upload-form");
 const queryForm = byId("my-query-form");
 const networkSelect = byId("my-network");
 const workspaceSelect = byId("my-workspace");
-const workspaceOpen = byId("my-workspace-open");
 const openButton = byId("my-open");
 const refreshButton = byId("my-refresh");
 const views = [...document.querySelectorAll("#mobile-yinliu-nav [data-my-view]")];
@@ -23,7 +22,6 @@ const selectedStatuses = new Set();
 const rowsPerPage = 50;
 let busy = false;
 let authenticated = false;
-let portalOpen = false;
 let connectedNetwork = null;
 let activeAccount = "";
 let queryResult = null;
@@ -46,8 +44,7 @@ function updateControls() {
   openButton.disabled = busy;
   refreshButton.disabled = busy;
   networkSelect.disabled = busy;
-  workspaceSelect.disabled = busy || connectedNetwork !== networkSelect.value || !workspaceSelect.querySelector("option[value]:not([value=''])");
-  workspaceOpen.disabled = busy || !portalOpen || connectedNetwork !== networkSelect.value;
+  workspaceSelect.disabled = busy || !connected || workspaceSelect.options.length < 2;
   queryMode.disabled = busy;
   queryStart.disabled = busy || queryMode.value !== "time";
   queryEnd.disabled = busy || queryMode.value !== "time";
@@ -67,14 +64,13 @@ function updateControls() {
 
 async function showSession(data, followBrowser) {
   const changed = connectedNetwork !== data.network || activeAccount !== data.account;
-  portalOpen = data.open;
   authenticated = data.authenticated;
   connectedNetwork = data.network;
   activeAccount = data.account || "";
   if (followBrowser && data.open) networkSelect.value = connectedNetwork;
   const options = (data.workspaces || []).slice();
   if (activeAccount && !options.includes(activeAccount)) options.unshift(activeAccount);
-  workspaceSelect.replaceChildren(...(activeAccount ? [] : [new Option("请选择工作区域", "")]),
+  workspaceSelect.replaceChildren(...(activeAccount ? [] : [new Option("请先登录门户", "")]),
     ...options.map(account => new Option(account, account)));
   workspaceSelect.value = activeAccount;
   if (changed) {
@@ -88,10 +84,10 @@ async function showSession(data, followBrowser) {
     notice("my-query-notice", "");
   }
   if (!data.open) notice("my-session-notice", "请打开门户 Chrome。");
-  else if (!data.authenticated) notice("my-session-notice", "请在专用 Chrome 中完成登录并选择地区账号。");
+  else if (!data.authenticated) notice("my-session-notice", "请在专用 Chrome 中完成登录。");
   else if (connectedNetwork !== networkSelect.value) notice("my-session-notice", "点击「打开门户 Chrome」切换访问入口。");
   else {
-    const account = data.account ? "。当前账号 " + data.account : "";
+    const account = data.account ? "。当前报备公司 " + data.account : "";
     notice("my-session-notice", "自服务平台已登录" + account + "。", "success");
   }
   await refreshRecentImports();
@@ -141,14 +137,24 @@ workspaceSelect.addEventListener("change", () => {
   const account = workspaceSelect.value;
   workspaceSelect.value = activeAccount;
   if (!account || account === activeAccount) return;
-  run("my-session-notice", "正在切换工作区域…", async () => {
-    await showSession(await (await request("/workspace", jsonPost({account}))).json());
+  run("my-session-notice", "正在切换报备公司…", async () => {
+    try {
+      await showSession(await (await request("/workspace", jsonPost({account}))).json());
+    } catch (error) {
+      const current = await request("/session").then(response => response.json()).catch(() => null);
+      if (current) {
+        await showSession(current);
+        if (isConnected() && activeAccount === account) return;
+      } else {
+        authenticated = false;
+        clearQueryResult();
+        await refreshRecentImports();
+        await refreshRecentQueries();
+      }
+      throw error;
+    }
   });
 });
-workspaceOpen.addEventListener("click", () => run("my-session-notice", "正在打开其他区域的登录页面…", async () => {
-  await showSession(await (await request("/workspace", jsonPost({}))).json());
-  notice("my-session-notice", "请在新门户标签页登录并选择地区。完成后点击「刷新登录状态」，再从「工作区域」选择。");
-}));
 networkSelect.addEventListener("change", () => {
   updateControls();
   if (connectedNetwork !== networkSelect.value) {
@@ -212,7 +218,7 @@ async function refreshRecentImports() {
     const {items} = await (await request("/imports")).json();
     if (load !== recentLoad) return;
     if (!items.length) {
-      status.textContent = "当前工作区域暂无通过本工具保存的上传记录。";
+      status.textContent = "当前公司暂无通过本工具保存的上传记录。";
       return;
     }
 
@@ -266,7 +272,7 @@ async function refreshRecentQueries() {
     const {items} = await (await request("/query-history")).json();
     if (load !== historyLoad) return;
     if (!items.length) {
-      status.textContent = "当前工作区域暂无查询记录。";
+      status.textContent = "当前公司暂无查询记录。";
       return;
     }
     for (const item of items) {
@@ -478,4 +484,7 @@ queryForm.addEventListener("submit", event => {
 
 setQueryMode();
 page.addEventListener("mobile-yinliu-tab-shown", () => refresh(true));
+window.addEventListener("focus", () => {
+  if (page.classList.contains("active")) refresh();
+});
 if (page.classList.contains("active")) refresh(true);

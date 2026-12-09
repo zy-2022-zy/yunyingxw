@@ -46,6 +46,8 @@ SUBMISSION_TIMEOUT_SECONDS = 300
 REJECTED = "已驳回"
 REJECTION_FALLBACK = "具体原因请到系统去查看。"
 REJECTION_COLUMN = "驳回原因"
+COMPANY_SWITCH = ".right-menu .change-no [role=button][aria-controls]"
+COMPANY_NAME = ".right-menu .avatar-wrapper .userName"
 
 
 class PortalError(Exception):
@@ -94,44 +96,48 @@ class PortalSession:
         pages = self._portal_pages(network)
         return self.page if self.page in pages else next(iter(pages), None)
 
-    async def _workspaces(self) -> dict[str, Page]:
-        pages = self._portal_pages(self.network)
-        active = self.page
-        if active is not None and active in pages:
-            pages.remove(active)
-            pages.insert(0, active)
-        workspaces = {}
-        for page in pages:
-            with suppress(BrowserError):
-                if await _is_authenticated(page):
-                    if account := await _account(page):
-                        workspaces.setdefault(account, page)
-        return workspaces
-
     async def workspace_status(self) -> dict:
         current = await self.status()
-        return {**current, "workspaces": list(await self._workspaces())}
+        companies = []
+        if current["authenticated"] and self.page is not None:
+            menu = await _company_menu(self.page)
+            if menu is not None:
+                names = await menu.locator(".el-dropdown-menu__item").all_text_contents()
+                companies = list(dict.fromkeys(name.strip() for name in names if name.strip()))
+        return {**current, "workspaces": companies}
 
     async def switch_workspace(self, account: str) -> dict:
-        current = await self.status()
-        if self.context is None or not current["open"]:
-            raise PortalError("请先打开门户 Chrome。")
-        if account:
-            selected = (await self._workspaces()).get(account)
-            if selected is None:
-                raise PortalError("这个工作区域的门户会话已关闭或已退出，请重新登录。")
-            self.page = selected
-        else:
-            for page in self._portal_pages(self.network):
-                if await page.get_by_placeholder("短信验证码").first.is_visible():
-                    await page.bring_to_front()
-                    break
-            else:
-                page = await self.context.new_page()
-                page.set_default_timeout(settings.browser_timeout_ms)
-                await page.goto(self._url(ENTRANCES[self.network]), wait_until="domcontentloaded")
-                await page.bring_to_front()
-        return await self.workspace_status()
+        page = await self.require_login()
+        if account == await _account(page):
+            return await self.workspace_status()
+        await _require_import_idle(page)
+        menu = await _company_menu(page)
+        if menu is None:
+            raise PortalError("门户右上角暂未显示切换公司菜单，请刷新登录状态。")
+        option = menu.get_by_text(account, exact=True)
+        if await option.count() != 1:
+            raise PortalError("当前门户账号的切换菜单中找不到该公司，请刷新登录状态。")
+        try:
+            if not await menu.is_visible():
+                await page.locator(COMPANY_SWITCH).click()
+                await menu.wait_for()
+            async with page.expect_response(
+                lambda response: _portal_response(page, response)
+                and response.request.method == "POST"
+                and urlsplit(response.url).path.endswith("/switchUser")
+            ) as result:
+                await option.click()
+            await _wait_response(await result.value)
+            await page.locator(COMPANY_NAME).filter(
+                has_text=re.compile(rf"^\s*{re.escape(account)}\s*$"),
+            ).wait_for()
+            await _require_navigation(page)
+        except BrowserTimeout as exc:
+            raise PortalError("暂未确认公司切换，请刷新登录状态核对门户右上角的公司。") from exc
+        current = await self.workspace_status()
+        if not current["authenticated"] or current["account"] != account:
+            raise PortalError("门户尚未进入所选公司，请刷新登录状态核对。")
+        return current
 
     async def open(self, network: Network) -> dict:
         await self._restore()
@@ -216,9 +222,16 @@ class PortalSession:
 
 
 async def _account(page: Page) -> str:
-    triggers = page.locator(".el-dropdown [role=button][aria-haspopup]:visible")
-    text = await triggers.all_inner_texts()
+    text = await page.locator(COMPANY_NAME).all_inner_texts()
     return next((name.strip() for name in text if name.strip()), "")
+
+
+async def _company_menu(page: Page) -> Locator | None:
+    trigger = page.locator(COMPANY_SWITCH)
+    if not await trigger.count():
+        return None
+    menu_id = await trigger.get_attribute("aria-controls")
+    return page.locator(f'ul.el-dropdown-menu[id="{menu_id}"]') if menu_id else None
 
 
 async def _is_authenticated(page: Page) -> bool:
