@@ -97,6 +97,15 @@ function showView(view, focus = false) {
     if (current) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
+  // 侧边栏两套菜单（实名 / 引流）共用一个 nav，切到实名时必须把引流面板也藏掉，
+  // 否则两套面板会叠在一起。guangxi-drainage.js 里挂的 hideAll 会做这件事，
+  // 但点击顺序上本函数后跑，所以这里再兜一次。
+  for (const button of document.querySelectorAll("#guangxi-nav [data-gxd-view]")) {
+    const section = root.querySelector("#gxd-" + button.dataset.gxdView);
+    if (section) section.hidden = true;
+    button.classList.remove("active");
+    button.removeAttribute("aria-current");
+  }
   const heading = $("heading");
   if (heading) heading.textContent = titles[view];
   const crumb = document.getElementById("crumb");

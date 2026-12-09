@@ -24,7 +24,8 @@
 .nav[hidden],.top-actions[hidden]{display:none}
 </style>
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
-<link rel="stylesheet" href="/guangxi-telecom.css?v=gx-stage3">
+<link rel="stylesheet" href="/guangxi-telecom.css?v=gx-stage4">
+<link rel="stylesheet" href="/guangxi-drainage.css?v=gxd-web1">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 <link rel="stylesheet" href="/shanghai-mobile.css">
 </head>
@@ -51,10 +52,15 @@
     <button type="button" data-sh-view="ledger" aria-controls="sh-ledger"><span class="ico" aria-hidden="true">▤</span>报备台账</button>
   </nav>
   <nav class="nav" id="guangxi-nav" aria-label="广西电信功能" hidden>
+    <div class="nav-group">集团实名</div>
     <button type="button" data-gx-view="overview" aria-controls="gx-overview" class="active" aria-current="page"><span class="ico" aria-hidden="true">▦</span>工作台</button>
     <button type="button" data-gx-view="upload" aria-controls="gx-upload"><span class="ico" aria-hidden="true">↑</span>上报</button>
     <button type="button" data-gx-view="query" aria-controls="gx-query"><span class="ico" aria-hidden="true">⌕</span>状态查询</button>
     <button type="button" data-gx-view="ledger" aria-controls="gx-ledger"><span class="ico" aria-hidden="true">▤</span>报备台账</button>
+    <div class="nav-group">引流业务</div>
+    <button type="button" data-gxd-view="upload" aria-controls="gxd-upload"><span class="ico" aria-hidden="true">↑</span>引流上传</button>
+    <button type="button" data-gxd-view="query" aria-controls="gxd-query"><span class="ico" aria-hidden="true">⌕</span>引流查询</button>
+    <button type="button" data-gxd-view="ledger" aria-controls="gxd-ledger"><span class="ico" aria-hidden="true">▤</span>引流台账</button>
   </nav></div>
   <div class="side-foot">运营商报备自动化助手<br>本机服务 · 数据来自当前浏览器会话</div>
 </aside>
@@ -576,6 +582,44 @@
       <div id="gx-recordsTable" class="empty">上传或查询后会显示明细。</div>
     </div>
   </section>
+
+  <!-- ───────── 引流业务（同一站点、同一 Chrome、同一登录态）───────── -->
+  <section id="gxd-upload" hidden aria-label="广西电信引流上传">
+    <div class="panel">
+      <div class="panel-head"><h2>引流上报</h2><span class="muted">单文件最大 50 MB</span></div>
+      <form id="gxd-uploadForm">
+        <div class="form-grid" id="gxd-uploadFields"></div>
+        <div class="actions"><button class="btn primary" id="gxd-uploadBtn" type="submit" disabled>开始上传</button><button class="btn" type="reset">重置</button></div>
+      </form>
+      <div class="notice" id="gxd-uploadNotice" role="status"></div>
+    </div>
+  </section>
+  <section id="gxd-query" hidden aria-label="广西电信引流查询">
+    <div class="panel">
+      <div class="panel-head"><h2>查询引流台账状态</h2><span class="muted">状态都在一个页面，只查一步，不用两阶段</span></div>
+      <form id="gxd-queryForm">
+        <div class="form-grid" id="gxd-queryFields"></div>
+        <div class="actions"><button class="btn primary" id="gxd-queryBtn" type="submit" disabled>开始查询</button></div>
+      </form>
+      <div class="notice" id="gxd-queryNotice" role="status"></div>
+    </div>
+    <div class="panel" id="gxd-stagePanel" hidden>
+      <div class="panel-head"><div><h2>本次查询情况</h2><p class="muted">按「入库日期 + 子端口号 + 模板名称」三级键匹配</p></div></div>
+      <div id="gxd-stageView"></div>
+    </div>
+  </section>
+  <section id="gxd-ledger" hidden aria-label="广西电信引流台账">
+    <div class="panel">
+      <div class="panel-head"><div><h2>引流台账</h2><p class="muted" id="gxd-ledgerSummary" aria-live="polite">正在读取台账…</p></div><button class="btn" id="gxd-refreshLedger" type="button">刷新台账</button></div>
+      <div class="notice" id="gxd-ledgerNotice" role="status"></div>
+      <div id="gxd-ledgerView" class="empty">暂无引流台账记录。</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div><h2 id="gxd-resultHeading">本次操作明细</h2><p class="muted" id="gxd-recordCount"></p></div></div>
+      <div class="notice" id="gxd-resultNotice" role="status"></div>
+      <div id="gxd-recordsTable" class="empty">上传或查询后会显示明细。</div>
+    </div>
+  </section>
 </section>
 </div>
 </main>
@@ -698,6 +742,7 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
 <script type="module" src="/shanghai-mobile.js?v=stage-tick"></script>
-<script type="module" src="/guangxi-telecom.js?v=gx-stage3"></script>
+<script type="module" src="/guangxi-telecom.js?v=gx-stage4"></script>
+<script type="module" src="/guangxi-drainage.js?v=gxd-web1"></script>
 </body>
 </html>

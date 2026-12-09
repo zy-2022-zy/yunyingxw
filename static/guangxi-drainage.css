@@ -1,0 +1,78 @@
+/* 广西电信引流报备样式。
+ *
+ * 引流是广西电信下的第二个业务，和集团实名共用同一个页面、同一个浏览器，
+ * 所以视觉上完全沿用实名的配色和控件，只加侧边栏分组标题。
+ */
+
+#page-guangxi [hidden] { display: none !important; }
+
+/* 侧边栏分组标题：把「集团实名」和「引流业务」两套菜单隔开。 */
+#guangxi-nav .nav-group {
+  margin: 12px 0 4px;
+  padding: 0 4px;
+  color: #8a99ac;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+#guangxi-nav .nav-group:first-child { margin-top: 0; }
+
+/* 19 列宽表：表格横向滚动，别把页面撑破。 */
+#page-guangxi .table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+/* 查询情况面板，与实名两阶段面板同款。 */
+.gxd-stage-file {
+  padding: 12px 14px;
+  border: 1px solid #dfe7f2;
+  border-radius: 8px;
+  background: #fff;
+}
+.gxd-stage-file + .gxd-stage-file { margin-top: 10px; }
+.gxd-stage-head {
+  margin-bottom: 8px;
+  color: #172b43;
+  font-size: 14px;
+  font-weight: 600;
+}
+.gxd-stage-list {
+  margin: 0;
+  padding-left: 20px;
+  color: #243244;
+  line-height: 1.9;
+}
+.gxd-stage-list strong {
+  display: inline-block;
+  margin-right: 8px;
+  color: #3d79cc;
+}
+.gxd-stage-list span { color: #52647a; font-size: 13px; }
+.gxd-stage-warn {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fff4e5;
+  color: #9a5b00;
+  font-size: 13px;
+}
+
+.gxd-ledger-controls {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+/* 状态历史小字串。 */
+.gxd-history {
+  color: #5a6b80;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+@media (max-width: 640px) {
+  .gxd-ledger-controls .btn { width: 100%; }
+  .gxd-stage-list span { display: block; }
+}

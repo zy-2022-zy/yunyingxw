@@ -149,6 +149,12 @@ _GX_UPLOAD_FIELDS = (
               hint="站点「集团实名导入模板」格式，.xls / .xlsx"),
 )
 
+_GX_DRAINAGE_UPLOAD_FIELDS = (
+    FormField("excel_file", "引流报备文件 *", "file", True, full=True,
+              accept=".xls,.xlsx",
+              hint="站点「引流报备导入模板」格式，.xls / .xlsx"),
+)
+
 OPERATORS: dict[str, OperatorInfo] = {
     "gd_mobile": OperatorInfo(
         id="gd_mobile",
@@ -273,6 +279,56 @@ OPERATORS: dict[str, OperatorInfo] = {
             ("query", "两阶段查询：先查「领航接口 → 子端口」拿审核状态 / 审核意见 / 同步状态；只有有未匹配时才回「领航接口 → 集团实名」补校验状态 / 失败原因（数据还没流转到子端口页）。<br>两页都按文件上传那天的入库时间整档筛选，再用「入库时间 + 子端口号」双键匹配 —— 按日期会带出同一天的其它批次，只用子端口号会因端口复用而误配。"),
             ("records", "查看报备台账：按文件分组，逐条展示子端口号、校验状态、审核状态、同步状态、失败原因及状态变更历史（含每个状态来自哪个页面）。"),
             ("uploadSub", "上传集团实名报备文件，系统将调用本机 Chrome 在站点完成导入，并把明细写入报备台账。"),
+        ),
+    ),
+    # 引流报备和集团实名是**同一个站点、同一个 Chrome、同一个登录态**，
+    # 所以它不占顶部运营商 Tab —— 只作为广西电信侧边栏下三个子视图的字段/卡片配置来源。
+    "gx_drainage": OperatorInfo(
+        id="gx_drainage",
+        name="广西电信引流",
+        upload_path="/api/gx/drainage/batch-import",
+        query_path="/api/gx/drainage/sync-status",
+        query_method="GET",
+        manual_login=True,
+        capabilities=("batch_import", "verify_status", "ledger"),
+        upload_fields=_GX_DRAINAGE_UPLOAD_FIELDS,
+        query_fields=(
+            FormField("filename", "指定文件（可选）", "text", False, full=True,
+                      placeholder="留空则查询引流台账中全部未终态的记录",
+                      hint="引流状态都在同一个页面，**不用两阶段**；"
+                           "按「入库日期 + 子端口号 + 模板名称」三级键匹配回填"),
+        ),
+        result_columns=(
+            ("序号", "序号"),
+            ("综合状态", "综合状态"),
+            ("子端口号", "子端口号"),
+            ("主端口号", "主端口号"),
+            ("子端口企业名称", "子端口企业名称"),
+            ("企业签名", "企业签名"),
+            ("业务大类", "业务大类"),
+            ("业务细类", "业务细类"),
+            ("模板名称", "模板名称"),
+            ("模板内容", "模板内容"),
+            ("号码1", "号码1"),
+            ("号码2", "号码2"),
+            ("链接1", "链接1"),
+            ("入库时间", "入库时间"),
+            ("状态", "状态"),
+            ("处理状态", "处理状态"),
+            ("审核意见", "审核意见"),
+        ),
+        stat_cards=(
+            StatCard("sTotal", "台账记录总数", "所有文件累计的明细条数"),
+            StatCard("sPending", "待审核", "站点还没出审核结果"),
+            StatCard("sPassed", "审核通过", "终态：站点已审完"),
+            StatCard("sFailed", "审核失败", "终态：被拒，见审核意见"),
+            StatCard("sUnfinal", "未终态", "还要继续跟进的数量"),
+        ),
+        notes=(
+            ("upload", "1. 点「开始上传」前请先点「打开广西电信 Chrome」并完成登录（需短信验证码）。<br>2. 上传后系统自动在站点「领航接口 → 引流报备」页面完成导入，并按入库时间筛出本批数据写入引流台账。<br>3. 同名文件会被直接拒绝，避免同一批数据重复报备。<br>4. 导入只登记明细，状态请用「引流查询」获取。"),
+            ("query", "引流状态、处理状态、审核意见**都在同一个页面**，所以查询只有一步，不用两阶段。<br>匹配键是「入库日期 + 子端口号 + 模板名称」—— 同一子端口可能有多个模板，只用双键会把它们配到同一行页面上。模板名对不上时自动用「入库日期 + 子端口号」兜一次。"),
+            ("records", "查看引流台账：按文件分组，逐条展示子端口号、模板名称、状态、处理状态、审核意见及状态变更历史。"),
+            ("uploadSub", "上传引流报备文件，系统将调用本机 Chrome 在站点完成导入，并把明细写入引流台账。"),
         ),
     ),
 }
