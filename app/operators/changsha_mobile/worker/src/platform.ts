@@ -99,9 +99,11 @@ async function filing(job: Job) {
       batchId: state.batchId, total: state.total, completed: state.completed, failed: state.failed, skipped: state.skipped, externalChecks,
       rows: state.items.map(item => {
         if (item.reportPath) artifacts.push({ label: `${item.fileName} 校验错误明细`, path: item.reportPath });
+        const resultFile = item.sedpPath ? artifacts.length : undefined;
         if (item.sedpPath) artifacts.push({ label: `${item.fileName} SEDP 结果`, path: item.sedpPath });
         return { name: item.fileName, status: item.status, batchId: item.batchId, count: item.total ?? item.dataRows,
-          succeeded: item.succeeded, failed: item.failed, error: item.lastError };
+          succeeded: item.succeeded ?? (item.total != null && item.failed != null ? item.total - item.failed : undefined),
+          failed: item.failed, error: item.lastError, resultFile };
       }),
       artifacts,
     };

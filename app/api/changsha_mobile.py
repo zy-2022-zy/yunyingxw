@@ -7,11 +7,11 @@ from pathlib import PureWindowsPath
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.core.operation_log import bind_log_task
+from app.core.operation_log import bind_log_task, log_event
 from app.services.changsha_mobile_service import changsha_mobile_service as service, read_json
 
 
@@ -28,8 +28,8 @@ class RejectRequest(BaseModel):
 
 
 @router.get("/jobs")
-async def jobs():
-    return {"ready": service.command() is not None, "jobs": service.recent()}
+def jobs(kind: Literal["filing", "reject", "precheck"] | None = None):
+    return {"ready": service.command() is not None, "running": service.active_id is not None, "jobs": service.recent(kind)}
 
 
 @router.get("/jobs/{job_id}")
@@ -39,18 +39,26 @@ async def job(job_id: str):
 
 @router.get("/jobs/{job_id}/files/{index}")
 async def download(job_id: str, index: int):
+    bind_log_task(job_id)
     path = service.download(job_id, index)
     return FileResponse(path, filename=path.name)
 
 
+@router.get("/jobs/{job_id}/results/{index}")
+def filing_result(job_id: str, index: int, page: Annotated[int, Query(ge=1, le=21000)] = 1):
+    bind_log_task(job_id)
+    result = service.result_page(job_id, index, page)
+    log_event("读取 SEDP 上报结果", rows=len(result["rows"]), page=page)
+    return result
+
+
 @router.post("/jobs/{job_id}/retry", status_code=202)
 async def retry_filing(job_id: str):
+    bind_log_task(job_id)
     if not service.get(job_id)["can_retry"]:
         raise HTTPException(409, "该任务当前无法继续报备。")
     request = read_json(service.directory(job_id) / "request.json")
-    result = service.start(request)
-    bind_log_task(result["id"])
-    return result
+    return service.start(request)
 
 
 @router.post("/files/{kind}", status_code=202)
@@ -90,7 +98,6 @@ async def create_filing(
             if not size:
                 raise HTTPException(422, f"{file.filename} 为空文件。")
             inputs.append({"name": file.filename, "sha256": digest.hexdigest()})
-        bind_log_task(job_id)
         return service.start({"kind": kind, "files": inputs, "input_id": job_id}, job_id)
     finally:
         if not (directory.parent / "request.json").is_file():
@@ -109,6 +116,4 @@ async def create_reject(request: RejectRequest):
     data = request.model_dump(mode="json")
     if request.batch_id:
         data["results_only"] = True
-    result = service.start({"kind": "reject", **data})
-    bind_log_task(result["id"])
-    return result
+    return service.start({"kind": "reject", **data})

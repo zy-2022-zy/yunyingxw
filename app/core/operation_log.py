@@ -26,9 +26,12 @@ _OPERATION_PATHS = {
         (re.compile(r"/api/beijing-mobile/port-workbooks/[^/]+"), ("北京移动", "下载回填工作簿")),
         (re.compile(r"/api/mobile-yinliu/query-history/[^/]+"), ("移动集团引流", "查看历史查询")),
         (re.compile(r"/api/mobile-yinliu/query-history/[^/]+/excel"), ("移动集团引流", "导出查询 Excel")),
+        (re.compile(r"/api/changsha-mobile/jobs/[^/]+/files/\d+"), ("长沙移动", "下载任务文件")),
+        (re.compile(r"/api/changsha-mobile/jobs/[^/]+/results/\d+"), ("长沙移动", "查看上报结果")),
     ),
     "POST": (
         (re.compile(r"/api/mobile-yinliu/imports/[^/]+/query"), ("移动集团引流", "按上传记录查询")),
+        (re.compile(r"/api/changsha-mobile/jobs/[^/]+/retry"), ("长沙移动", "继续上报任务")),
     ),
 }
 DOWNLOAD_OPERATORS = {
@@ -134,6 +137,11 @@ def bind_log_task(task_id: str) -> None:
     current = _operation.get()
     if current and _TASK_ID.fullmatch(task_id):
         current.task_id = task_id
+
+
+def operation_request_id() -> str | None:
+    current = _operation.get()
+    return current.request_id if current else None
 
 
 def mark_operation_partial() -> None:

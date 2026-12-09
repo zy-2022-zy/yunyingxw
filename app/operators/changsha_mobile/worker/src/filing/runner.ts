@@ -81,9 +81,9 @@ export async function finishResult(
   });
   let completed = stateForResult(workingState, {
     batchId: result.batchId,
-    total: result.total,
-    succeeded: result.succeeded,
-    failed: result.failed,
+    total: generated.total,
+    succeeded: generated.succeeded,
+    failed: generated.failed,
     downloadPath,
     failureExportPath,
     failureExportBatchId,

@@ -3,17 +3,59 @@
 import asyncio
 import json
 import shutil
+from collections import Counter
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 
 from fastapi import HTTPException
+from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 
 from app.config import settings
+from app.core.operation_log import bind_log_task, log_event, operation_request_id
 
 
 PROJECT = Path(__file__).resolve().parents[2]
 WORKER = PROJECT / "app/operators/changsha_mobile/worker"
+RECENT_JOB_LIMIT = 10
+RESULT_PAGE_SIZE = 50
+
+
+def filing_rows(result: dict) -> list[dict]:
+    rows = [row.copy() for row in result.get("rows", [])]
+    artifacts = result.get("artifacts", [])
+    # 旧任务只在下载文件标签里保留了文件与 SEDP 结果的对应关系。
+    labels = {}
+    for index, artifact in enumerate(artifacts):
+        labels.setdefault(artifact["label"], []).append(index)
+    row_names = Counter(row["name"] for row in rows)
+    for row in rows:
+        if row["status"] not in ("COMPLETED", "SKIPPED"):
+            continue
+        total, succeeded, failed = (row.get(key) for key in ("count", "succeeded", "failed"))
+        if type(total) is int:
+            if succeeded is None and type(failed) is int and 0 <= failed <= total:
+                row["succeeded"] = total - failed
+            if failed is None and type(succeeded) is int and 0 <= succeeded <= total:
+                row["failed"] = total - succeeded
+        if "resultFile" not in row and row_names[row["name"]] == 1:
+            matches = labels.get(f'{row["name"]} SEDP 结果', [])
+            if len(matches) == 1:
+                row["resultFile"] = matches[0]
+    return rows
+
+
+def filing_summary(rows: list[dict]) -> dict | None:
+    counted = [row for row in rows if type(row.get("succeeded")) is int and type(row.get("failed")) is int]
+    return {
+        "succeeded": sum(row["succeeded"] for row in counted),
+        "failed": sum(row["failed"] for row in counted),
+    } if counted else None
 
 
 def read_json(path: Path) -> dict:
@@ -61,7 +103,9 @@ class ChangshaMobileService:
         job_id = job_id or uuid4().hex
         folder = self.directory(job_id)
         folder.mkdir(parents=True, exist_ok=True)
-        request = {**request, "created_at": datetime.now(timezone.utc).isoformat()}
+        bind_log_task(job_id)
+        request = {**request, "created_at": datetime.now(timezone.utc).isoformat(),
+                   "request_id": operation_request_id()}
         write_json(folder / "request.json", request)
         self.active_id = job_id
         self.active = asyncio.create_task(self.run(folder, command))
@@ -70,14 +114,32 @@ class ChangshaMobileService:
     async def run(self, folder: Path, command: tuple[str, Path]) -> None:
         node, entry = command
         process = None
+        started = monotonic()
+        log_event("启动长沙移动工作进程")
         try:
             process = await asyncio.create_subprocess_exec(
                 node, str(entry), str(self.root), str(folder), settings.changsha_mobile_browser,
                 cwd=WORKER, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             await process.wait()
-            if not (folder / "result.json").is_file():
+            result = read_json(folder / "result.json")
+            if not result:
                 write_json(folder / "result.json", {"status": "failed", "error": "长沙移动工作进程异常退出，请检查 Node.js 和依赖安装后重试。"})
+            status = result.get("status")
+            outcome, reason = {
+                "completed": ("success", None),
+                "partial": ("partial", "job_partial"),
+                "pending": ("partial", "portal_pending"),
+                "failed": ("failed", "job_failed"),
+            }.get(status, ("failed", "worker_exit"))
+            metrics = {key: result[key] for key in ("total", "passed", "completed", "failed", "skipped") if key in result}
+            summary = filing_summary(filing_rows(result))
+            if summary:
+                metrics.update(portal_succeeded=summary["succeeded"], portal_failed=summary["failed"])
+            if result.get("summary"):
+                metrics["exported_rows"] = result["summary"].get("actualRows")
+            log_event("长沙移动任务结果", outcome=outcome, reason=reason,
+                      elapsed_ms=round((monotonic() - started) * 1000), exit_code=process.returncode, **metrics)
         except asyncio.CancelledError:
             if process is not None and process.returncode is None:
                 try:
@@ -85,8 +147,12 @@ class ChangshaMobileService:
                 except ProcessLookupError:
                     pass
                 await process.wait()
+            log_event("长沙移动任务结果", outcome="cancelled", reason="service_shutdown",
+                      elapsed_ms=round((monotonic() - started) * 1000))
             raise
-        except OSError:
+        except (OSError, ValueError) as exc:
+            log_event("长沙移动任务结果", outcome="failed", reason="worker_error", error=exc,
+                      elapsed_ms=round((monotonic() - started) * 1000))
             write_json(folder / "result.json", {"status": "failed", "error": "无法启动长沙移动工作进程，请检查 Node.js 路径和数据目录权限。"})
         finally:
             self.active_id = None
@@ -103,6 +169,9 @@ class ChangshaMobileService:
                 {"status": "running"} if self.active_id == job_id else
                 {"status": "failed", "error": "服务在任务结束前停止，请按原文件或批次续查。"}
             )
+        if request["kind"] == "filing" and "rows" in result:
+            rows = filing_rows(result)
+            result = {**result, "rows": rows, "filingSummary": filing_summary(rows)}
         artifacts = [
             {"label": file["label"], "url": f"/api/changsha-mobile/jobs/{job_id}/files/{index}"}
             for index, file in enumerate(result.get("artifacts", []))
@@ -113,25 +182,26 @@ class ChangshaMobileService:
         )
         return {
             "id": job_id, "kind": request["kind"], "created_at": request["created_at"],
+            "request_id": request.get("request_id"),
             "files": [file["name"] for file in request.get("files", [])],
             "start": request.get("start"), "end": request.get("end"),
             **progress, **result, "artifacts": artifacts, "can_retry": can_retry,
         }
 
-    def recent(self) -> list[dict]:
+    def recent(self, kind: str | None = None) -> list[dict]:
         jobs = []
         for request_path in (self.root / "jobs").glob("*/request.json"):
             request = read_json(request_path)
-            if request:
+            if request and (kind is None or request["kind"] == kind):
                 jobs.append((request["created_at"], request_path.parent.name))
         return [
             {key: value for key, value in self.get(job_id).items() if key not in ("rows", "artifacts", "externalChecks")}
-            for _, job_id in sorted(jobs, reverse=True)[:20]
+            for _, job_id in sorted(jobs, reverse=True)[:RECENT_JOB_LIMIT]
         ]
 
     def download(self, job_id: str, index: int) -> Path:
-        self.get(job_id)
-        artifacts = read_json(self.directory(job_id) / "result.json").get("artifacts", [])
+        folder = self.directory(job_id)
+        artifacts = read_json(folder / "result.json").get("artifacts", [])
         if 0 <= index < len(artifacts):
             filename = artifacts[index].get("path")
             if filename:
@@ -139,6 +209,30 @@ class ChangshaMobileService:
                 if path.is_relative_to(self.root) and path.suffix.lower() == ".xlsx" and path.is_file():
                     return path
         raise HTTPException(404, "结果文件不存在。")
+
+    def result_page(self, job_id: str, index: int, page: int) -> dict:
+        job = self.get(job_id)
+        if job["kind"] != "filing" or not any(row.get("resultFile") == index for row in job.get("rows", [])):
+            raise HTTPException(404, "该文件暂无上报明细。")
+        path = self.download(job_id, index)
+        try:
+            book = load_workbook(path, read_only=True, data_only=True)
+            try:
+                sheet = book.active
+                rows = sheet.iter_rows(max_col=4, values_only=True)
+                if next(rows, None) != ("子端口", "签名", "报备结果", "备注"):
+                    raise HTTPException(422, "结果文件表头无法识别。")
+                start = (page - 1) * RESULT_PAGE_SIZE
+                page_rows = list(islice(rows, start, start + RESULT_PAGE_SIZE + 1))
+            finally:
+                book.close()
+        except (OSError, ValueError, BadZipFile, InvalidFileException, ParseError) as exc:
+            raise HTTPException(422, "无法读取上报明细 Excel，请检查结果文件。") from exc
+        entries = [
+            {"port": port, "signature": signature, "result": result, "reason": reason}
+            for port, signature, result, reason in page_rows[:RESULT_PAGE_SIZE]
+        ]
+        return {"rows": entries, "page": page, "has_more": len(page_rows) > RESULT_PAGE_SIZE}
 
     async def close(self) -> None:
         if self.active and not self.active.done():

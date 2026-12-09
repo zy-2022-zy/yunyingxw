@@ -12,7 +12,10 @@
 #cs-result-actions:empty { display: none; }
 #cs-result-actions a { text-decoration: none; }
 #cs-rows td:first-child { min-width: 150px; overflow-wrap: anywhere; }
-#cs-rows td:last-child { min-width: 160px; overflow-wrap: anywhere; }
+#cs-rows td:nth-child(6), #cs-port-rows td:last-child { min-width: 160px; overflow-wrap: anywhere; }
+.cs-result-detail { margin-top: 20px; }
+.cs-result-head h3 { font-size: 14px; margin: 0; overflow-wrap: anywhere; }
+#cs-result-page[hidden] { display: none; }
 @media (max-width: 640px) {
   #changsha-nav { grid-template-columns: repeat(2, 1fr); }
 }
