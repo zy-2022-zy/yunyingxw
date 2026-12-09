@@ -51,7 +51,9 @@ DRAINAGE_PATH = cfg.DRAINAGE_PATH
 #: 引流页表格列（19 列，实测页面 20 列去掉 checkbox）。
 DRAINAGE_COLUMNS: tuple[str, ...] = TABLE_COLUMNS
 
-#: layer 3.x 弹层的定位。**弹在最外层窗口（top）**，不在 iframe 里。
+#: layer 3.x 弹层的定位。
+#: ⚠️ 实测引流页的导入弹层在 **iframe 里**（集团实名是弹在最外层窗口 top），
+#: 所以定位弹层内元素必须用 ``_wait_layer`` 返回的那个 scope，不能固定用 page。
 LAYER_SELECTOR = ".layui-layer"
 LAYER_FILE_INPUT = '.layui-layer input[type="file"]#file'
 LAYER_CONFIRM_BUTTON = ".layui-layer-btn a.layui-layer-btn0"
@@ -91,10 +93,22 @@ async def click_search(frame: Frame) -> None:
     """点「搜索」按钮（按 onclick 定位）。
 
     `a.btn-success` 在引流页命中 2 个（导入 / 添加），靠 class 必点错。
+
+    点之前先清残留遮罩 —— 上一步如果弹过 layer 又没关干净，
+    遮罩会挡住这个按钮，日志里只报 "intercepts pointer events"，
+    看起来像定位错了，实际是遮罩没清。
     """
     button = frame.locator(cfg.SEARCH_BUTTON_SELECTOR).first
     await button.wait_for(state="visible", timeout=15_000)
-    await button.click()
+    try:
+        await button.click(timeout=8_000)
+    except PlaywrightError as exc:
+        if "intercepts pointer events" not in str(exc):
+            raise
+        logger.warning("搜索按钮被遮罩挡住，先清残留弹层再点：%s", str(exc)[:120])
+        await force_clear_layers(frame.page)
+        await asyncio.sleep(0.6)
+        await button.click(timeout=15_000)
     logger.info("已点击搜索（引流报备）")
     await asyncio.sleep(1)
 
@@ -317,10 +331,104 @@ async def click_import_button(frame: Frame) -> None:
     logger.info("已点击导入按钮，等待弹层")
 
 
-async def _wait_layer(page: Page, timeout: int = 20_000) -> None:
-    """等 layer 弹层出现（弹在最外层窗口，不在 iframe 里）。"""
-    layer = page.locator(LAYER_SELECTOR).first
-    await layer.wait_for(state="visible", timeout=timeout)
+async def force_clear_layers(page: Page) -> int:
+    """硬删 top + 所有 iframe 里残留的 layer 弹层和遮罩，返回删掉几个。
+
+    为什么需要这个（实测踩坑）
+    --------------------------
+    集团实名那套 ``dismiss_result_dialog`` 靠 ``window.layer.closeAll()`` 收尾，
+    但**引流页的 iframe 里 ``window.layer`` 不存在**（layer 是 top 窗口的全局对象，
+    iframe 拿不到）→ ``closeAll()`` 静默无效，``layui-layer-shade`` 一直挂在
+    iframe 上，挡住后面的「搜索」按钮。
+
+    症状：点搜索超时，日志里是
+    ``<div id="layui-layer-shade2" class="layui-layer-shade"> intercepts pointer events``
+    —— 看起来像定位错了，其实是遮罩没清。
+
+    所以引流走自己的收尾：先试 ``closeAll()``，不管有没有效，
+    最后都把残留的 DOM 硬删掉。硬删只动 layer 自己的节点，不影响业务数据。
+    """
+    removed = 0
+    frames = [page.main_frame] + [f for f in page.frames if f != page.main_frame]
+    for frame in frames:
+        try:
+            removed += await frame.evaluate(
+                """() => {
+                    let n = 0;
+                    try { if (window.layer && window.layer.closeAll) window.layer.closeAll(); }
+                    catch (e) { /* iframe 里可能没有 layer，忽略 */ }
+                    for (const el of [...document.querySelectorAll(
+                        '.layui-layer, .layui-layer-shade')]) {
+                        el.remove();
+                        n++;
+                    }
+                    return n;
+                }"""
+            )
+        except PlaywrightError:
+            continue
+    if removed:
+        logger.info("已硬清 %s 个残留弹层/遮罩", removed)
+    return removed
+
+
+async def _find_layer_scope(page: Page) -> Page | Frame:
+    """定位导入弹层所在的那一层（iframe 或最外层窗口）。
+
+    实测结论（和集团实名**相反**）
+    ------------------------------
+    集团实名的导入弹层是 ``top.layer.open`` 开的，在**最外层窗口**。
+    引流报备的弹层实测在 **iframe 里**（``layui-layer4``，标题「导入引流报备数据」），
+    用 ``page.locator('.layui-layer')`` 在 top 上找会**一个都找不到**。
+
+    弹层内部的元素两页完全一样（实测）：``input#file`` / ``a.layui-layer-btn0``，
+    所以只是「在哪一层找」的差别。
+
+    这里先在可见的引流 iframe 里找，找不到再回 top 兜 —— 两边都兼容，
+    站点以后改版把弹层挪到 top 也不用改代码。
+    """
+    try:
+        frame = await find_content_frame(page, DRAINAGE_PATH)
+    except RuntimeError:
+        frame = None
+
+    if frame is not None:
+        try:
+            if await frame.locator(LAYER_SELECTOR).count():
+                return frame
+        except PlaywrightError:
+            pass
+
+    if await page.locator(LAYER_SELECTOR).count():
+        return page
+
+    # 两边都没有：默认返回 frame，让后续 wait_for 给出明确超时
+    return frame if frame is not None else page
+
+
+async def _wait_layer(page: Page, timeout: int = 20_000) -> Page | Frame:
+    """等导入弹层出现，返回它所在的那一层。"""
+    deadline = asyncio.get_event_loop().time() + timeout / 1000
+    last_scope: Page | Frame = page
+    while asyncio.get_event_loop().time() < deadline:
+        scope = await _find_layer_scope(page)
+        last_scope = scope
+        try:
+            layer = scope.locator(LAYER_SELECTOR).first
+            if await layer.count() and await layer.is_visible():
+                logger.info(
+                    "导入弹层已出现（在 %s）",
+                    "iframe" if scope is not page else "最外层窗口",
+                )
+                return scope
+        except PlaywrightError:
+            pass
+        await asyncio.sleep(0.4)
+    raise RuntimeError(
+        f"等了 {timeout / 1000:.0f} 秒没等到导入弹层（最后在 "
+        f"{'iframe' if last_scope is not page else '最外层窗口'} 找过）。"
+        "请确认页面已登录、没有被别的弹层挡住。"
+    )
 
 
 async def upload_and_submit(
@@ -334,6 +442,9 @@ async def upload_and_submit(
     2. 站点自动下载的失败明细（`result.dwn` 触发，**不接就丢了失败信息**）
 
     返回 (响应 JSON 或 None, 下载对象列表)。
+
+    ⚠️ 弹层在 **iframe 里**（和集团实名相反），所以文件框和确认按钮
+    都必须在 ``_wait_layer`` 返回的那一层里定位 —— 在 top 上找会找不到。
     """
     if not file_path.is_file():
         raise FileNotFoundError(f"待导入文件不存在：{file_path}")
@@ -343,7 +454,7 @@ async def upload_and_submit(
 
     logger.info("准备导入文件：%s（%.1f KB）", file_path.name, file_path.stat().st_size / 1024)
 
-    await _wait_layer(page)
+    scope = await _wait_layer(page)
 
     downloads: list[Download] = []
 
@@ -358,12 +469,12 @@ async def upload_and_submit(
             lambda r: cfg.IMPORT_URL in r.url and r.request.method == "POST",
             timeout=IMPORT_RESPONSE_TIMEOUT * 1000,
         ) as resp_info:
-            file_input = page.locator(LAYER_FILE_INPUT).first
+            file_input = scope.locator(LAYER_FILE_INPUT).first
             await file_input.wait_for(state="attached", timeout=10_000)
             await file_input.set_input_files(str(file_path))
             logger.info("已选择文件")
 
-            confirm = page.locator(LAYER_CONFIRM_BUTTON).first
+            confirm = scope.locator(LAYER_CONFIRM_BUTTON).first
             await confirm.wait_for(state="visible", timeout=10_000)
             await confirm.click()
             logger.info("已提交导入，等待站点响应…")
@@ -416,6 +527,9 @@ async def import_and_collect(
     """
     frame = await goto_drainage(page)
 
+    # 上一轮操作可能留下没关干净的弹层，先清掉再读表格
+    await force_clear_layers(page)
+
     # 导入前记水位线（表格最新一条的入库时间）和总数
     await reset_search_form(frame)
     await click_search(frame)
@@ -427,8 +541,12 @@ async def import_and_collect(
     await click_import_button(frame)
     payload, downloads = await upload_and_submit(page, file_path)
 
-    # 站点会弹 alertSuccess/alertWarning/alertError，先关掉（top + iframe 都扫）
+    # 站点会弹 alertSuccess/alertWarning/alertError，先关掉。
+    # 先走实名那套（点确认按钮），再用硬清兜底 —— 引流 iframe 里没有 window.layer，
+    # closeAll() 无效，遮罩会一直挂着挡住后面的「搜索」。
     await dismiss_result_dialog(page)
+    await force_clear_layers(page)
+    await asyncio.sleep(0.5)
 
     saved = await save_downloads(downloads, tag=file_path.stem)
 
@@ -443,6 +561,7 @@ async def import_and_collect(
 
     # 重新拿 frame：导入后站点会 refresh 表格，iframe 可能重新加载过
     frame = await find_content_frame(page, DRAINAGE_PATH)
+    await force_clear_layers(page)
     await reset_search_form(frame)
     await click_search(frame)
     count = await wait_table_ready(frame)

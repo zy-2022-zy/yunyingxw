@@ -10,15 +10,19 @@
 
     进引流页 → 按入库时间筛文件上传那一整天 → 双键匹配 → 回填台账
 
-匹配键比集团实名多一层
-----------------------
-集团实名按「入库时间 + 子端口号」匹配。引流业务里**同一个子端口可能有多个模板**
-（模板名称不同就是两条不同的报备记录），只用双键会把同一端口的几条明细
-配到同一行页面上，后面的覆盖前面的。
+匹配键（用户口径：只用子端口号对应）
+------------------------------------
+用户明确要求「用上传文件的子端口号对应后获取实际状态」，所以匹配键是
+**「入库日期 + 子端口号」双键**，和集团实名一样：
 
-所以这里用三级键「入库日期 + 子端口号 + 模板名称」，再对没匹配上的用
-二级键「入库日期 + 子端口号」兜一次 —— 页面某条记录模板名称被站点截断
-或填了 `-` 时，二级键能救回来；真匹配不上就如实算未匹配，不硬凑。
+- 入库日期：按文件上传那天的入库时间筛一整天（和实名同一规则）
+- 子端口号：台账里这批明细的子端口号
+
+⚠️ 已知的歧义场景（**不自动处理，只警告**）：
+同一个子端口在页面上有多条记录时（引流业务里同一个子端口报多个模板是可能的），
+双键只能配到**第一条**，同端口的其它台账明细会拿到同一个状态。
+按用户要求不做三级键兜底，但 `match_rows` 会把这类冲突**显式报出来**
+（结果里的「键冲突」字段 + WARNING 日志），不静默出错。
 """
 
 from __future__ import annotations
@@ -69,72 +73,79 @@ def _template(row: dict) -> str:
     return "" if text == "-" else text
 
 
-def key3(row: dict) -> tuple[str, str, str]:
-    """三级匹配键：入库日期 + 子端口号 + 模板名称。"""
-    return (date_text(row.get("入库时间")), _port(row), _template(row))
-
-
-def key2(row: dict) -> tuple[str, str]:
-    """二级兜底键：入库日期 + 子端口号。"""
+def match_key(row: dict) -> tuple[str, str]:
+    """匹配键：入库日期 + 子端口号（双键，用户口径）。"""
     return (date_text(row.get("入库时间")), _port(row))
 
 
 def match_rows(
     page_rows: list[dict[str, str]],
     ledger_rows: list[dict],
-) -> tuple[list[tuple[dict, dict]], list[dict], list[dict]]:
-    """把页面行和台账明细配对。
+) -> tuple[list[tuple[dict, dict]], list[dict], list[dict], list[dict]]:
+    """按双键把页面行和台账明细配对。
 
-    返回 (配对列表[(台账明细, 页面行)], 未匹配的页面行, 未匹配的台账明细)
+    返回 (配对列表[(台账明细, 页面行)], 未匹配的页面行, 未匹配的台账明细, 键冲突列表)
 
-    先按三级键精确配；剩下没配上的台账明细再用二级键兜一次
-    （页面模板名称可能是 `-` 或被截断）。页面行按「一行只用一次」消费。
+    「键冲突」= 同一个双键在页面上有多行，或在台账里有多条明细 ——
+    这时双键只能配到第一条，其余的会拿到同一个状态。
+    按用户要求不做三级键兜底，但**必须报出来**，不能静默出错。
     """
-    page_by3: dict[tuple, dict] = {}
-    page_by2: dict[tuple, dict] = {}
+    page_by_key: dict[tuple[str, str], dict] = {}
+    page_count: dict[tuple[str, str], int] = {}
     for row in page_rows:
         if not _port(row):
             continue  # 子端口号为空的不参与匹配
-        page_by3.setdefault(key3(row), row)
-        page_by2.setdefault(key2(row), row)
+        key = match_key(row)
+        page_count[key] = page_count.get(key, 0) + 1
+        page_by_key.setdefault(key, row)  # 同键只留第一条
 
-    used_rows: set[int] = set()
+    ledger_count: dict[tuple[str, str], int] = {}
+    for detail in ledger_rows:
+        if _port(detail):
+            key = match_key(detail)
+            ledger_count[key] = ledger_count.get(key, 0) + 1
+
     matched: list[tuple[dict, dict]] = []
     unmatched_ledger: list[dict] = []
+    used_keys: set[tuple[str, str]] = set()
 
-    def _take(row: dict) -> bool:
-        if id(row) in used_rows:
-            return False
-        used_rows.add(id(row))
-        return True
-
-    # ---------- 第一轮：三级键 ----------
     for detail in ledger_rows:
-        row = page_by3.get(key3(detail))
-        if row is None or not _take(row):
+        key = match_key(detail)
+        page_row = page_by_key.get(key)
+        if page_row is None:
             unmatched_ledger.append(detail)
             continue
-        matched.append((detail, row))
-
-    # ---------- 第二轮：二级键兜底 ----------
-    if unmatched_ledger:
-        retry: list[dict] = []
-        for detail in unmatched_ledger:
-            row = page_by2.get(key2(detail))
-            if row is None or not _take(row):
-                retry.append(detail)
-                continue
-            logger.info(
-                "子端口 %s 模板名对不上（台账 %r / 页面 %r），按二级键匹配上了",
-                _port(detail), _template(detail), _template(row),
-            )
-            matched.append((detail, row))
-        unmatched_ledger = retry
+        used_keys.add(key)
+        matched.append((detail, page_row))
 
     unmatched_page = [
-        r for r in page_rows if _port(r) and id(r) not in used_rows
+        r for r in page_rows
+        if _port(r) and match_key(r) not in used_keys
     ]
-    return matched, unmatched_page, unmatched_ledger
+
+    # 键冲突：页面上同键多行，或台账里同键多条 —— 双键只能配到第一条
+    conflict_keys = sorted(
+        {k for k, c in page_count.items() if c > 1}
+        | {k for k, c in ledger_count.items() if c > 1}
+    )
+    conflicts: list[dict] = []
+    for key in conflict_keys:
+        page_n = page_count.get(key, 0)
+        ledger_n = ledger_count.get(key, 0)
+        conflicts.append({
+            "入库日期": key[0],
+            "子端口号": key[1],
+            "页面行数": page_n,
+            "台账条数": ledger_n,
+        })
+        logger.warning(
+            "匹配键冲突：入库 %s 子端口 %s 在页面上有 %s 行、台账里有 %s 条 —— "
+            "双键只能配到第一条，其余会拿到同一个状态。",
+            key[0], key[1], page_n, ledger_n,
+        )
+
+    return matched, unmatched_page, unmatched_ledger, conflicts
+
 
 
 def apply_page_row(detail: dict, page_row: dict) -> bool:
@@ -205,8 +216,8 @@ def _batch_day(entry: dict) -> str:
 
 
 def _row_id(row: dict) -> tuple[str, str]:
-    """给一条明细/页面行一个可比较的身份（子端口号 + 模板名称）。"""
-    return (_port(row), _template(row))
+    """给一条明细一个可比较的身份（双键：入库日期 + 子端口号）。"""
+    return match_key(row)
 
 
 async def query_file_status(
@@ -217,6 +228,7 @@ async def query_file_status(
     """查一个文件的状态并回填台账（单阶段）。
 
     时间范围取台账里记的「批次入库时间」那一整天 —— 也就是文件上传那天。
+    匹配用「入库日期 + 子端口号」双键。
     """
     ledger = lg.load_ledger()
     entry = lg.find_file_entry(ledger, filename)
@@ -234,7 +246,7 @@ async def query_file_status(
     logger.info("查询引流文件「%s」，入库时间筛 %s 一整天", filename, day)
 
     page_rows = await po.query_by_date(page, day, day, read_all=read_all)
-    matched, unmatched_page, unmatched_ledger = match_rows(page_rows, details)
+    matched, unmatched_page, unmatched_ledger, conflicts = match_rows(page_rows, details)
 
     changed = 0
     changed_ids: set[tuple[str, str]] = set()
@@ -244,8 +256,9 @@ async def query_file_status(
             changed_ids.add(_row_id(detail))
 
     logger.info(
-        "引流报备：页面 %s 行，匹配 %s/%s，状态变化 %s，未匹配页面 %s 行",
-        len(page_rows), len(matched), len(details), changed, len(unmatched_page),
+        "引流报备：页面 %s 行，匹配 %s/%s，状态变化 %s，未匹配页面 %s 行，键冲突 %s 个",
+        len(page_rows), len(matched), len(details), changed,
+        len(unmatched_page), len(conflicts),
     )
 
     stage = {
@@ -257,6 +270,7 @@ async def query_file_status(
         "状态变化数": changed,
         "未匹配页面行": len(unmatched_page),
         "未匹配台账明细": len(unmatched_ledger),
+        "键冲突数": len(conflicts),
     }
 
     result = {
@@ -269,6 +283,7 @@ async def query_file_status(
         "状态变化数": changed,
         "未匹配页面行": len(unmatched_page),
         "未匹配台账明细": len(unmatched_ledger),
+        "键冲突": conflicts,
         "明细": [],
     }
 
@@ -286,6 +301,13 @@ async def query_file_status(
             "匹配阶段": STAGE_LABEL if rid in matched_ids else "",
             "状态变化": rid in changed_ids,
         })
+
+    if conflicts:
+        result["键冲突说明"] = (
+            f"有 {len(conflicts)} 个子端口在同一天出现多条记录，"
+            "双键只能配到第一条，其余明细会拿到同一个状态。"
+            "请人工到站点核对这几条。"
+        )
 
     if unmatched_ledger:
         result["未匹配台账清单"] = [
@@ -336,6 +358,7 @@ def summary(results: list[dict]) -> dict:
     total_matched = sum(r.get("匹配数", 0) for r in results)
     total_changed = sum(r.get("状态变化数", 0) for r in results)
     total_missing = sum(r.get("未匹配台账明细", 0) for r in results)
+    total_conflicts = sum(len(r.get("键冲突") or []) for r in results)
     by_stage: dict[str, int] = {}
     by_mark: dict[str, int] = {}
     by_match: dict[str, int] = {}
@@ -352,6 +375,7 @@ def summary(results: list[dict]) -> dict:
         "匹配明细数": total_matched,
         "状态变化数": total_changed,
         "台账查不到数": total_missing,
+        "键冲突数": total_conflicts,
         "状态分布": by_stage,
         "处理状态分布": by_mark,
         "匹配阶段分布": by_match,

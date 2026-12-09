@@ -392,6 +392,18 @@ function renderStages(results) {
         "有 " + res["未匹配台账明细"] + " 条明细页面上查不到（可能数据被删或日期不对）";
       box.append(warn);
     }
+
+    // 键冲突：同一天同一子端口有多条记录，双键只能配到第一条 —— 必须让用户看见
+    const conflicts = res["键冲突"] || [];
+    if (conflicts.length) {
+      const warn = document.createElement("div");
+      warn.className = "gxd-stage-warn";
+      const ports = conflicts.map((c) => c["子端口号"]).join("、");
+      warn.textContent =
+        "⚠️ 有 " + conflicts.length + " 个子端口在同一天出现多条记录（" + ports + "），" +
+        "按「入库日期 + 子端口号」匹配只能配到第一条，其余明细拿到的是同一个状态，请人工核对。";
+      box.append(warn);
+    }
     return box;
   });
 

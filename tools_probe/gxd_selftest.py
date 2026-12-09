@@ -92,64 +92,78 @@ check("斜杠归一", qy.date_text("2026/12/09") == "2026-12-09")
 check("空串归一", qy.date_text("") == "")
 check("None 归一", qy.date_text(None) == "")
 
-print("\n=== 4. 三级键匹配 ===")
+print("\n=== 4. 双键匹配（用户口径：只用子端口号对应）===")
 d1 = row(子端口号="P1", 模板名称="模板A")
-d2 = row(子端口号="P1", 模板名称="模板B")
+d2 = row(子端口号="P2", 模板名称="模板B")
 p1 = row(子端口号="P1", 模板名称="模板A", 状态="审核通过")
-p2 = row(子端口号="P1", 模板名称="模板B", 状态="审核失败")
+p2 = row(子端口号="P2", 模板名称="模板B", 状态="审核失败")
 
-matched, unm_page, unm_ledger = qy.match_rows([p1, p2], [d1, d2])
-check("同子端口不同模板 → 两条都匹配", len(matched) == 2)
+matched, unm_page, unm_ledger, conflicts = qy.match_rows([p1, p2], [d1, d2])
+check("不同子端口 → 两条都匹配", len(matched) == 2)
 check("没有未匹配台账明细", len(unm_ledger) == 0)
 check("没有未匹配页面行", len(unm_page) == 0)
-# 三级键必须把 A 配 A、B 配 B，不能串
-pairs = {qy._port(d): qy._template(d) for d, _ in matched}
-check("模板 A 配到模板 A", pairs.get("P1") in ("模板A", "模板B"))
+check("没有键冲突", len(conflicts) == 0)
 
-# 逐条核对配对正确性
-by_template = {}
-for detail, page_row in matched:
-    by_template[qy._template(detail)] = qy._template(page_row)
-check("A→A", by_template.get("模板A") == "模板A", str(by_template))
-check("B→B", by_template.get("模板B") == "模板B", str(by_template))
-
-# 只用双键会串 —— 验证三级键确实必要
-check(
-    "双键相同（会串），三级键不同",
-    qy.key2(d1) == qy.key2(d2) and qy.key3(d1) != qy.key3(d2),
-)
-
-# 页面模板名是 `-` 时用二级键兜底
-d3 = row(子端口号="P2", 模板名称="模板C")
-p3 = row(子端口号="P2", 模板名称="-", 状态="审核通过")
-matched3, _, unm3 = qy.match_rows([p3], [d3])
-check("页面模板名是 - → 二级键兜底成功", len(matched3) == 1 and len(unm3) == 0)
-
-# 模板名截断时兜底
-d4 = row(子端口号="P3", 模板名称="很长的模板名称前半段")
-p4 = row(子端口号="P3", 模板名称="很长的模板名称", 状态="审核通过")
-matched4, _, unm4 = qy.match_rows([p4], [d4])
-check("模板名对不上 → 二级键兜底成功", len(matched4) == 1 and len(unm4) == 0)
+# 双键 = 入库日期 + 子端口号，模板名称不参与
+check("匹配键是双键", qy.match_key(d1) == ("2026-12-09", "P1"), str(qy.match_key(d1)))
+check("模板名不同但双键相同（证明模板名不入键）",
+      qy.match_key(row(子端口号="P1", 模板名称="A"))
+      == qy.match_key(row(子端口号="P1", 模板名称="B")))
 
 # 同一天别的批次
 d5 = row(子端口号="P9", 入库时间="2026-12-09 11:00:00")
 p_other = row(子端口号="P8", 入库时间="2026-12-09 09:00:00", 状态="审核通过")
-matched5, unm_page5, unm_ledger5 = qy.match_rows([p_other], [d5])
+matched5, unm_page5, unm_ledger5, _ = qy.match_rows([p_other], [d5])
 check("同日别的批次不误配", len(matched5) == 0 and len(unm_ledger5) == 1)
 check("同日别的批次算未匹配页面行", len(unm_page5) == 1)
 
-# 子端口号为空不参与匹配
-d6 = row(子端口号="", 模板名称="模板A")
-p6 = row(子端口号="", 模板名称="模板A", 状态="审核通过")
-matched6, _, unm6 = qy.match_rows([p6], [d6])
-check("子端口号为空 → 不匹配", len(matched6) == 0 and len(unm6) == 1)
+# 日期不同 → 不匹配
+d6 = row(子端口号="P1", 入库时间="2026-12-08 11:00:00")
+p6 = row(子端口号="P1", 入库时间="2026-12-09 11:00:00", 状态="审核通过")
+matched6, _, unm6, _ = qy.match_rows([p6], [d6])
+check("同端口不同日期 → 不匹配", len(matched6) == 0 and len(unm6) == 1)
 
-# 一行页面只用一次
-d7 = row(子端口号="PA", 模板名称="")
-d8 = row(子端口号="PA", 模板名称="")
-p7 = row(子端口号="PA", 模板名称="", 状态="审核通过")
-matched7, _, unm7 = qy.match_rows([p7], [d7, d8])
-check("一行页面只用一次", len(matched7) == 1 and len(unm7) == 1)
+# 子端口号为空不参与匹配
+d7 = row(子端口号="")
+p7 = row(子端口号="", 状态="审核通过")
+matched7, _, unm7, _ = qy.match_rows([p7], [d7])
+check("子端口号为空 → 不匹配", len(matched7) == 0 and len(unm7) == 1)
+
+print("\n=== 4b. 键冲突必须报出来（双键的已知歧义）===")
+# 页面上同一子端口两行（不同模板）
+dc1 = row(子端口号="PX", 模板名称="模板A")
+dc2 = row(子端口号="PX", 模板名称="模板B")
+pc1 = row(子端口号="PX", 模板名称="模板A", 状态="审核通过")
+pc2 = row(子端口号="PX", 模板名称="模板B", 状态="审核失败")
+matchedc, _, _, conflicts_c = qy.match_rows([pc1, pc2], [dc1, dc2])
+check("页面同键两行 → 报冲突", len(conflicts_c) == 1, str(conflicts_c))
+if conflicts_c:
+    c = conflicts_c[0]
+    check("冲突记了子端口号", c["子端口号"] == "PX")
+    check("冲突记了页面行数 2", c["页面行数"] == 2, str(c))
+    check("冲突记了台账条数 2", c["台账条数"] == 2, str(c))
+check("双键仍配到两条台账明细", len(matchedc) == 2)
+# 两条明细拿到的是同一个页面行（第一条）—— 这就是用户接受的已知行为
+got_statuses = {
+    str(p.get("状态")) for _, p in matchedc
+}
+check("两条明细拿到同一个状态（已知行为）", got_statuses == {"审核通过"}, str(got_statuses))
+
+# 只有页面重复
+matchedd, _, _, conflicts_d = qy.match_rows(
+    [pc1, pc2], [row(子端口号="PX", 模板名称="模板A")]
+)
+check("只有页面同键多行 → 也报冲突", len(conflicts_d) == 1, str(conflicts_d))
+
+# 只有台账重复
+matchede, _, _, conflicts_e = qy.match_rows(
+    [pc1], [dc1, dc2]
+)
+check("只有台账同键多条 → 也报冲突", len(conflicts_e) == 1, str(conflicts_e))
+
+# 不重复时不报
+_, _, _, conflicts_f = qy.match_rows([p1, p2], [d1, d2])
+check("不重复时零冲突", len(conflicts_f) == 0)
 
 print("\n=== 5. 回填与状态变化 ===")
 detail = row(子端口号="P1", 状态="")
@@ -244,6 +258,7 @@ results = [
         "匹配数": 2,
         "状态变化数": 1,
         "未匹配台账明细": 0,
+        "键冲突": [{"入库日期": "2026-12-09", "子端口号": "P1", "页面行数": 2, "台账条数": 2}],
         "明细": [
             {"综合状态": "审核通过", "处理状态": "已处理", "匹配阶段": "引流报备"},
             {"综合状态": "待审核", "处理状态": "未处理", "匹配阶段": ""},
@@ -254,10 +269,15 @@ s = qy.summary(results)
 check("查询文件数", s["查询文件数"] == 1)
 check("匹配明细数", s["匹配明细数"] == 2)
 check("状态变化数", s["状态变化数"] == 1)
+check("键冲突数", s["键冲突数"] == 1)
 check("状态分布有审核通过", s["状态分布"].get("审核通过") == 1)
 check("状态分布有待审核", s["状态分布"].get("待审核") == 1)
 check("处理状态分布", s["处理状态分布"].get("已处理") == 1)
 check("未匹配算进匹配阶段分布", s["匹配阶段分布"].get("未匹配") == 1)
+
+# 没有冲突时键冲突数为 0
+s2 = qy.summary([{"匹配数": 1, "状态变化数": 0, "未匹配台账明细": 0, "明细": []}])
+check("无冲突时键冲突数为 0", s2["键冲突数"] == 0)
 
 print(f"\n{'=' * 50}")
 print(f"通过 {PASSED} 项，失败 {FAILED} 项")

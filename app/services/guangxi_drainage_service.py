@@ -219,14 +219,19 @@ async def gxd_sync_status(filename: str = ""):
         # 明细从台账取完整字段，查询结果只用来判断状态有没有变 / 有没有匹配上。
         # 只带查询结果的精简字段会让前端表格大片空白（企业签名、模板内容等都没有）。
         entry = lg.find_file_entry(lg.load_ledger(), res.get("文件名", ""))
-        by_id = {
-            (str(d.get("子端口号") or ""), str(d.get("模板名称") or "")): d
+        # 匹配键和 query.match_key 一致：入库日期 + 子端口号（双键）。
+        # 入库时间必须归一成日期 —— 页面和台账的格式可能不同。
+        by_key = {
+            (qy.date_text(d.get("入库时间")), str(d.get("子端口号") or "").strip()): d
             for d in res.get("明细", [])
         }
         for detail in (entry or {}).get("明细", []):
             row = dict(detail)
-            rid = (str(detail.get("子端口号") or ""), str(detail.get("模板名称") or ""))
-            hit = by_id.get(rid, {})
+            rid = (
+                qy.date_text(detail.get("入库时间")),
+                str(detail.get("子端口号") or "").strip(),
+            )
+            hit = by_key.get(rid, {})
             row["文件名"] = res.get("文件名", "")
             row["查询日期"] = res.get("查询日期", "")
             row["状态变化"] = bool(hit.get("状态变化"))
@@ -242,6 +247,7 @@ async def gxd_sync_status(filename: str = ""):
     else:
         changed = sum(r.get("状态变化数", 0) for r in results)
         matched = sum(r.get("匹配数", 0) for r in results)
+        conflicts = sum(len(r.get("键冲突") or []) for r in results)
         dist = summary.get("状态分布") or {}
         note = ""
         if dist:
@@ -251,6 +257,11 @@ async def gxd_sync_status(filename: str = ""):
             f"引流查询完成：{len(results)} 个文件、匹配 {matched} 条{note}，"
             f"其中 {changed} 条状态有更新。"
         )
+        if conflicts:
+            message += (
+                f" ⚠️ 有 {conflicts} 个子端口在同一天出现多条记录，"
+                "双键只能配到第一条，其余明细拿到的是同一个状态，请人工核对。"
+            )
 
     return {
         "operator": OPERATOR_ID,
