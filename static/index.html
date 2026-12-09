@@ -22,6 +22,31 @@
 .operator-tabs button[aria-selected=true]{border-bottom-color:#347bd8;color:#2365ba}
 .operator-tabs button:focus-visible{outline:2px solid #6da1e9;outline-offset:3px}
 .nav[hidden],.top-actions[hidden]{display:none}
+#my-query [hidden]{display:none}
+#my-query-form > .actions:first-child{margin:0 0 16px}
+#my-workspace{max-width:min(380px,75vw)}
+#my-query-result .actions{margin:14px 0}
+#my-query-result td{overflow-wrap:anywhere}
+#my-query-result td.my-port,#my-query-result td.my-report-time{white-space:nowrap}
+#my-query-result button[aria-pressed=true]{background:#edf4ff;border-color:#82aee7;color:#2365ba}
+#my-query-result td.my-rejection-reason{min-width:240px;max-width:480px;white-space:pre-wrap;overflow-wrap:anywhere}
+#my-query-result td.my-rejection-summary{min-width:180px;max-width:320px}
+#my-query-result td.my-report-link{min-width:130px;max-width:240px;overflow-wrap:anywhere}
+#my-recent-uploads table{min-width:0}
+#my-recent-uploads td:first-child{overflow-wrap:anywhere}
+#my-recent-uploads :is(td,th):last-child{text-align:right}
+#my-manual-file{margin-top:14px}
+#my-manual-file summary{cursor:pointer;color:#2365ba;font-size:13px}
+#my-manual-file .field{margin-top:12px}
+#my-query-history{margin-top:18px}
+#my-query-history summary{cursor:pointer;color:#2365ba;font-size:13px}
+#my-query-history .table-wrap{margin-top:10px}
+.topbar-tools{display:flex;align-items:center;gap:10px}
+#local-storage-dialog{width:min(520px,calc(100vw - 24px));border:1px solid #dfe6ef;border-radius:12px;padding:22px;color:#182230}
+#local-storage-dialog::backdrop{background:#17283f66}
+#local-storage-dialog .storage-item{margin-top:16px;padding-top:14px;border-top:1px solid #e9eef5}
+#local-storage-dialog .actions{margin-top:10px}
+#storage-download-status{position:fixed;z-index:10;bottom:16px;right:16px;max-width:min(440px,calc(100vw - 32px));margin:0;padding:12px 16px;background:#eef5ff;border:1px solid #d8e7fc;border-radius:8px;color:#2365ba;font-size:13px;overflow-wrap:anywhere}
 </style>
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/guangxi-telecom.css?v=gx-stage4">
@@ -61,11 +86,21 @@
     <button type="button" data-gxd-view="upload" aria-controls="gxd-upload"><span class="ico" aria-hidden="true">↑</span>引流上传</button>
     <button type="button" data-gxd-view="query" aria-controls="gxd-query"><span class="ico" aria-hidden="true">⌕</span>引流查询</button>
     <button type="button" data-gxd-view="ledger" aria-controls="gxd-ledger"><span class="ico" aria-hidden="true">▤</span>引流台账</button>
+  </nav>
+  <nav class="nav" id="mobile-yinliu-nav" aria-label="移动集团引流功能" hidden>
+    <button type="button" class="active" data-my-view="upload" aria-controls="my-upload" aria-current="page"><span class="ico" aria-hidden="true">↑</span>批量上报</button>
+    <button type="button" data-my-view="query" aria-controls="my-query"><span class="ico" aria-hidden="true">⌕</span>报备状态查询</button>
   </nav></div>
   <div class="side-foot">运营商报备自动化助手<br>本机服务 · 数据来自当前浏览器会话</div>
 </aside>
 <main class="main">
-<header class="topbar"><div class="crumb">运营管理 / <b id="crumb">广东移动报备查询</b></div><div class="top-actions" id="operator-a-status"><div class="status-pill"><span class="dot" id="browserDot"></span><span id="browserText">浏览器状态检查中</span></div><button class="btn" id="refreshStatus">刷新状态</button></div></header>
+<header class="topbar">
+  <div class="crumb">运营管理 / <b id="crumb">广东移动报备查询</b></div>
+  <div class="topbar-tools">
+    <div class="top-actions" id="operator-a-status"><div class="status-pill"><span class="dot" id="browserDot"></span><span id="browserText">浏览器状态检查中</span></div><button class="btn" id="refreshStatus">刷新状态</button></div>
+    <button class="btn" id="local-storage-open" type="button">本机文件</button>
+  </div>
+</header>
 <div class="content">
 <div class="operator-tabs" role="tablist" aria-label="运营商">
   <button type="button" id="tab-operator-a" role="tab" aria-selected="true" aria-controls="operator-a-panel">广东移动</button>
@@ -73,6 +108,7 @@
   <button type="button" id="tab-hangzhou" role="tab" aria-selected="false" aria-controls="page-hangzhou" data-operator-hash="#hangzhou-telecom" tabindex="-1">杭州电信</button>
   <button type="button" id="tab-shanghai" role="tab" aria-selected="false" aria-controls="page-shanghai" data-operator-hash="#shanghai-mobile" tabindex="-1">上海移动</button>
   <button type="button" id="tab-guangxi" role="tab" aria-selected="false" aria-controls="page-guangxi" data-operator-hash="#guangxi-telecom" tabindex="-1">广西电信</button>
+  <button type="button" id="tab-mobile-yinliu" role="tab" aria-selected="false" aria-controls="page-mobile-yinliu" data-operator-hash="#mobile-yinliu" tabindex="-1">移动集团引流</button>
 </div>
 <div id="operator-a-panel" role="tabpanel" aria-labelledby="tab-operator-a" tabindex="0">
 <section class="page" id="page-upload" aria-labelledby="gdUploadHeading">
@@ -621,13 +657,137 @@
     </div>
   </section>
 </section>
+<section class="page" id="page-mobile-yinliu" role="tabpanel" aria-labelledby="tab-mobile-yinliu" tabindex="0">
+  <header class="report-page-head"><h1>移动集团引流</h1></header>
+  <section class="panel" aria-labelledby="my-session-heading">
+    <div class="panel-head"><h2 id="my-session-heading">短彩自服务平台</h2></div>
+    <p class="muted">在专用 Chrome 完成短信登录后，返回这里刷新登录状态并选择报备公司。</p>
+    <div class="toolbar">
+      <div class="field"><label for="my-network">访问入口</label><select class="btn" id="my-network"><option value="public">公网</option><option value="vpn">VPN</option></select></div>
+      <button class="btn" id="my-open" type="button">打开门户 Chrome</button>
+      <button class="btn" id="my-refresh" type="button">刷新登录状态</button>
+      <div class="field"><label for="my-workspace">报备公司</label><select class="btn" id="my-workspace" disabled><option value="">请先登录</option></select></div>
+    </div>
+    <div class="notice show info" id="my-session-notice" role="status">请打开门户 Chrome。</div>
+  </section>
+  <section class="panel" id="my-upload" aria-labelledby="my-upload-heading">
+    <div class="panel-head"><h2 id="my-upload-heading">批量上报</h2><span class="muted">每批最多 1 万条，每个文件最多 50 MB</span></div>
+    <form id="my-upload-form">
+      <div class="form-grid">
+        <div class="field"><label for="my-excel">关键信息报备表</label><input id="my-excel" name="excel" type="file" accept=".xlsx" required></div>
+        <div class="field"><label for="my-proof">证明材料（选填）</label><input id="my-proof" name="proof" type="file" accept=".zip"><span class="hint">ZIP 内支持 PNG、JPG、JPEG</span></div>
+      </div>
+      <div class="actions"><button class="btn primary" id="my-upload-submit" type="submit" disabled>提交报备</button></div>
+    </form>
+    <div class="notice" id="my-upload-notice" role="status"></div>
+  </section>
+  <section class="panel" id="my-query" aria-labelledby="my-query-heading" hidden>
+    <div class="panel-head"><h2 id="my-query-heading">报备状态查询</h2></div>
+    <form id="my-query-form">
+      <div class="actions">
+        <label for="my-query-mode">查询方式</label>
+        <select class="btn" id="my-query-mode">
+          <option value="file">原始上传文件</option>
+          <option value="port">子端口号</option>
+          <option value="time">报备时间</option>
+        </select>
+      </div>
+      <div id="my-file-fields">
+        <section aria-labelledby="my-recent-heading">
+          <div class="panel-head"><h2 id="my-recent-heading">最近 10 次上传</h2></div>
+          <p class="muted" id="my-recent-status" role="status">登录门户后可查看最近上传。</p>
+          <div class="table-wrap" id="my-recent-uploads" role="region" aria-labelledby="my-recent-heading" tabindex="0" hidden>
+            <table aria-labelledby="my-recent-heading">
+              <thead><tr><th scope="col">文件名</th><th scope="col">提交时间</th><th scope="col">操作</th></tr></thead>
+              <tbody id="my-recent-rows"></tbody>
+            </table>
+          </div>
+        </section>
+        <details id="my-manual-file">
+          <summary>手动选择原始 Excel</summary>
+          <div class="field"><label for="my-query-excel">原始上传文件</label><input id="my-query-excel" name="excel" type="file" accept=".xlsx"></div>
+        </details>
+      </div>
+      <div class="field" id="my-port-fields" hidden>
+        <label for="my-query-ports">子端口号</label>
+        <input id="my-query-ports" type="text" placeholder="多个子端口号用空格或逗号分隔" autocomplete="off" disabled>
+      </div>
+      <div class="form-grid" id="my-time-fields" hidden>
+        <div class="field"><label for="my-query-start">报备开始日期</label><input id="my-query-start" type="date" disabled></div>
+        <div class="field"><label for="my-query-end">报备结束日期</label><input id="my-query-end" type="date" disabled></div>
+        <span class="hint">按北京时间查询开始日 00:00:00 至结束日 23:59:59 的全部审核记录。</span>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="my-query-submit" type="submit" disabled>查询报备状态</button>
+      </div>
+    </form>
+    <div class="notice" id="my-query-notice" role="status"></div>
+    <div id="my-query-result" hidden>
+      <div class="actions" role="group" aria-label="审核状态筛选">
+        <button class="btn" type="button" data-my-audit-filter="已生效" aria-pressed="false">已生效</button>
+        <button class="btn" type="button" data-my-audit-filter="已驳回" aria-pressed="false">已驳回</button>
+        <button class="btn" type="button" data-my-audit-filter="待审核" aria-pressed="false">待审核</button>
+        <span class="muted" id="my-query-count" aria-live="polite"></span>
+        <button class="btn" id="my-query-download" type="button">下载 Excel</button>
+      </div>
+      <div class="notice" id="my-query-export-notice" role="status"></div>
+      <div class="table-wrap" role="region" aria-label="逐条报备结果" tabindex="0">
+        <table aria-label="逐条报备结果">
+          <thead><tr id="my-query-columns"></tr></thead>
+          <tbody id="my-query-rows"></tbody>
+        </table>
+      </div>
+      <div class="actions" id="my-query-pagination" hidden>
+        <button class="btn" id="my-query-prev" type="button">上一页</button>
+        <span class="muted" id="my-query-page" aria-live="polite"></span>
+        <button class="btn" id="my-query-next" type="button">下一页</button>
+      </div>
+    </div>
+    <details id="my-query-history">
+      <summary>最近 10 次查询</summary>
+      <p class="muted" id="my-query-history-status" role="status">登录门户后可查看查询历史。</p>
+      <div class="table-wrap" id="my-query-history-table" hidden>
+        <table aria-label="最近 10 次查询">
+          <thead><tr><th scope="col">查询时间</th><th scope="col">查询方式</th><th scope="col">查询条件</th><th scope="col">结果数</th><th scope="col">操作</th></tr></thead>
+          <tbody id="my-query-history-rows"></tbody>
+        </table>
+      </div>
+    </details>
+  </section>
+</section>
 </div>
 </main>
 </div>
+<dialog id="local-storage-dialog" aria-labelledby="local-storage-heading">
+  <form method="dialog" class="panel-head">
+    <h2 id="local-storage-heading">本机文件</h2>
+    <button class="btn" type="submit">关闭</button>
+  </form>
+  <section class="storage-item" aria-labelledby="storage-downloads-heading">
+    <strong id="storage-downloads-heading">下载文件</strong>
+    <p class="muted" id="storage-downloads-size"></p>
+    <p class="muted">包括报备助手专用目录中的导出文件，以及超过 24 小时的任务暂存文件。</p>
+    <div class="actions">
+      <button class="btn" type="button" data-storage-action="open" data-storage-kind="downloads">打开下载目录</button>
+      <button class="btn" type="button" data-storage-action="clear" data-storage-kind="downloads">清理下载文件</button>
+    </div>
+  </section>
+  <section class="storage-item" aria-labelledby="storage-logs-heading">
+    <strong id="storage-logs-heading">操作日志</strong>
+    <p class="muted" id="storage-logs-size"></p>
+    <p class="muted">可用操作结果中的日志编号排查问题。清理后会记录本次清理操作。</p>
+    <div class="actions">
+      <button class="btn" type="button" data-storage-action="open" data-storage-kind="logs">打开日志目录</button>
+      <button class="btn" type="button" data-storage-action="clear" data-storage-kind="logs">清理日志</button>
+    </div>
+  </section>
+  <p class="muted" id="storage-feedback" role="status"></p>
+</dialog>
+<p id="storage-download-status" role="status" hidden></p>
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台", guangxi:"广西电信工作台"};
+    const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台", guangxi:"广西电信工作台", "mobile-yinliu":"移动集团引流"};
 const operatorTabs = [...document.querySelectorAll(".operator-tabs [role='tab']")];
 let operatorAPage = "query";
 
@@ -645,7 +805,8 @@ function go(name) {
   $("crumb").textContent = labels[name];
   if (name === "beijing") $("page-beijing").dispatchEvent(new Event("beijing-tab-shown"));
   if (name === "shanghai") $("page-shanghai").dispatchEvent(new Event("shanghai-tab-shown"));
-  if (name === "guangxi") $("page-guangxi").dispatchEvent(new Event("guangxi-tab-shown"));
+      if (name === "guangxi") $("page-guangxi").dispatchEvent(new Event("guangxi-tab-shown"));
+      if (name === "mobile-yinliu") $("page-mobile-yinliu").dispatchEvent(new Event("mobile-yinliu-tab-shown"));
 }
 
 function syncOperator() {
@@ -657,9 +818,10 @@ function syncOperator() {
   $("beijing-nav").hidden = selectedTab.id !== "tab-beijing";
   $("hangzhou-nav").hidden = selectedTab.id !== "tab-hangzhou";
   $("shanghai-nav").hidden = selectedTab.id !== "tab-shanghai";
-  // 广西电信目前只有浏览器唤起，没有侧边栏子视图，所以没有 gx-nav。
-  const gxNav = $("guangxi-nav");
-  if (gxNav) gxNav.hidden = selectedTab.id !== "tab-guangxi";
+      // 广西电信目前只有浏览器唤起，没有侧边栏子视图，所以没有 gx-nav。
+      const gxNav = $("guangxi-nav");
+      if (gxNav) gxNav.hidden = selectedTab.id !== "tab-guangxi";
+      $("mobile-yinliu-nav").hidden = selectedTab.id !== "tab-mobile-yinliu";
   for (const tab of operatorTabs) {
     const selected = tab === selectedTab;
     tab.setAttribute("aria-selected", String(selected));
@@ -733,16 +895,29 @@ function renderQuery(data) {
   $("exportBtn").disabled = !rows.length;
 }
 $("queryForm").addEventListener("submit",async e=>{e.preventDefault();clearNotice("queryNotice");const start=$("startDate").value,end=$("endDate").value;if(!start||!end||end<start){notice("queryNotice","请填写有效日期范围，结束日期不能早于开始日期。","error");return;}const btn=$("queryBtn");btn.disabled=true;btn.textContent="查询执行中…";notice("queryNotice","正在重新启动浏览器并登录，随后执行完整核验链路：读取批量处理结果、核验订购关系、补查产品订购申请。该过程可能需要一些时间，请保持页面打开。","info");let logId;try{const response=await fetch("/api/pipeline/report-status",{method:"POST",body:new FormData(e.currentTarget)});logId=response.headers.get("X-Request-ID");const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.detail||"查询失败");latestResult=data;renderQuery(data);notice("queryNotice",withLogNumber("查询完成："+(data.message||"已取得结果"),logId),"success");}catch(err){notice("queryNotice",withLogNumber("查询失败："+err.message,logId),"error");}finally{$("queryPassword").value="";btn.disabled=false;btn.textContent="开始查询";refreshStatus();}});
-function exportCsv(){if(!latestResult)return;const rows=flatten(latestResult);const headers=["文件名","接入端口号","核验状态","订购关系报备标志","申请状态","错误码","错误原因","核验说明"];const quote=v=>'"'+String(v??"").replace(/"/g,'""')+'"';const csv="\ufeff"+[headers,...rows.map(r=>headers.map(h=>r[h]??""))].map(row=>row.map(quote).join(",")).join("\r\n");const blob=new Blob([csv],{type:"text/csv;charset=utf-8;"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="报备核验结果_"+(latestResult.filters?.start_date||"")+".csv";a.click();URL.revokeObjectURL(a.href);}
+async function exportCsv(){
+  if(!latestResult)return;
+  const rows=flatten(latestResult);
+  const headers=["文件名","接入端口号","核验状态","订购关系报备标志","申请状态","错误码","错误原因","核验说明"];
+  const quote=v=>'"'+String(v??"").replace(/"/g,'""')+'"';
+  const csv="\ufeff"+[headers,...rows.map(r=>headers.map(h=>r[h]??""))].map(row=>row.map(quote).join(",")).join("\r\n");
+  const filename="报备核验结果_"+(latestResult.filters?.start_date||"")+".csv";
+  try{
+    const {saveWorkbenchDownload}=await import("/local-storage.js");
+    await saveWorkbenchDownload(new Blob([csv],{type:"text/csv;charset=utf-8;"}),filename,"gd-mobile");
+  }catch(error){notice("queryNotice","导出失败。"+error.message,"error");}
+}
 $("exportBtn").addEventListener("click", exportCsv);
 
 $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new Date().toISOString().slice(0,10);
 </script>
-<script type="module" src="/beijing-mobile.js?v=latest-port-status"></script>
+<script type="module" src="/beijing-mobile.js?v=local-storage"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
-<script type="module" src="/shanghai-mobile.js?v=stage-tick"></script>
-<script type="module" src="/guangxi-telecom.js?v=gx-stage4"></script>
-<script type="module" src="/guangxi-drainage.js?v=gxd-web1"></script>
+    <script type="module" src="/shanghai-mobile.js?v=stage-tick-local-storage"></script>
+    <script type="module" src="/guangxi-telecom.js?v=gx-stage4"></script>
+    <script type="module" src="/guangxi-drainage.js?v=gxd-web1"></script>
+    <script type="module" src="/local-storage.js"></script>
+    <script type="module" src="/mobile-yinliu.js?v=pending-audit"></script>
 </body>
 </html>

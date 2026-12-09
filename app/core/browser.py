@@ -208,7 +208,7 @@ class BrowserManager:
         await self._stop_owned_chrome()
 
     async def close(self) -> None:
-        """服务停止时断开 Playwright；任务级浏览器关闭由 close_browser 负责。"""
+        """关闭广东移动自动化 Chrome，再停止共享的 Playwright 驱动。"""
         await self.close_browser()
         if self._playwright:
             await self._playwright.stop()
