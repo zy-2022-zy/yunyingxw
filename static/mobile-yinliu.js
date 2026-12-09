@@ -307,6 +307,7 @@ function renderResultPage() {
       const cell = tr.insertCell();
       switch (columns[index]) {
       case "驳回原因": cell.className = "my-rejection-reason"; break;
+      case "驳回原因总结": cell.className = "my-rejection-summary"; break;
       case "报备链接":
       case "示例链接": cell.className = "my-report-link"; break;
       case "子端口号": cell.className = "my-port"; break;

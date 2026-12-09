@@ -25,6 +25,46 @@ COLUMNS = (
 MODE_NAMES = {"file": "文件", "port": "子端口号", "time": "报备时间"}
 AUDIT_INDEX = tuple(label for label, _ in COLUMNS).index("审核状态")
 DATABASE = "queries.sqlite3"
+REJECTION_SUMMARY = "驳回原因总结"
+REASON_SEGMENT = re.compile(r"[，,；;。｜|]")
+REMARK = re.compile(r"(?:^|[｜|])\s*备注\s*[：:]\s*([^｜|]*)")
+
+
+def _rejection_summary(reason: str) -> str:
+    parts = []
+    for line in reason.splitlines():
+        fields = re.split(r"[：:]", line, maxsplit=1)
+        if len(fields) != 2:
+            continue
+        label, detail = (field.strip() for field in fields)
+        if label.endswith("校验"):
+            part = REASON_SEGMENT.split(detail, maxsplit=1)[0].strip()
+            if part == "示例链接类型不支持":
+                part = "链接类型不支持"
+        elif label == "报备电话号码":
+            part = detail
+        elif label == "操作日志" and (remark := REMARK.search(detail)):
+            part = REASON_SEGMENT.split(remark[1], maxsplit=1)[0].strip()
+        else:
+            continue
+        if part.strip("-—"):
+            parts.append(part)
+    return "；".join(dict.fromkeys(parts))
+
+
+def _with_rejection_summary(view: dict) -> dict:
+    columns = view["columns"]
+    if REJECTION_SUMMARY in columns:
+        return view
+    reason_index = columns.index(portal.REJECTION_COLUMN)
+    after_reason = reason_index + 1
+    rows = []
+    for row in view["rows"]:
+        summary = _rejection_summary(row[reason_index]) if row[AUDIT_INDEX] == portal.REJECTED else ""
+        rows.append([*row[:after_reason], summary, *row[after_reason:]])
+    return {
+        **view, "columns": [*columns[:after_reason], REJECTION_SUMMARY, *columns[after_reason:]], "rows": rows,
+    }
 
 
 def snapshot(mode: str, condition: str, data: dict) -> dict:
@@ -61,12 +101,12 @@ def snapshot(mode: str, condition: str, data: dict) -> dict:
     date_index = columns.index("报备时间")
     for row in rows:
         row[date_index] = re.sub(r"(?<=\d{2}:\d{2}:\d{2})\.\d+$", "", row[date_index])
-    return {
+    return _with_rejection_summary({
         "query_id": str(uuid4()),
         "queried_at": datetime.now(portal.CHINA_TIME).isoformat(timespec="seconds"),
         "mode": mode, "mode_name": MODE_NAMES[mode], "condition": condition,
         "columns": columns, "rows": rows, "row_count": len(rows), "messages": messages,
-    }
+    })
 
 
 def save(directory: Path, view: dict) -> None:
@@ -107,14 +147,14 @@ def get(directory: Path, query_id: UUID) -> dict | None:
         return None
     with closing(sqlite3.connect(path)) as db:
         row = db.execute("SELECT result FROM queries WHERE query_id = ?", (str(query_id),)).fetchone()
-        return json.loads(row[0]) if row else None
+        return _with_rejection_summary(json.loads(row[0])) if row else None
 
 
 def excel(view: dict, statuses: list[str]) -> bytes:
     workbook = Workbook(write_only=True)
     sheet = workbook.create_sheet("报备查询")
     sheet.freeze_panes = "A2"
-    for index, width in enumerate((22, 20, 12, 23, 62, 12, 40, 40, 30), 1):
+    for index, width in enumerate((22, 20, 12, 23, 62, 42, 12, 40, 40, 30), 1):
         sheet.column_dimensions[get_column_letter(index)].width = width
     sheet.append(view["columns"])
     alignment = Alignment(wrap_text=True, vertical="top")
