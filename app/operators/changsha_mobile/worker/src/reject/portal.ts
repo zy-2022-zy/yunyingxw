@@ -6,10 +6,17 @@ import type { DateRange } from './dates.js';
 import { requestContainsBatch } from './task-query.js';
 import { isCompleteXlsx, mergeWorkbooks, repairXlsx } from './workbook.js';
 import { nonnegativeInteger, readExportTask, readPortalDownload } from '../portal-response.js';
-import { createPortalRejectExport, matchesRejectFilters, queryPortalRejects, realPortListPath } from './portal-query.js';
+import { collectRejectRows, createPortalRejectExport, matchesRejectFilters, queryPortalRejects, realPortListPath } from './portal-query.js';
 
 const exact = (label: string) => new RegExp(`^\\s*${label}\\s*$`);
-export type RejectPage = { columns: string[]; records: Record<string, string>[]; total: number; page: number; pageSize: number };
+export type RejectPage = {
+  columns: string[];
+  records: Record<string, string>[];
+  total: number;
+  reportedTotal?: number;
+  page?: number;
+  pageSize?: number;
+};
 type SaveFile = (button: Locator, target: string, fileId?: string) => Promise<void>;
 const rejectColumns = ['子端口号', '主端口号', '状态', '创建时间'];
 
@@ -188,16 +195,20 @@ export class RejectPortal {
   }
 
   private async jumpToPage(range: DateRange, requestedPage: number) {
-    const pager = this.page.locator('.el-pagination:visible');
-    const jump = pager.locator('.el-pagination__jump input');
+    const jump = this.page.locator('.el-pagination:visible .el-pagination__jump input');
     await jump.fill(String(requestedPage));
+    return this.changeRejectPage(range, requestedPage, () => jump.press('Enter'));
+  }
+
+  private async changeRejectPage(range: DateRange, requestedPage: number, trigger: () => Promise<void>) {
+    const pager = this.page.locator('.el-pagination:visible');
     const [response] = await Promise.all([
       this.page.waitForResponse(value => {
         const url = new URL(value.url());
         return url.origin === new URL(this.config.baseUrl).origin && matchesRejectFilters(url, range)
           && url.searchParams.get('pageNum') === String(requestedPage);
       }, { timeout: 20_000 }),
-      jump.press('Enter'),
+      trigger(),
     ]);
     if (!response.ok() || await response.finished()) throw new Error('门户翻页失败。');
     await this.page.locator('.el-loading-mask:visible').first().waitFor({ state: 'hidden', timeout: 20_000 });
@@ -208,23 +219,32 @@ export class RejectPortal {
     return response;
   }
 
-  async readRejectPage(range: DateRange, page: number) {
+  async readRejectPage(range: DateRange, page?: number): Promise<RejectPage> {
     await this.prepare(range);
     const pager = this.page.locator('.el-pagination:visible').first();
-    const totalText = await pager.locator('.el-pagination__total').textContent();
+    const [totalText] = await pager.locator('.el-pagination__total').allTextContents();
     const total = nonnegativeInteger(totalText?.match(/共\s*([\d,]+)\s*条/)?.[1].replaceAll(',', ''));
+    if (page === undefined) {
+      const next = pager.locator('button.btn-next');
+      const records = await collectRejectRows(await this.readRejectTable(), async pageNumber => {
+        if (!await next.count() || await next.isDisabled()) return [];
+        await this.changeRejectPage(range, pageNumber, () => next.click());
+        return this.readRejectTable();
+      });
+      return this.allRejectRows(range, records, total);
+    }
+    if (total === undefined) throw new Error('无法识别门户分页总数。');
     const sizeText = await pager.locator('.el-pagination__sizes input').inputValue();
     const pageSize = nonnegativeInteger(sizeText.match(/^(\d+)\s*条/)?.[1]);
-    if (total === undefined || !pageSize) throw new Error('无法识别门户分页总数或分页大小。');
+    if (!pageSize) throw new Error('无法识别门户分页大小。');
     if (page > Math.max(1, Math.ceil(total / pageSize))) throw new Error('查询页码超过结果页数。');
     if (page > 1) await this.jumpToPage(range, page);
     return this.checkRejectPage(range, page, pageSize, total, await this.readRejectTable());
   }
 
-  async readRejectPageFromResponse(range: DateRange, page: number) {
+  async readRejectPageFromResponse(range: DateRange, page?: number): Promise<RejectPage> {
     const result = await queryPortalRejects(this.page, this.config.baseUrl, range, page);
     const { pageSize } = result;
-    if (page > Math.max(1, Math.ceil(result.total / pageSize))) throw new Error('查询页码超过结果页数。');
     const records = result.rows.map(entry => {
       const realPort = readPortNumber(entry.realPortNo);
       if (!realPort || String(entry.portStatus) !== '31' || typeof entry.createTime !== 'string') {
@@ -235,6 +255,8 @@ export class RejectPortal {
         '创建时间': entry.createTime,
       };
     });
+    if (page === undefined) return this.allRejectRows(range, records, result.total);
+    if (page > Math.max(1, Math.ceil(result.total / pageSize))) throw new Error('查询页码超过结果页数。');
     return this.checkRejectPage(range, page, pageSize, result.total, records);
   }
 
@@ -256,14 +278,23 @@ export class RejectPortal {
   private checkRejectPage(
     range: DateRange, page: number, pageSize: number, total: number, records: Record<string, string>[],
   ): RejectPage {
-    if (records.some(row => row['状态'] !== '集团驳回' || !row['子端口号']
-      || row['创建时间'].slice(0, 10) < range.start || row['创建时间'].slice(0, 10) > range.end)) {
-      throw new Error('门户返回了不符合当前筛选条件的记录。');
-    }
+    this.checkRejectRows(range, records);
     if (records.length !== Math.min(pageSize, Math.max(0, total - (page - 1) * pageSize))) {
       throw new Error('驳回列表数量与门户分页不一致，请重新查询。');
     }
     return { columns: rejectColumns, records, total, page, pageSize };
+  }
+
+  private allRejectRows(range: DateRange, records: Record<string, string>[], reportedTotal?: number): RejectPage {
+    this.checkRejectRows(range, records);
+    return { columns: rejectColumns, records, total: records.length, reportedTotal };
+  }
+
+  private checkRejectRows(range: DateRange, records: Record<string, string>[]) {
+    if (records.some(row => row['状态'] !== '集团驳回' || !row['子端口号']
+      || row['创建时间'].slice(0, 10) < range.start || row['创建时间'].slice(0, 10) > range.end)) {
+      throw new Error('门户返回了不符合当前筛选条件的记录。');
+    }
   }
 
   private sidebarEntryVisible(label: string) {

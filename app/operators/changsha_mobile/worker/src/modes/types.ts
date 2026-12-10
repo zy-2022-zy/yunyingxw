@@ -17,6 +17,6 @@ export type PortalMode = {
   readImport: (portal: MobilePortal, id: string) => Promise<ImportResult | undefined>;
   exportFailures: (portal: MobilePortal, result: ImportResult, info: ExportInfo) =>
     Promise<{ exportBatchId?: string; failureExportPath?: string }>;
-  readRejects: (portal: RejectPortal, range: DateRange, page: number) => Promise<RejectPage>;
+  readRejects: (portal: RejectPortal, range: DateRange, page?: number) => Promise<RejectPage>;
   launchReject: (config: Config, residentPage?: Page) => Promise<Portal>;
 };

@@ -2,6 +2,7 @@ import { access, copyFile, mkdir, readFile, readdir, rename, unlink, writeFile }
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { prepareBatchFiles, runBatch } from './filing/batch.js';
+import { auditImportBatch, type BatchAuditView } from './filing/batch-audit.js';
 import { loadConfig as filingConfig } from './filing/config.js';
 import { ensureFilingDirectories } from './filing/directories.js';
 import { MobilePortal } from './filing/portal.js';
@@ -13,16 +14,19 @@ import { dateRange } from './reject/dates.js';
 import { run as runReject } from './reject/runner.js';
 import { RejectPortal } from './reject/portal.js';
 import { readBusinessSheet } from './reject/workbook.js';
+import { gatewayRejectExporter } from './reject/gateway.js';
 import type { PortalMode } from './modes/types.js';
-import { ApiPortalSession, type PortalSessionState } from './portal-session.js';
+import { ApiPortalSession, PortalSessionExpired, type AuthSnapshot, type PortalRequestSpec, type PortalSessionState } from './portal-session.js';
 import type { FilingType } from './filing/filing-type.js';
 
 type Job = {
-  kind: 'precheck' | 'filing' | 'reject' | 'import_result' | 'reject_list' | 'session';
-  mode?: 'automation' | 'api';
+  kind: 'precheck' | 'filing' | 'reject' | 'import_result' | 'reject_list' | 'session'
+    | 'portal_request' | 'discover' | 'batch_audit';
+  mode?: 'automation' | 'api' | 'gateway';
   input_id?: string;
   files?: { name: string; sha256: string }[];
   filing_type?: FilingType;
+  audit_view?: BatchAuditView;
   start?: string;
   end?: string;
   batch_id?: string;
@@ -30,10 +34,14 @@ type Job = {
   download_failures?: boolean;
   export_batch_id?: string;
   port_type?: 'standard' | '5g';
-  page?: number;
+  page?: number | null;
+  /** 数据网关：门户接口调用参数、登录时指定的门户地址、接口发现时的页面路由。 */
+  spec?: PortalRequestSpec;
+  portal_base_url?: string;
+  hash?: string;
 };
 
-const [root, runTarget, browser] = process.argv.slice(2);
+const [root, runTarget, browser, workerGeneration = 'worker-v2', browserProfile = 'browser'] = process.argv.slice(2);
 
 type JobContext = {
   jobDir: string;
@@ -47,10 +55,10 @@ async function writeJson(file: string, value: unknown): Promise<void> {
   await rename(temp, file);
 }
 
-async function residentPage(context: JobContext, batchId?: string, showWindow = false) {
+async function residentPage(context: JobContext, batchId?: string, showWindow = false, failFast = false) {
   return context.session?.ensure(expired => context.progress(expired
     ? '长沙门户登录已失效，请在工作台打开的门户窗口重新登录。'
-    : '请在工作台打开的长沙门户窗口完成动态口令登录。', batchId), showWindow);
+    : '请在工作台打开的长沙门户窗口完成动态口令登录。', batchId), showWindow, failFast);
 }
 
 async function filing(job: Job, mode: PortalMode, context: JobContext) {
@@ -207,8 +215,8 @@ async function rejectList(job: Job, mode: PortalMode, context: JobContext) {
   const portal = page ? new RejectPortal(page, config) : await RejectPortal.launch(config);
   try {
     if (!page) await portal.login();
-    await progress('正在读取指定日期和页码的集团驳回列表。');
-    const rejectPage = await mode.readRejects(portal, range, job.page ?? 1);
+    await progress(job.page ? '正在读取指定页的集团驳回记录。' : '正在自动翻页读取集团驳回记录。');
+    const rejectPage = await mode.readRejects(portal, range, job.page ?? undefined);
     return { status: 'completed', range, portType: 'standard', queryTotal: rejectPage.total, rejectPage };
   } finally {
     if (!page) await portal.close();
@@ -218,6 +226,7 @@ async function rejectList(job: Job, mode: PortalMode, context: JobContext) {
 async function reject(job: Job, mode: PortalMode, context: JobContext) {
   const { progress, session } = context;
   const config = loadRejectConfig();
+  const gateway = job.mode === 'gateway';
   let batchId = job.batch_id;
   try {
     const state = await runReject(config, {
@@ -231,7 +240,11 @@ async function reject(job: Job, mode: PortalMode, context: JobContext) {
           download: '正在等待门户导出、合并 Excel 分片并生成 SEDP 文件。',
         }[phase], batchId);
       },
-    }, async config => mode.launchReject(config, await residentPage(context, batchId)));
+    }, async config => {
+      if (!gateway) return mode.launchReject(config, await residentPage(context, batchId));
+      if (!session || session.loginNeeded()) throw new PortalSessionExpired();
+      return gatewayRejectExporter(session, config);
+    });
     const artifacts = [{ label: '集团驳回明细 Excel', path: state.downloadPath }];
     if (state.sedpPath) artifacts.push({ label: 'SEDP 上传文件', path: state.sedpPath });
     return {
@@ -244,10 +257,60 @@ async function reject(job: Job, mode: PortalMode, context: JobContext) {
   }
 }
 
-async function openSession(_job: Job, _mode: PortalMode, context: JobContext) {
+const authDirectory = () => path.join(root, 'api-session', 'auth');
+
+async function openSession(job: Job, _mode: PortalMode, context: JobContext) {
   await context.progress('正在打开长沙门户窗口。');
+  if (job.portal_base_url) context.session?.setBase(job.portal_base_url);
   if (!await residentPage(context, undefined, true)) throw new Error('长沙接口会话未启动，请重启工作台服务。');
-  return { status: 'completed', message: '长沙门户已登录。查询会复用当前窗口，重启工作台时窗口会保留。' };
+  const snapshot = await context.session?.saveAuthSnapshot(authDirectory());
+  return {
+    status: 'completed',
+    message: '长沙门户已登录。工作台已保存门户会话；重启工作台时窗口会保留。',
+    snapshot,
+  };
+}
+
+/** 数据网关：用已登录的门户会话直连门户 JSON 接口，同步返回数据。 */
+async function portalRequest(job: Job, _mode: PortalMode, context: JobContext) {
+  const session = context.session;
+  if (!session || !job.spec) throw new Error('门户会话或接口参数未就绪。');
+  // 已判定失效时立刻失败，不进 ensure 的登录等待（最长 10 分钟），
+  // 由工作台返回结构化的 session_expired 提示调用方重新登录。
+  if (session.loginNeeded()) throw new PortalSessionExpired();
+  await context.progress('正在检查长沙门户会话。');
+  await residentPage(context, undefined, false, true);
+  await context.progress('正在调用门户数据接口。');
+  const portal = await session.portalRequest(job.spec);
+  await context.progress('正在更新门户认证快照。');
+  const snapshot: AuthSnapshot | undefined = await session.saveAuthSnapshot(authDirectory());
+  return { status: 'completed', portal, snapshot };
+}
+
+/** 数据网关：切到门户工作台等页面，借页面自身请求发现真实接口路径。 */
+async function discoverEndpoints(job: Job, _mode: PortalMode, context: JobContext) {
+  const session = context.session;
+  if (!session) throw new Error('门户会话未就绪。');
+  if (session.loginNeeded()) throw new PortalSessionExpired();
+  await context.progress('正在检查长沙门户会话。');
+  await residentPage(context, undefined, false, true);
+  await context.progress('正在读取门户页面调用的接口。');
+  const observed = await session.observe(job.hash ?? '#/portReport/portfolio');
+  const snapshot = await session.saveAuthSnapshot(authDirectory());
+  return { status: 'completed', observed, snapshot };
+}
+
+async function batchAudit(job: Job, _mode: PortalMode, context: JobContext) {
+  const { session, progress, jobDir } = context;
+  let uploaded: Buffer | undefined;
+  if (job.audit_view === 'workflow') {
+    const source = path.join(jobDir, 'audit-source.xlsx');
+    uploaded = await readFile(source);
+    await unlink(source);
+  }
+  if (!session || session.loginNeeded()) throw new PortalSessionExpired();
+  const batch = await auditImportBatch(session, job.batch_id!, progress, { view: job.audit_view, uploaded });
+  return { status: 'completed', batchAudit: batch };
 }
 
 async function runJob(jobDir: string, session?: ApiPortalSession) {
@@ -262,8 +325,12 @@ async function runJob(jobDir: string, session?: ApiPortalSession) {
     let result;
     try {
       const { mode } = await (job.mode === 'api' ? import('./modes/api.js') : import('./modes/automation.js'));
-      const handlers = { reject, reject_list: rejectList, import_result: importResult, precheck: filing, filing, session: openSession };
-      const execute = () => handlers[job.kind](job, mode, context);
+      const handlers = { reject, reject_list: rejectList, import_result: importResult,
+        precheck: filing, filing, session: openSession,
+        portal_request: portalRequest, discover: discoverEndpoints, batch_audit: batchAudit };
+      const handler = Object.hasOwn(handlers, job.kind) ? handlers[job.kind] : undefined;
+      if (!handler) throw new Error('当前长沙工作进程不支持此任务，请在新版工作台重新连接门户。');
+      const execute = () => handler(job, mode, context);
       try {
         result = await execute();
       } catch (error) {
@@ -287,9 +354,9 @@ async function runJob(jobDir: string, session?: ApiPortalSession) {
 
 async function runPortalProcess() {
   const config = loadRejectConfig();
-  const session = new ApiPortalSession(config.baseUrl, path.join(root, 'api-session', 'browser'),
+  const session = new ApiPortalSession(config.baseUrl, path.join(root, 'api-session', browserProfile),
     config.browserChannel as 'chrome' | 'msedge' | undefined, config.loginTimeoutMs);
-  const directory = path.join(root, 'api-session', 'worker');
+  const directory = path.join(root, 'api-session', workerGeneration);
   const queue = path.join(directory, 'queue');
   const heartbeat = path.join(directory, 'heartbeat.json');
   const unlock = await acquireRunLock(path.join(directory, 'owner'));
@@ -297,7 +364,15 @@ async function runPortalProcess() {
   let sessionState: PortalSessionState = 'closed';
   let sessionCheck: Promise<void> | undefined;
   let heartbeatWrite: Promise<void> | undefined;
-  const publishHeartbeat = () => writeJson(heartbeat, { pid: process.pid, session_state: sessionState });
+  let probeInFlight: Promise<void> | undefined;
+  let lastProbeAt = 0;
+  let lastProbe: { state: string; reason?: string; at: string } | undefined;
+  let sessionWarning = '';
+  const publishHeartbeat = () => writeJson(heartbeat, {
+    pid: process.pid, worker_generation: workerGeneration, session_state: sessionState,
+    ...(sessionWarning ? { session_warning: sessionWarning } : {}),
+    ...(lastProbe ? { last_probe: lastProbe } : {}),
+  });
   try {
     await mkdir(queue, { recursive: true });
     for (const entry of await readdir(queue)) {
@@ -318,6 +393,24 @@ async function runPortalProcess() {
         .catch(() => { sessionState = 'checking'; }).finally(() => { sessionCheck = undefined; });
       heartbeatWrite ??= publishHeartbeat()
         .catch(() => undefined).finally(() => { heartbeatWrite = undefined; });
+      // 主动探测：页面 DOM 常驻不刷新时 status() 会一直显示已登录，
+      // 只有真的发一个只读请求才能发现服务端会话已经过期。
+      // 每 60 秒一次；仅门户明确拒绝会话时才标记失效。
+      const now = Date.now();
+      if (sessionState === 'signed_in' && now - lastProbeAt >= 60_000 && !probeInFlight) {
+        lastProbeAt = now;
+        probeInFlight = (async () => {
+          const result = await session.probeSession();
+          lastProbe = {
+            state: result.state,
+            ...(result.reason ? { reason: result.reason } : {}),
+            at: new Date().toISOString(),
+          };
+          sessionWarning = result.state === 'signed_in' || result.state === 'unknown'
+            ? '' : (result.reason || '门户会话疑似失效');
+        })().catch(() => { sessionWarning = '门户会话探测暂时失败'; })
+          .finally(() => { probeInFlight = undefined; });
+      }
     }, 2_000);
     for (;;) {
       const pending = (await readdir(queue)).find(name => /^[a-f0-9]{32}\.queued$/.test(name));

@@ -309,6 +309,43 @@ export class MobilePortal {
     return { batchId: submittedBatchId };
   }
 
+  async uploadExcelFromComponent(filePath: string, filingType: FilingType): Promise<UploadSubmission> {
+    const page = await this.goToRealPortData(filingType);
+    const component = filingType === '5G' ? 'Port5Ginfo' : 'Portinfo';
+    const controller = await page.waitForFunction((name) => {
+      for (const element of document.querySelectorAll('#app, #app *')) {
+        const instance = (element as Element & { __vue__?: {
+          $options?: { name?: string }; handleImport?: unknown;
+        } }).__vue__;
+        if (instance?.$options?.name === name && typeof instance.handleImport === 'function') return instance;
+      }
+      return null;
+    }, component, { timeout: 15_000 });
+    try {
+      await controller.evaluate(value => (value as unknown as { handleImport: () => void }).handleImport());
+      const dialog = page.locator('.el-dialog:visible').filter({ hasText: /批量导入.*真实端口/ });
+      await dialog.locator('input[type="file"]').last().setInputFiles(filePath);
+      const endpoint = filingType === '5G' ? 'port/master5gPort/importPort' : 'port/master/importPort';
+      const batchId = await readPortalReceipt(page, this.config.baseUrl, 'PUT', endpoint, () =>
+        controller.evaluate(value => {
+          const component = value as unknown as {
+            activeName: string;
+            upload: { selectedDataFile: boolean; selectedImgFile: boolean; importopen: boolean };
+            $refs: { dataFileUp: { submit: () => void } };
+          };
+          if (component.activeName !== 'second' || !component.upload.importopen
+              || !component.upload.selectedDataFile || component.upload.selectedImgFile) {
+            throw new Error('门户未准备好本次真实端口的报备文件。');
+          }
+          component.$refs.dataFileUp.submit();
+        }));
+      await openReceiptDetails(page);
+      return { batchId };
+    } finally {
+      await controller.dispose();
+    }
+  }
+
   async goToImportResults(): Promise<Page> {
     const page = await this.page();
     await clickFirstVisible(page, [

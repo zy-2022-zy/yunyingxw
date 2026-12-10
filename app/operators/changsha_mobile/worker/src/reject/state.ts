@@ -8,7 +8,7 @@ export type ExportState = {
   version: 1; range?: DateRange; origin: string;
   phase: 'submitting' | 'submitted' | 'downloaded' | 'completed';
   batchId?: string; downloadPath?: string; summary?: WorkbookSummary;
-  downloadMode?: 'api' | 'automation';
+  downloadMode?: 'api' | 'automation' | 'gateway';
   method?: 'real-port';
   sedpPath?: string; sedpTotal?: number; sedpFailed?: number; sedpError?: string; updatedAt: string;
 };

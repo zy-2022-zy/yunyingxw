@@ -289,7 +289,7 @@ npm.cmd --prefix app/operators/changsha_mobile/worker ci
 npm.cmd --prefix app/operators/changsha_mobile/worker run build
 ```
 
-工作台入口为 `/#changsha-mobile`。在「报备上报」先选择「普短 / 视频短信」或「5G 短信」，然后选择相应模板进行预检或提交。工作台按所选类型进入门户的真实端口或 5G 真实端口批量导入，并自动拆分超限文件、轮询原批次和生成 SEDP 结果。5G 导入成功即按成功生成结果，门户导入失败仍展示明细。上报中断或结果仍在处理中时可点击「继续原任务」。
+工作台入口为 `/#changsha-mobile`。在「上报」选择「普短 / 视频短信」或「5G 短信」，再选择相应模板进行批量导入。三种方式共用上报和查询表单。接口网关可一次选择多个不超过 2 MB 的文件，超限文件可先本地预检拆分。页面自动化和门户 JS 调用会拆分超限文件、轮询原批次并生成 SEDP 结果。
 
 「报备上报详情」显示当前页面发起的任务及其处理进度。「最近 10 次上报」按提交时间倒序展示正式上报记录，每条记录可单独查看详情和下载结果。任务详情提供门户批次号、通过及导入失败条数，还可按文件查看子端口结果和失败原因。结果文件保存到「本机文件 → 打开下载目录」。平台操作日志记录长沙移动任务的执行结果、续跑、明细查看和文件下载，任务详情提供可检索的日志编号。
 
@@ -297,13 +297,157 @@ npm.cmd --prefix app/operators/changsha_mobile/worker run build
 
 「集团驳回查询」仅用于普短和视频短信，按方法一进入真实端口数据管理，筛选「集团驳回」状态和北京时间的创建日期。列表接口为 `POST /api/changsha-mobile/group-reject/list`，支持指定页码。可以按日期创建门户导出，也可用方法一的已有真实端口批次号续查，结果条数按下载的文件统计。
 
-长沙移动支持「自动化模式」和「接口模式」。接口模式的批次状态查询和集团驳回列表通过已登录的门户页面发起请求并读取门户 JSON，部分状态和导出步骤仍依赖门户组件。普短和 5G 的新报备提交尚未接入长沙移动支持的直连接口。当前可进行本地预检或查询已有批次。提交回执缺失时，先在门户核对原任务和批次号。
+长沙移动的「处理方式」可以切换「页面自动化」「门户 JS 调用」和「接口网关」。「查询」按批次号显示两类报备的导入成功和失败数量。接口网关在普短和视频短信导入完成后，可从上报记录查看该批次的集团驳回原因。5G 只查询导入结果。提交回执缺失时，先在门户核对原任务和批次号。
+
+接口网关的上报记录展示门户导入状态和成功、失败数量。「查询」可选择「导入结果查询」「端口信息查询」或「上传文件查流程」，明细统一显示子端口号、信息报送单位、时间、状态和错误原因。导入结果按文件名或批次号查询。端口信息可按完整子端口号或创建日期查询。上传原报备文件后，工作台按同名批次校验文件内容并展示导入和审核节点，导入失败的行不进入审核。5G 仅查看导入结果。升级时如果旧工作进程仍在运行，点击「连接新版门户」登录新版窗口，原门户窗口会保留。
 
 网页和工作台 API 默认使用自动化，调用工作台查询接口时可用 `mode: "api"` 切换。两种模式分别展示最近十条任务，串行使用本地工作进程。
 
 可以用同一个门户导入批次号对照查询结果，用同一个集团驳回导出批次号分别验证下载。两种模式分别保存集团驳回下载结果。新报备的历史受理记录共用，重复提交同名同内容的文件会复用原任务或结果。
 
-接口模式使用由独立进程管理的长沙门户窗口。点击「打开长沙门户」或启动首个接口任务时打开窗口，请在该窗口完成人工登录。工作台服务停止或重启后，窗口继续运行。重启后沿用原数据目录即可接回该窗口。门户会话失效时需重新登录，手动关闭窗口后下个接口任务会重新打开。任务、下载和浏览器资料保存在 `%LOCALAPPDATA%\yunyingxw\changsha-mobile`，可用 `CHANGSHA_MOBILE_DATA_DIR` 修改默认位置。原 WorkBuddy 的生产配置、历史任务、企业微信机器人和远程日志配置未随源码迁移。
+门户 JS 调用使用由独立进程管理的长沙门户窗口。点击「打开长沙门户」或启动首个查询时打开窗口，请在该窗口完成人工登录。工作台服务停止或重启后，窗口继续运行。重启后沿用原数据目录即可接回该窗口。门户会话失效时需重新登录，手动关闭窗口后下个接口任务会重新打开。任务、下载和浏览器资料保存在 `%LOCALAPPDATA%\yunyingxw\changsha-mobile`，可用 `CHANGSHA_MOBILE_DATA_DIR` 修改默认位置。原 WorkBuddy 的生产配置、历史任务、企业微信机器人和远程日志配置未随源码迁移。
+
+## 长沙移动数据网关（门户认证 → 平台 Token → 接口取数）
+
+工作台可以把「行业端口实名核验登记系统」的登录态桥接成自己平台的认证，然后由调用方带平台 Token 同步调接口取数，不再依赖 UI 自动化或任务队列轮询。
+
+**链路**：
+
+1. 人工在专用 Chrome 门户窗口完成登录（手机号 / 计算题 / 短信验证码）；
+2. 常驻工作进程从门户 XHR 请求里捕获认证头，配合浏览器上下文的 cookie jar，把门户会话保存在本机，并写出只含名称/键名的认证快照 `%LOCALAPPDATA%\yunyingxw\changsha-mobile\api-session\auth\portal-auth.json`；
+3. 工作台确认会话为 `signed_in` 后**签发自己的 API Token**（`Authorization: Bearer <token>`），明文只在签发那一次返回，磁盘只存 SHA-256 摘要；
+4. 调用方带 Token 请求工作台接口 → 工作台用 `context.request` 带门户会话**直连门户 JSON API** → 同步返回结构化数据。
+
+**配置**（`.env`）：
+
+| 变量 | 说明 |
+|---|---|
+| `CHANGSHA_MOBILE_PORTAL_BASE_URL` | 门户基址。截图里的地址是 `https://wap.hn.10086.cn/temps/`，工作进程内置默认是 `/ismsports/`；不一致时在这里指定，或在登录接口传 `portal_base_url` |
+| `CHANGSHA_MOBILE_SIGN_KEY` | 门户网关层 HMAC-SHA256 签名密钥，默认使用前端 JS 内置值；门户前端改版换密钥时在此覆盖 |
+| `WORKBENCH_API_TOKEN` | 可选静态 Token，适合无人值守调用；留空则由 `/auth/login` 动态签发 |
+| `WORKBENCH_API_ALLOW_REMOTE` | 默认 `false`，数据接口只允许 `127.0.0.1` 调用；需要其它机器调用时改为 `true` 并务必配置 Token |
+
+### 三步调用
+
+```bash
+# 1. 查看门户会话与平台认证状态（不需要 Token）
+curl http://127.0.0.1:8000/api/gateway/changsha/auth/status
+
+# 2. 打开门户窗口并完成人工登录，成功后返回平台 Token（仅本次明文）
+curl -X POST http://127.0.0.1:8000/api/gateway/changsha/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"wait_seconds":660,"portal_base_url":"https://wap.hn.10086.cn/temps/"}'
+
+# 3. 带 Token 取数
+TOKEN=<上一步返回的 token>
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://127.0.0.1:8000/api/gateway/changsha/real-ports?start=2026-11-03&end=2026-11-28&page_num=1&page_size=10"
+```
+
+工作台前端入口为「长沙移动 → 接口网关」。支持本地预检、普短报备、查看最近 10 次受理记录及按批次查询。网关可将已读取的查询和批次失败明细生成 Excel，也可将完整的集团驳回查询结果转成 SEDP 文件。文件保存到「本机文件 → 打开下载目录」。门户原始导出文件仍通过原业务入口获取。
+
+### 接口清单
+
+| 方法 | 路径 | 鉴权 | 用途 |
+|---|---|---|---|
+| GET | `/api/gateway/changsha/auth/status` | 否 | 门户会话状态、认证快照、Token 是否已签发 |
+| POST | `/api/gateway/changsha/auth/login` | 否 | 打开门户并等待人工登录，成功后签发平台 Token |
+| POST | `/api/gateway/changsha/auth/logout` | 是 | 撤销动态签发的 Token |
+| GET | `/api/gateway/changsha/endpoints` | 是 | 已知接口 + 门户页面实际调用过的接口清单 |
+| POST | `/api/gateway/changsha/discover` | 是 | 切到指定门户路由（默认工作台 `#/portReport/portfolio`），记录页面调用的接口路径 |
+| POST | `/api/gateway/changsha/portal-request` | 是 | 通用透传：`{"method":"GET","path":"port/real/pageList","params":{...},"timeout":30}` |
+| GET | `/api/gateway/changsha/real-ports` | 是 | 真实端口数据管理列表（日期、状态、端口类型、分页） |
+| GET | `/api/gateway/changsha/group-rejects` | 是 | 集团驳回列表（固定 `portStatus=31`、`portType=2`） |
+| POST | `/api/gateway/changsha/group-reject/export` | 是 | 按创建日期批量导出真实端口的集团驳回，或按已有 `batch_id` 续查 |
+| GET | `/api/gateway/changsha/import-batches` | 是 | 批量导入结果（可按 `task_id` 过滤） |
+| GET | `/api/gateway/changsha/import-batch-search` | 是 | 按任务名称及报备类型查找批次，保留同名任务的上报时间和批次号 |
+| POST | `/api/gateway/changsha/batch-audit` | 是 | 按 `task_id` 创建子端口状态核对任务，返回工作台任务 ID |
+| POST | `/api/gateway/changsha/batch-audit-file` | 是 | 上传原报备文件并按所选批次核对流程，查询时不会提交报备 |
+| GET | `/api/gateway/changsha/batch-audit/{job_id}` | 是 | 查询逐条核对进度和结果 |
+| GET | `/api/gateway/changsha/port-info` | 是 | 按完整子端口号或创建日期查询普短和视频短信端口状态 |
+| POST | `/api/gateway/changsha/import-real-ports` | 是 | 批量导入真实端口，`filing_type` 支持 `STANDARD`（默认）和 `5G`，默认 `dry_run=true` 时仅上传文件 |
+| POST | `/api/gateway/changsha/filing-files` | 是 | 接收工作台选择的 XLSX 和可选 ZIP，根据表单 `filing_type` 执行上传验证或确认提交 |
+| GET | `/api/gateway/changsha/filing-history` | 是 | 读取新版网关最近 10 次受理记录 |
+| POST | `/api/gateway/changsha/result-files` | 是 | 将端口状态核对、集团驳回或失败明细生成为 Excel，支持集团驳回 SEDP 格式 |
+| GET | `/api/gateway/changsha/import-batch-detail` | 是 | 批次详情 + 逐行失败原因（自动处理 `tMonth` 分表参数） |
+| GET | `/api/gateway/changsha/export-tasks` | 是 | 批量导出任务 |
+| GET | `/api/gateway/changsha/port-status-dict` | 是 | 端口状态字典 |
+
+`path` 支持三种写法：`port/real/pageList`（自动补 `api/portal-api/`）、`admin-api/admin/dict/...`、`/api/portal-api/...`（相对门户应用根）。工作台自动从门户实际请求里识别应用基址（`/ismsports/`、`/temps/` 等），无需手拼完整 URL。
+
+### 门户网关签名
+
+门户所有 `/api/*` 接口在网关层都要校验签名，光有 `Portal-Token` 不够。工作进程在每次直连时按前端 JS 的公式**实时生成**签名头（见 `portal-session.ts` 的 `buildPortalSignature`）：
+
+```
+sc-nonce        = 随机 16 字节 → 32 位小写 hex
+sc-timestamp    = 当前 13 位毫秒时间戳
+sc-session-sign = HMAC-SHA256(key, "<Portal-Token>#<sc-nonce>#<sc-timestamp>").hex()
+Authorization   = Bearer <Portal-Token>
+```
+
+密钥来自门户前端 JS 内置常量（`qazwsxhjifo12345670`），可用 `CHANGSHA_MOBILE_SIGN_KEY` 覆盖。待签消息**只含这三个值**，不签 URL、query 或 body，所以同一函数对所有接口通用；但 `nonce` / `timestamp` 每次必须现算，复用页面捕获的旧值会被判越界。
+
+排错用服务端分层错误码（门户用 HTTP 200 包裹业务 code）：`code=405 签名校验失败` 说明签名头有问题（缺头、sign 错、时间戳越界、`Authorization` 缺失）；`code=500 内部服务器错误` 说明**签名已通过**、问题在凭证本身（通常是 token 过期）。工作台会把业务非 200 的响应标成 `ok=false` 并返回 502，不会把失败当成功。
+
+**当前边界**：签名层对 GET 与 POST 同样生效。实测 GET 查询和明文 POST 查询（如 `portal-api/port/summary/pageList`）都能直连返回真实数据 —— 门户前端拦截器有 `encrypted` 开关，标了 `encrypted:false` 的请求不加密，所以并非所有 POST 都需要第二道加密。AES-CBC + RSA(`sc-naughty`) 请求体加密只在拦截器 `if (encrypted !== false && e.data)` 成立时触发：**JSON 请求体**的提交类请求才需要，`multipart` 上传和「只有 query 参数、没有 body」的 PUT 提交都不走加密。因此批量导入真实端口的整条链路（上传 xlsx → `PUT importPort`）已可由网关直连完成，见下节。其余带 JSON body 的提交类接口（登录等）仍走原有「门户 JS 调用 / 页面自动化」流程。
+
+已实测可用（2026-12-10，登录态有效、Token 鉴权、签名直连）：`port-status-dict`、`real-ports`、`import-batches`、`import-batch-detail`、`export-tasks`、`admin-api/admin/user/getInfo`、以及 `POST portal-api/port/summary/pageList`，均返回 `code:200` 与真实业务数据。
+
+### 批量导入真实端口（提交链路）
+
+门户「批量导入真实端口」弹窗的规则：数据文件仅 xlsx、≤2M、≤2 万条；图片文件仅 ZIP（内含 jpg/png，单张 ≤100KB、ZIP ≤2M），一次一个文件；两个可选项分别是「新增时如果端口存在，则进行变更操作」(`updateIfExist`) 和「变更时如果端口不存在，则进行新增操作」(`addIfAbsent`)。
+
+直连链路（不需要第二道加密）：
+
+```
+POST file-api/portFile/uploadDataFile     multipart: file=<xlsx>, type=6, updateIfExist/addIfAbsent/onlyDelete/deleteIfAbsent
+  → data.fileId
+POST file-api/portFile/uploadImageFile    multipart: file=<images.zip>   （可选）
+  → data.fileId
+PUT  portal-api/port/master/importPort/
+  ?dataFileId=<id>&imgsFileId=<id>&dataType=2&updateIfExist=0&addIfAbsent=0&onlyDelete=0&deleteIfAbsent=0
+  → msg = 门户批次号 taskId
+```
+
+`POST /import-real-ports` 默认 `dry_run=true`，只上传拿 `fileId`，不会在生产门户创建批次；显式传 `dry_run=false` 才执行最后的 PUT。**每次提交都会产生真实业务批次，请先确认材料。**
+
+提交后用 `GET /import-batch-detail?task_id=<批次号>` 取结果。这里有个容易踩的坑：**失败明细按月分表**，必须把批次行里的 `tmonth` 字段作为 `tMonth` 参数传给 `file/importTask/pageFailDataList`，否则接口返回 `total=0`（门户前端 `importPortFailDetail` 组件也是从路由 `query.tMonth` 取这个值）。该接口已自动完成「查批次 → 取 tmonth → 分页拉全部失败行 → 按原因聚合」。
+
+2026-12-10 实测：上传 xlsx（19 行、41 列、含 6 个浮动图片）成功，`importPort` 返回 `code:200` 与批次 `2130879297593905153`，导入任务列表从 7293 增至 7294。批次 `totalNum=19 / failNum=19 / taskStatus=30`，失败明细为 **18 条「真实端口已存在」+ 1 条「企业签名核验失败 / 未订购实名认证服务」**——材料本身是「台账重提」，操作类型写的是「新增」而未勾选 `updateIfExist`，门户业务层正确逐行驳回。这说明签名、上传、解析、逐行校验全链路已打通，失败原因在业务数据而非协议层。
+
+### 会话过期与重新登录
+
+目标形态：**人工短信登录一次 → 之后长期纯 HTTP 调用 → 会话过期自动提示 → 再登一次**。门户只提供用户级会话（`Portal-Token`，有 TTL、无 refresh endpoint），所以「零人工」做不到，但「一次登录后长期不碰网页」已经成立：persistent Chrome profile 保住登录态，常驻 worker 每次从 cookie jar 现取 token 并实时签名，重启工作台服务后也能自动恢复 `signed_in`。
+
+过期检测采用保守判据（宁可误报也不漏报）：
+
+| 判据 | 处理 |
+|---|---|
+| HTTP 401 / 业务码 401 | 确定失效，立即置 `expired` |
+| 403、非 405 的 5xx、业务码 500 | 疑似失效 |
+| 响应文案含「登录已失效 / 请重新登录 / 未登录」等 | 疑似失效 |
+| 响应是登录页 HTML | 疑似失效（被重定向） |
+| **405 签名校验失败** | **明确排除**：这是签名层问题，不是会话问题 |
+
+- **主动探测**：worker 在 `signed_in` 状态下每 60 秒调用一次只读的 `admin-api/admin/user/getInfo`。疑似异常显示为连接待确认。下载接口返回 401 时，工作台用会话探测结果确认是否需要重新登录。
+- **快速失败**：已判定失效的数据请求立刻返回，不再进 `session.ensure()` 最长 10 分钟的登录等待。
+- **结构化响应**：网关接口统一返回 HTTP 401 + `{"code":"session_expired","message":...,"login_endpoint":"POST /api/gateway/changsha/auth/login"}`，不再是含糊的 502。
+- **前端提示**：网关页纳入 3 秒状态轮询（此前被 `if (view === "gateway") return` 跳过），过期或疑似时显示红色徽标、醒目提示条和「重新登录」按钮；任何接口返回 `session_expired` 也会自动刷新状态面板。
+- **重新登录**：再调 `POST /auth/login`（或点前端「重新登录」），worker 会跳到门户登录页等人工短信，成功后**签发新的平台 Token，旧 Token 立即失效**，调用方需同步更新 Bearer Token。
+
+心跳文件 `api-session/worker/heartbeat.json` 额外写出 `session_warning` 与 `last_probe`，`GET /auth/status` 会把它们透出，便于外部系统自行判断是否需要提醒。
+
+出现明确的会话失效后，点击工作台的「重新登录」并在长沙门户完成验证。
+
+**生效条件**：以上改动需要重启工作台服务（`run.py` 以 `reload=False` 启动）并让常驻 worker 重新拉起才会加载；仅编译 TS 不会替换已经运行的进程。
+
+**注意事项**：
+
+- 门户会话仍是人工登录的服务端会话。会话失效时 `/auth/status` 会显示 `expired`，数据接口返回 401，需要重新调用 `/auth/login`；浏览器窗口在工作台重启后仍保留。
+- 接口共用同一个门户窗口，串行执行；并发请求会收到 409，请排队重试。
+- 门户页面结构或接口地址变动时，先用 `/discover` 或 `/endpoints` 查实际路径，再用 `/portal-request` 透传，不必改代码。
+- 工作台不对外暴露门户 cookie / token 的值；认证快照只记录名称与键名。生产环境建议同时配置静态 Token 或限制 `WORKBENCH_API_ALLOW_REMOTE=false`。
 
 ## 当前保留的接口
 

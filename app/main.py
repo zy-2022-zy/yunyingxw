@@ -21,7 +21,7 @@ from app.api.upload import router as upload_router
 from app.api.debug import router as debug_router
 from app.api.query import router as query_router
 from app.api.beijing_mobile import router as beijing_mobile_router
-from app.api.changsha_mobile import router as changsha_mobile_router
+from app.api.changsha_mobile import router as changsha_mobile_router, gateway_router as changsha_gateway_router
 from app.api.hangzhou_telecom import router as hangzhou_telecom_router
 from app.api.mobile_yinliu import router as mobile_yinliu_router
 from app.api.operator_b import router as operator_b_router
@@ -90,6 +90,7 @@ app.include_router(debug_router)
 app.include_router(query_router)
 app.include_router(beijing_mobile_router)
 app.include_router(changsha_mobile_router)
+app.include_router(changsha_gateway_router)
 app.include_router(hangzhou_telecom_router)
 app.include_router(operator_b_router)
 app.include_router(mobile_yinliu_router)

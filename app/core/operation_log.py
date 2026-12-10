@@ -37,7 +37,7 @@ _OPERATION_PATHS = {
 }
 DOWNLOAD_OPERATORS = {
     "gd-mobile": "广东移动", "beijing-mobile": "北京移动",
-    "sh-mobile": "上海移动", "mobile-yinliu": "移动集团引流",
+    "sh-mobile": "上海移动", "mobile-yinliu": "移动集团引流", "changsha-mobile": "长沙移动",
 }
 OPERATION_LOG_FILE = "operations.jsonl"
 _OPERATIONS = {
@@ -54,6 +54,15 @@ _OPERATIONS = {
     ("POST", "/api/changsha-mobile/group-reject/list"): ("长沙移动", "集团驳回列表查询"),
     ("POST", "/api/changsha-mobile/import-result"): ("长沙移动", "按批次查询报备状态"),
     ("POST", "/api/changsha-mobile/session"): ("长沙移动", "打开接口门户"),
+    ("POST", "/api/gateway/changsha/filing-files"): ("长沙移动", "网关报备"),
+    ("GET", "/api/gateway/changsha/import-batch-detail"): ("长沙移动", "网关批次结果查询"),
+    ("GET", "/api/gateway/changsha/import-batch-search"): ("长沙移动", "按任务名称查询网关批次"),
+    ("POST", "/api/gateway/changsha/batch-audit"): ("长沙移动", "核对网关批次子端口状态"),
+    ("POST", "/api/gateway/changsha/batch-audit-file"): ("长沙移动", "上传文件查询子端口流程"),
+    ("GET", "/api/gateway/changsha/port-info"): ("长沙移动", "网关端口信息查询"),
+    ("GET", "/api/gateway/changsha/group-rejects"): ("长沙移动", "网关集团驳回查询"),
+    ("GET", "/api/gateway/changsha/real-ports"): ("长沙移动", "网关真实端口查询"),
+    ("POST", "/api/gateway/changsha/result-files"): ("长沙移动", "网关结果导出"),
     ("POST", "/api/beijing-mobile/tasks"): ("北京移动", "创建端口报备任务"),
     ("POST", "/api/sh/port/batch-import"): ("上海移动", "批量上报"),
     ("GET", "/api/sh/port/sync-status"): ("上海移动", "台账状态查询"),

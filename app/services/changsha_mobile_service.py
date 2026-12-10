@@ -26,6 +26,7 @@ PROJECT = Path(__file__).resolve().parents[2]
 WORKER = PROJECT / "app/operators/changsha_mobile/worker"
 RECENT_JOB_LIMIT = 10
 RESULT_PAGE_SIZE = 50
+PORTAL_WORKER_GENERATION = "worker-v2"
 
 
 def filing_rows(result: dict) -> list[dict]:
@@ -76,23 +77,35 @@ def write_json(path: Path, data: dict) -> None:
 class ChangshaMobileService:
     def __init__(self, root: Path):
         self.root = root.resolve()
-        self.portal_worker = self.root / "api-session" / "worker"
+        self.legacy_portal_worker = self.root / "api-session" / "worker"
+        self.portal_worker = self.root / "api-session" / PORTAL_WORKER_GENERATION
         self.portal_queue = self.portal_worker / "queue"
         self.active: asyncio.Task | None = None
         self.active_id: str | None = None
         self.resident: subprocess.Popen | None = None
 
-    def resident_alive(self) -> bool:
+    @staticmethod
+    def _worker_alive(folder: Path) -> bool:
         try:
-            return time() - (self.portal_worker / "heartbeat.json").stat().st_mtime < 12
+            return time() - (folder / "heartbeat.json").stat().st_mtime < 12
         except FileNotFoundError:
             return False
+
+    def resident_alive(self) -> bool:
+        return self._worker_alive(self.portal_worker)
 
     def portal_session_state(self) -> str:
         if not self.resident_alive():
             return "closed"
         state = read_json(self.portal_worker / "heartbeat.json").get("session_state")
         return state if state in ("closed", "checking", "login_required", "expired", "signed_in") else "unknown"
+
+    def portal_session_detail(self) -> dict:
+        """心跳里的主动探测结果与疑似告警（不含 cookie / token 的值）。"""
+        if not self.resident_alive():
+            return {"worker_upgrade_pending": self._worker_alive(self.legacy_portal_worker)}
+        data = read_json(self.portal_worker / "heartbeat.json")
+        return {key: data[key] for key in ("session_warning", "last_probe") if key in data}
 
     def queued(self, job_id: str = "*") -> bool:
         return self.resident_alive() and any(
@@ -101,7 +114,11 @@ class ChangshaMobileService:
 
     @property
     def running(self) -> bool:
-        return self.active_id is not None or self.queued()
+        legacy_queue = self.legacy_portal_worker / "queue"
+        legacy_active = self._worker_alive(self.legacy_portal_worker) and any(
+            next(legacy_queue.glob(f"*.{suffix}"), None) is not None for suffix in ("queued", "active")
+        )
+        return self.active_id is not None or self.queued() or legacy_active
 
     def command(self) -> tuple[str, Path] | None:
         bundled = PROJECT / "runtime/node.exe"
@@ -110,6 +127,25 @@ class ChangshaMobileService:
         if node and entry.is_file() and (WORKER / "node_modules/playwright/package.json").is_file():
             return node, entry
         return None
+
+    def worker_env(self) -> dict[str, str]:
+        """门户地址可由工作台 .env 覆盖，未配置时沿用工作进程内置地址。"""
+        env = os.environ.copy()
+        base_url = settings.changsha_mobile_portal_base_url.strip()
+        if base_url:
+            env["MOBILE_PORTAL_BASE_URL"] = base_url
+        sign_key = settings.changsha_mobile_sign_key.strip()
+        if sign_key:
+            env["MOBILE_PORTAL_SIGN_KEY"] = sign_key
+        return env
+
+    def auth_snapshot(self) -> dict:
+        """读取门户认证快照（只含名称/键名，不含 cookie 或 token 的值）。"""
+        path = self.root / "api-session" / "auth" / "portal-auth.json"
+        data = read_json(path)
+        keys = ("saved_at", "origin", "app_base", "api_base", "cookie_names",
+                "local_storage_keys", "session_storage_keys", "header_names", "observed_endpoints")
+        return {key: data[key] for key in keys if key in data} if data else {}
 
     def check_ready(self) -> tuple[str, Path]:
         command = self.command()
@@ -144,11 +180,13 @@ class ChangshaMobileService:
         if self.resident is None or self.resident.poll() is not None:
             node, entry = command
             flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+            profile = "browser-v2" if (self._worker_alive(self.legacy_portal_worker)
+                                      or (self.root / "api-session" / "browser-v2").is_dir()) else "browser"
             # Use independent stdio and process groups so Uvicorn shutdown cannot close the portal.
             self.resident = subprocess.Popen(
-                [node, str(entry), str(self.root), "--portal-process", settings.changsha_mobile_browser],
+                [node, str(entry), str(self.root), "--portal-process", settings.changsha_mobile_browser, PORTAL_WORKER_GENERATION, profile],
                 cwd=WORKER, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=flags, start_new_session=os.name != "nt",
+                creationflags=flags, start_new_session=os.name != "nt", env=self.worker_env(),
             )
         deadline = monotonic() + 15
         while not self.resident_alive():
@@ -159,7 +197,7 @@ class ChangshaMobileService:
     async def run(self, folder: Path, command: tuple[str, Path], mode: str, kind: str) -> None:
         node, entry = command
         process = None
-        use_resident = mode == "api" and kind != "precheck"
+        use_resident = mode in ("api", "gateway") and kind != "precheck"
         started = monotonic()
         log_event("启动长沙移动工作进程", mode=mode)
         try:
@@ -172,6 +210,7 @@ class ChangshaMobileService:
                 process = await asyncio.create_subprocess_exec(
                     node, str(entry), str(self.root), str(folder), settings.changsha_mobile_browser,
                     cwd=WORKER, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    env=self.worker_env(),
                 )
                 await process.wait()
             result = read_json(folder / "result.json")
@@ -218,6 +257,11 @@ class ChangshaMobileService:
             write_json(folder / "result.json", {"status": "failed", "error": "无法启动长沙移动工作进程，请检查 Node.js 路径和数据目录权限。"})
         finally:
             self.active_id = None
+            if kind == "batch_audit" and not self.queued(folder.name):
+                try:
+                    (folder / "audit-source.xlsx").unlink(missing_ok=True)
+                except OSError as exc:
+                    log_event("清理流程查询临时文件", outcome="failed", error=exc)
 
     def get(self, job_id: str) -> dict:
         folder = self.directory(job_id)
@@ -258,7 +302,7 @@ class ChangshaMobileService:
         jobs = []
         for request_path in (self.root / "jobs").glob("*/request.json"):
             request = read_json(request_path)
-            if not request or request["kind"] == "session" or (mode is not None and request.get("mode", "automation") != mode):
+            if not request or request["kind"] in ("session", "portal_request", "discover", "batch_audit") or (mode is not None and request.get("mode", "automation") != mode):
                 continue
             if kind is None or request["kind"] == kind or (kind == "reject" and request["kind"] == "reject_list"):
                 jobs.append((request["created_at"], request_path.parent.name))
@@ -266,6 +310,21 @@ class ChangshaMobileService:
             {key: value for key, value in self.get(job_id).items() if key not in ("rows", "externalChecks", "rejectPage")}
             for _, job_id in sorted(jobs, reverse=True)[:RECENT_JOB_LIMIT]
         ]
+
+    def record_gateway_filing(self, batch_id: str, file_name: str, filing_type: str = "STANDARD") -> None:
+        folder = self.root / "gateway-filings"
+        folder.mkdir(parents=True, exist_ok=True)
+        write_json(folder / f"{batch_id}.json", {
+            "batch_id": batch_id,
+            "file_name": file_name,
+            "filing_type": filing_type,
+            "submitted_at": datetime.now(timezone.utc).isoformat(),
+        })
+
+    def recent_gateway_filings(self) -> list[dict]:
+        paths = (self.root / "gateway-filings").glob("*.json")
+        records = [record for path in paths if (record := read_json(path))]
+        return sorted(records, key=lambda record: record["submitted_at"], reverse=True)[:RECENT_JOB_LIMIT]
 
     def download(self, job_id: str, index: int) -> Path:
         folder = self.directory(job_id)
@@ -301,6 +360,35 @@ class ChangshaMobileService:
             for port, signature, result, reason in page_rows[:RESULT_PAGE_SIZE]
         ]
         return {"rows": entries, "page": page, "has_more": len(page_rows) > RESULT_PAGE_SIZE}
+
+    async def run_portal_job(self, request: dict, timeout: float = 120.0) -> dict:
+        """同步执行一个门户接口任务：排队 → 等 result.json → 返回结果。
+
+        门户会话由常驻工作进程持有，多个任务通过 check_ready() 串行使用同一窗口，
+        避免并发请求互相打断门户页面。
+        """
+        command = self.check_ready()
+        job_id = uuid4().hex
+        folder = self.directory(job_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        bind_log_task(job_id)
+        payload = {**request, "mode": "api", "created_at": datetime.now(timezone.utc).isoformat(),
+                   "request_id": operation_request_id()}
+        write_json(folder / "request.json", payload)
+        log_event("平台数据网关任务", kind=payload["kind"])
+        self.active_id = job_id
+        self.active = asyncio.create_task(self.run(folder, command, "api", payload["kind"]))
+        task = self.active
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        except asyncio.TimeoutError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            write_json(folder / "result.json", {
+                "status": "failed",
+                "error": "门户接口调用超时，请确认门户窗口仍处于登录状态后重试。",
+            })
+        return read_json(folder / "result.json")
 
     async def close(self) -> None:
         if (task := self.active) and not task.done():

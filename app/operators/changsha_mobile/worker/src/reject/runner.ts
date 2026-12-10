@@ -16,7 +16,7 @@ export interface Portal {
 }
 type RunOptions = {
   range?: DateRange; batchId?: string; resultsOnly?: boolean; headerRow?: number; noSedp?: boolean;
-  downloadMode: 'api' | 'automation';
+  downloadMode: NonNullable<ExportState['downloadMode']>;
   onProgress?: (phase: 'login' | 'filter' | 'download', batchId?: string) => Promise<void>;
 };
 

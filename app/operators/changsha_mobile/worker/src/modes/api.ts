@@ -3,6 +3,7 @@ import type { PortalMode } from './types.js';
 
 export const mode: PortalMode = {
   filing: portal => ({
+    upload: (file, filingType) => portal.uploadExcelFromComponent(file, filingType),
     async findResult(file, onFound, batchId) {
       const result = batchId ? await portal.readImportBatchFromResponse(batchId) : await portal.readImportFileFromResponse(file);
       if (!batchId && result?.batchId) await onFound?.(result.batchId);
