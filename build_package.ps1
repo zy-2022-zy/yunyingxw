@@ -1,11 +1,12 @@
 ﻿# 一键打包脚本：生成免安装部署包（内嵌 Python 运行时 + 依赖 + 业务代码）。
 # 用法：在 PowerShell 中执行 & '.\build_package.ps1'
-# 产物：dist/ 下的版本目录和同名 zip，每次构建使用新的时间戳。
+# 产物：dist/ 下的 ZIP。传入 -KeepExpanded 可同时保留解压目录。
 # 业务人员电脑要求：已安装 Google Chrome、已按公司要求连接 VPN；无需安装 Python。
 
 param (
     [ValidatePattern('^[\p{L}\p{N}][\p{L}\p{N}._-]*$')]
-    [string]$PackageName = "运营商报备助手-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-win64"
+    [string]$PackageName = "运营商报备助手-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-win64",
+    [switch]$KeepExpanded
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +37,14 @@ if (-not $nodePath -or -not (Test-Path -LiteralPath $nodePath)) {
 }
 $npmCommand = (Get-Command npm.cmd -ErrorAction Stop).Source
 New-Item -ItemType Directory -Force -Path $pkgDir, $downloadDir | Out-Null
+$distRoot = (Resolve-Path -LiteralPath $distDir).Path.TrimEnd('\') + '\'
+$packageDir = (Resolve-Path -LiteralPath $pkgDir).Path
+if (-not [string]::Equals($packageDir, "$distRoot$PackageName", [StringComparison]::OrdinalIgnoreCase) -or
+    (Get-Item -LiteralPath $distDir).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+    (Get-Item -LiteralPath $packageDir).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+    throw "打包目录不在预期路径：$packageDir"
+}
+$packageRoot = $packageDir.TrimEnd('\') + '\'
 
 Write-Host "== 2/6 下载内嵌 Python $pyVersion =="
 if (-not (Test-Path $embedZip)) {
@@ -83,9 +92,10 @@ if ($LASTEXITCODE -ge 8) { throw "复制业务代码失败。" }
 
 Copy-Item -LiteralPath $nodePath -Destination (Join-Path $runtimeDir "node.exe")
 Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $nodePath) "LICENSE") -Destination (Join-Path $runtimeDir "Node-LICENSE.txt")
-Push-Location (Join-Path $pkgDir "app\operators\changsha_mobile\worker")
+$workerDir = Join-Path $packageDir "app\operators\changsha_mobile\worker"
+Push-Location $workerDir
 try {
-    & $npmCommand ci --ignore-scripts --no-audit --no-fund
+    & $npmCommand ci --include=dev --ignore-scripts --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) { throw "长沙移动依赖安装失败。" }
     & $npmCommand run build
     if ($LASTEXITCODE -ne 0) { throw "长沙移动代码构建失败。" }
@@ -94,6 +104,14 @@ try {
 } finally {
     Pop-Location
 }
+
+# TypeScript 源码和构建配置留在源码仓库。包内运行已编译的工作进程。
+$workerSource = (Resolve-Path -LiteralPath (Join-Path $workerDir "src")).Path
+if (-not $workerSource.StartsWith($packageRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "工作进程源码目录超出了打包目录：$workerSource"
+}
+Remove-Item -LiteralPath $workerSource -Recurse -Force
+Remove-Item -LiteralPath (Join-Path $workerDir "tsconfig.json" -ErrorAction Stop) -Force
 
 Copy-Item -Force (Join-Path $root "run.py") $pkgDir
 Copy-Item -Force (Join-Path $root "README.md") $pkgDir
@@ -107,7 +125,6 @@ if (Test-Path (Join-Path $root "static")) {
 }
 
 # 清理 __pycache__，减小包体积。
-$packageRoot = (Resolve-Path -LiteralPath $pkgDir).Path.TrimEnd('\') + '\'
 $caches = @(Get-ChildItem -LiteralPath $pkgDir -Recurse -Directory -Filter "__pycache__")
 foreach ($cache in $caches) {
     $cachePath = (Resolve-Path -LiteralPath $cache.FullName).Path
@@ -154,6 +171,31 @@ $lineEnding = [Environment]::NewLine
 Write-Host "== 6/6 压缩为 zip =="
 Compress-Archive -LiteralPath $pkgDir -DestinationPath $zipPath
 
-$sizeMB = [math]::Round((Get-ChildItem $pkgDir -Recurse | Measure-Object Length -Sum).Sum / 1MB, 1)
-Write-Host "打包完成：$pkgDir（约 $sizeMB MB）"
-Write-Host "压缩包：$zipPath"
+$workerPath = "app/operators/changsha_mobile/worker"
+$requiredFiles = @("启动.bat", "run.py", ".env", "runtime/python.exe", "runtime/node.exe", "static/index.html",
+    "$workerPath/dist/platform.js", "$workerPath/dist/modes/api.js", "$workerPath/dist/modes/automation.js",
+    "$workerPath/resources/province-city-reference.json", "$workerPath/node_modules/playwright/package.json",
+    "$workerPath/node_modules/xlsx/package.json", "$workerPath/node_modules/jszip/package.json")
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
+try {
+    $entries = $archive.Entries.FullName -replace '\\', '/'
+    foreach ($file in $requiredFiles) {
+        if ($entries -notcontains "$PackageName/$file") { throw "压缩包缺少运行文件：$file" }
+    }
+} finally {
+    $archive.Dispose()
+}
+
+if ($KeepExpanded) {
+    Write-Host "解压目录：$packageDir"
+} else {
+    $cleanupPath = (Resolve-Path -LiteralPath $pkgDir).Path
+    if (-not [string]::Equals($cleanupPath, "$distRoot$PackageName", [StringComparison]::OrdinalIgnoreCase)) {
+        throw "解压目录不在预期的打包路径：$cleanupPath"
+    }
+    Remove-Item -LiteralPath $cleanupPath -Recurse -Force
+}
+
+$sizeMB = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
+Write-Host "打包完成：$zipPath（约 $sizeMB MB）"

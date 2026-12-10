@@ -40,7 +40,7 @@ let sending = false;
 let refreshId = 0;
 let refreshing = false;
 let view = "filing";
-let queryMode = "automation";
+let queryMode = modeInputs.find(input => input.checked)?.value ?? "gateway";
 let gatewayBusy = false;
 let gatewayHistoryPending = false;
 let gatewayHistoryReadAt = 0;

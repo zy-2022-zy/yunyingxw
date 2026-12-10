@@ -552,11 +552,11 @@
   </section>
 </section>
 <section class="page" id="page-changsha" role="tabpanel" aria-labelledby="tab-changsha" tabindex="0">
-  <fieldset class="panel cs-query-mode" id="cs-query-mode">
+  <fieldset class="panel cs-query-mode" id="cs-query-mode" hidden>
     <legend>处理方式</legend>
     <div class="cs-mode-options">
       <label class="cs-mode-option">
-        <input type="radio" name="cs-mode" value="automation" aria-labelledby="cs-mode-automation-label" aria-describedby="cs-mode-automation-hint" checked>
+        <input type="radio" name="cs-mode" value="automation" aria-labelledby="cs-mode-automation-label" aria-describedby="cs-mode-automation-hint">
         <span><strong id="cs-mode-automation-label">页面自动化</strong><small id="cs-mode-automation-hint">自动点击门户页面，执行上报和查询。</small></span>
       </label>
       <label class="cs-mode-option">
@@ -564,7 +564,7 @@
         <span><strong id="cs-mode-portal-label">门户 JS 调用</strong><small id="cs-mode-portal-hint">在已登录门户中调用业务组件。</small></span>
       </label>
       <label class="cs-mode-option">
-        <input type="radio" name="cs-mode" value="gateway" aria-labelledby="cs-mode-gateway-label" aria-describedby="cs-mode-gateway-hint">
+        <input type="radio" name="cs-mode" value="gateway" aria-labelledby="cs-mode-gateway-label" aria-describedby="cs-mode-gateway-hint" checked>
         <span><strong id="cs-mode-gateway-label">接口网关</strong><small id="cs-mode-gateway-hint">由工作台直接调用门户业务接口。</small></span>
       </label>
     </div>
@@ -994,7 +994,7 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/beijing-mobile.js?v=local-storage"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
-<script type="module" src="/changsha-mobile.js?v=port-query-status"></script>
+<script type="module" src="/changsha-mobile.js?v=gateway-default"></script>
 <script type="module" src="/shanghai-mobile.js?v=stage-tick-local-storage"></script>
 <script type="module" src="/local-storage.js"></script>
 <script type="module" src="/mobile-yinliu.js?v=pending-audit"></script>
