@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.core import workbench_auth
-from app.core.operation_log import bind_log_task, log_event
+from app.core.operation_log import bind_log_batch, bind_log_task, log_event, mark_operation_partial, operation_request_id
 from app.services.changsha_mobile_service import changsha_mobile_service as service, read_json
 
 
@@ -207,6 +207,8 @@ def _start_reject(request: RejectRequest, mode: str):
         raise HTTPException(422, "请填写已有真实端口导出批次号。")
     if request.start and request.end and request.start.strftime("%Y-%m") != request.end.strftime("%Y-%m"):
         raise HTTPException(422, "真实端口导出请选择同一月份内的日期。")
+    if request.batch_id:
+        bind_log_batch(request.batch_id)
     data = {**request.model_dump(mode="json"), "results_only": bool(request.batch_id), "mode": mode}
     return service.start({"kind": "reject", "query_basis": "created", **data})
 
@@ -276,8 +278,10 @@ def _validate_portal_url(url: str) -> str:
 def _ensure_signed_in() -> str:
     state = service.portal_session_state()
     if state == "expired":
+        log_event("校验门户会话", outcome="failed", reason="session_expired")
         raise HTTPException(401, _session_expired_detail(SESSION_HINTS["expired"]))
     if state != "signed_in":
+        log_event("校验门户会话", outcome="failed", reason="session_not_ready")
         raise HTTPException(401, f"门户会话未就绪（{state}）：{SESSION_HINTS.get(state, SESSION_HINTS['unknown'])}")
     return state
 
@@ -368,6 +372,7 @@ async def gateway_login(request: LoginRequest):
         payload["portal_base_url"] = base
     result = await service.run_portal_job(payload, timeout=request.wait_seconds + 30)
     if result.get("status") != "completed":
+        log_event("等待门户登录", outcome="failed", reason="login_incomplete")
         raise HTTPException(401, result.get("error") or "门户登录未完成，请在门户窗口完成登录后重试。")
 
     deadline = monotonic() + 120
@@ -376,6 +381,7 @@ async def gateway_login(request: LoginRequest):
             break
         await asyncio.sleep(0.5)
     else:
+        log_event("同步门户登录状态", outcome="failed", reason="login_sync_timeout")
         raise HTTPException(401, "门户窗口已打开，但等待 2 分钟仍未同步为已登录。请刷新门户会话状态。")
 
     token, issued_at = workbench_auth.issue_token()
@@ -447,13 +453,20 @@ async def _call_portal(method: str, path: str, params: dict, timeout: int = 30,
     if result.get("status") != "completed":
         error = str(result.get("error") or "门户接口调用失败。")
         if "登录已失效" in error or "重新登录" in error:
+            log_event("调用门户接口", outcome="failed", reason="session_expired")
             raise HTTPException(401, _session_expired_detail(error))
         raise HTTPException(502, error)
     portal = result.get("portal") or {}
     if portal.get("session_expired"):
+        log_event("调用门户接口", outcome="failed", reason="session_expired", portal_http_status=portal.get("status"))
         raise HTTPException(401, _session_expired_detail(portal.get("session_reason") or ""))
     if not portal.get("ok"):
+        log_event("调用门户接口", outcome="failed", reason="portal_http_error", portal_http_status=portal.get("status"))
         raise HTTPException(502, {"message": "门户接口返回非成功状态", "portal": portal})
+    payload = portal.get("data")
+    code = str(payload.get("code")) if isinstance(payload, dict) else ""
+    if re.fullmatch(r"[0-9]{3,5}", code) and code != "200":
+        log_event("读取门户业务响应", outcome="failed", reason="portal_business_error", portal_code=int(code))
     return {"portal_session_state": service.portal_session_state(), **portal}
 
 
@@ -514,6 +527,7 @@ async def gateway_import_real_ports(request: ImportRealPortsRequest,
     )
     data_file_id = _extract_file_id(data_result)
     uploaded["dataFileId"] = data_file_id
+    log_event("校验门户数据文件上传回执", outcome="success", filing_5g=request.filing_type == "5G")
 
     if zip_path:
         zip_result = await _call_portal(
@@ -522,6 +536,7 @@ async def gateway_import_real_ports(request: ImportRealPortsRequest,
                        "file_name": "images.zip", "mime_type": "application/zip", "form": {}},
         )
         uploaded["imgsFileId"] = _extract_file_id(zip_result)
+        log_event("校验门户图片上传回执", outcome="success")
 
     if request.dry_run:
         log_event(f"{action}预演", outcome="success")
@@ -535,14 +550,17 @@ async def gateway_import_real_ports(request: ImportRealPortsRequest,
     receipt = result.get("data")
     batch_id = receipt.get("msg") if isinstance(receipt, dict) and str(receipt.get("code")) == "200" else None
     if not isinstance(batch_id, str) or not re.fullmatch(r"[0-9]{12,64}", batch_id):
+        log_event("校验门户提交回执", outcome="failed", reason="missing_batch_receipt")
         raise HTTPException(502, "未收到有效的门户受理批次号。请核对门户批量任务后再决定是否重新提交。")
+    bind_log_batch(batch_id)
     history_saved = True
     try:
         service.record_gateway_filing(batch_id, request.file_name or Path(data_path).name, request.filing_type)
     except OSError as exc:
         history_saved = False
-        log_event("保存网关上报回执", outcome="partial", error=exc)
-    log_event(f"{action}提交", outcome="success")
+        mark_operation_partial()
+        log_event("保存网关上报回执", outcome="partial", reason="history_write_failed", error=exc)
+    log_event(f"{action}提交", outcome="success", history_saved=history_saved)
     return {"submitted": True, "dry_run": False, "uploaded": uploaded,
             "batch_id": batch_id, "history_saved": history_saved, "submit_params": submit_params, "portal": result}
 
@@ -580,7 +598,8 @@ async def gateway_filing_files(
             file_path=str(data), image_zip_path=str(zip_file) if zip_file else None, file_name=excel.filename,
             filing_type=filing_type, update_if_exist=update_if_exist, add_if_absent=add_if_absent, dry_run=dry_run,
         ), token)
-        return {key: result[key] for key in ("submitted", "dry_run", "batch_id", "history_saved") if key in result}
+        return {"request_id": operation_request_id(),
+                **{key: result[key] for key in ("submitted", "dry_run", "batch_id", "history_saved") if key in result}}
 
 
 @gateway_router.get("/filing-history")
@@ -590,10 +609,10 @@ async def gateway_filing_history(
 ):
     if batch_id and (len(batch_id) > MAX_FILES or any(not re.fullmatch(r"[0-9]{12,64}", item) for item in batch_id)):
         raise HTTPException(422, "门户批次号格式或数量不正确。")
-    records = service.recent_gateway_filings()
+    records = {record["batch_id"]: record for record in service.recent_gateway_filings()}
     summaries = {}
     if service.portal_session_state() == "signed_in":
-        items = dict.fromkeys([*(batch_id or []), *(record["batch_id"] for record in records)])
+        items = dict.fromkeys([*(batch_id or []), *records])
         labels = None
         for task_id in items:
             try:
@@ -607,7 +626,10 @@ async def gateway_filing_history(
             if labels is None and str(row.get("taskStatus")) != "30" and not row.get("taskStatusName"):
                 labels = await _gateway_dictionary("import_status")
             summaries[task_id] = _gateway_import_summary(row, labels)
-    return {"records": [{**record, "import_result": summaries.get(record["batch_id"])} for record in records],
+            if task_id in records and (updated := service.record_gateway_import_result(task_id, summaries[task_id])):
+                records[task_id] = updated
+    return {"records": [{**record, "import_result": summaries.get(task_id, record.get("import_result"))}
+                        for task_id, record in records.items()],
             "summaries": summaries}
 
 
@@ -641,7 +663,9 @@ def gateway_result_file(request: GatewayResultExport, _: str = Depends(workbench
     output = BytesIO()
     book.save(output)
     filename = f"长沙移动-{title}.xlsx"
-    return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    content = output.getvalue()
+    log_event("生成长沙查询结果 Excel", outcome="success", rows=len(request.rows), bytes=len(content))
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
                              "Cache-Control": "no-store"})
 
@@ -651,6 +675,7 @@ def _extract_file_id(result: dict) -> str:
     if isinstance(payload, dict):
         code = payload.get("code")
         if code is not None and str(code) != "200":
+            log_event("校验门户上传回执", outcome="failed", reason="portal_upload_rejected")
             raise HTTPException(502, "门户未接受上传文件，请核对门户返回的上传结果。")
         # 门户通常将上传文件信息放在业务响应的 data 下，也兼容早期的平铺响应。
         for record in (payload.get("data"), payload):
@@ -660,6 +685,7 @@ def _extract_file_id(result: dict) -> str:
                 value = record.get(key)
                 if type(value) in (str, int) and (file_id := str(value).strip()):
                     return file_id
+    log_event("校验门户上传回执", outcome="failed", reason="missing_upload_receipt")
     raise HTTPException(502, "门户上传响应缺少文件编号，工作台未发起正式提交。")
 
 
@@ -769,6 +795,11 @@ async def gateway_port_info(
         result["warning"] = "门户分页仍有重叠，可能有部分记录未返回。"
     if not rejected_verified:
         result["warning"] = result.get("warning", "") + "本次未能完成集团驳回复核。"
+    if overlap or not rejected_verified:
+        mark_operation_partial()
+    log_event("整理端口查询结果", outcome="partial" if overlap or not rejected_verified else "success",
+              rows=len(records), by_sub_port=bool(real_port_no), group_reject_only=bool(port_status),
+              page_overlap=overlap, reject_check_incomplete=not rejected_verified)
     return result
 
 
@@ -862,7 +893,11 @@ async def gateway_import_batch_detail(
     作为 ``tMonth`` 传给 pageFailDataList，否则接口会返回 total=0。
     门户前端 importPortFailDetail 组件同样是从路由 query.tMonth 取该值。
     """
+    bind_log_batch(task_id)
     info = await _gateway_import_task(task_id)
+    counts = _gateway_import_summary(info)
+    log_event("读取门户导入批次", rows=counts["total"], succeeded=counts["succeeded"], failed=counts["failed"],
+              final=counts["final"])
     tmonth = info.get("tmonth") or info.get("tMonth") or date.today().month
     result: dict[str, Any] = {
         "task_id": task_id,
@@ -876,6 +911,7 @@ async def gateway_import_batch_detail(
         return result
 
     collected = await _gateway_import_failures(task_id, tmonth, page_size)
+    log_event("读取导入失败明细", rows=len(collected))
     result["failures"] = collected
     reasons = Counter((row.get("failReason") or "未知原因") for row in collected)
     result["failure_summary"] = [
@@ -910,6 +946,7 @@ def _gateway_rows(result: dict) -> list[dict]:
     payload = result.get("data")
     rows = payload.get("rows") if isinstance(payload, dict) and str(payload.get("code")) == "200" else None
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        log_event("解析门户记录列表", outcome="failed", reason="invalid_portal_rows")
         raise HTTPException(502, "门户未返回可读取的记录列表。")
     return rows
 
@@ -993,6 +1030,7 @@ async def gateway_import_batch_search(
             if not row["task_status_name"]:
                 row["task_status_name"] = labels.get(row["task_status"])
                 row["final"] = row["task_status_name"] in ("异常结束", "禁止导入")
+    log_event("查找同名导入批次", rows=len(matches), pages=page - 1, filing_5g=filing_type == "5G")
     return {"records": sorted(matches.values(), key=lambda row: (str(row["created_at"] or ""), row["task_id"]), reverse=True)}
 
 
@@ -1003,6 +1041,7 @@ class GatewayBatchAuditRequest(BaseModel):
 
 @gateway_router.post("/batch-audit", status_code=202)
 async def gateway_batch_audit(request: GatewayBatchAuditRequest, _: str = Depends(workbench_auth.require_platform_token)):
+    bind_log_batch(request.task_id)
     _ensure_signed_in()
     if request.view == "imports":
         task = await _gateway_import_task(request.task_id)
@@ -1023,7 +1062,9 @@ async def gateway_batch_audit(request: GatewayBatchAuditRequest, _: str = Depend
                 rows.append({"port": row.get("dataCode") or data.get("realPortNo"), "unit": data.get("submitUnit"),
                              "importTime": row.get("createTime") or task.get("endTime") or task.get("createTime"),
                              "importResult": "导入失败", "importReason": row.get("failReason")})
-            return {"status": "completed", "batchAudit": {"taskId": request.task_id, "name": task.get("taskName"),
+            log_event("读取批次导入明细", rows=len(rows), succeeded=0, failed=failed)
+            return {"status": "completed", "request_id": operation_request_id(),
+                    "batchAudit": {"taskId": request.task_id, "name": task.get("taskName"),
                     "filingType": "5G" if category == "57" else "STANDARD", "createdAt": task.get("createTime"),
                     "ready": True, "succeeded": 0, "failed": failed, "rows": rows}}
     return service.start({"kind": "batch_audit", "mode": "gateway", "batch_id": request.task_id, "audit_view": request.view})
@@ -1034,6 +1075,7 @@ async def gateway_batch_audit_file(
     task_id: Annotated[str, Form(pattern=r"^[0-9]{12,64}$")], excel: Annotated[UploadFile, File()],
     _: str = Depends(workbench_auth.require_platform_token),
 ):
+    bind_log_batch(task_id)
     _ensure_signed_in()
     service.check_ready()
     job_id = uuid4().hex

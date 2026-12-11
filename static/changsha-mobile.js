@@ -195,6 +195,10 @@ async function request(endpoint, options, prefix = base) {
   const response = await fetch(prefix + endpoint, { cache: "no-store", ...options });
   const payload = await response.json().catch(() => null);
   if (response.ok && payload) return payload;
+  throw responseError(response, payload);
+}
+
+function responseError(response, payload) {
   const detail = payload?.detail;
   if (detail && typeof detail === "object" && detail.code === "session_expired") {
     // 任何网关调用判定会话失效时，立刻刷新状态面板让「重新登录」提示出现。
@@ -206,7 +210,7 @@ async function request(endpoint, options, prefix = base) {
   const error = new Error(logId ? `${text}\n日志编号：${logId}` : text);
   error.status = response.status;
   error.logId = logId;
-  throw error;
+  return error;
 }
 
 function showHistoryFeedback(message, failed = false) {
@@ -284,7 +288,9 @@ function renderHistory(jobs) {
     const description = job.kind === "filing"
       ? (job.files[0] ?? "—") + (job.files.length > 1 ? ` 等 ${job.files.length} 个文件` : "")
       : job.start ? `${job.start} 至 ${job.end}` : job.batchId ?? "批次续查";
-    tr.insertCell().textContent = description;
+    const descriptionCell = tr.insertCell();
+    descriptionCell.textContent = description;
+    if (job.gatewayReceipt && job.request_id) descriptionCell.append(node("div", `日志编号：${job.request_id}`, "cs-help"));
     if (view === "filing") tr.insertCell().textContent = filingTypes[job.filingType] ?? "—";
     tr.insertCell().textContent = clock.format(new Date(job.created_at));
     tr.insertCell().append(statusTag(job.status, job.portalLabel));
@@ -447,7 +453,10 @@ function createDetail(container, heading, badge, prefix = "") {
       tr.insertCell().textContent = row.batchId ?? "—";
       tr.insertCell().textContent = row.count ?? "—";
       tr.insertCell().textContent = counts(row);
-      tr.insertCell().textContent = row.error ?? "—";
+      const note = tr.insertCell();
+      note.textContent = row.error ?? "";
+      if (row.request_id) note.append(node("div", `日志编号：${row.request_id}`, "cs-help"));
+      if (!row.error && !row.request_id) note.textContent = "—";
       const action = tr.insertCell();
       if (row.resultFile != null) {
         const button = node("button", "查看上报结果", "btn");
@@ -1047,10 +1056,9 @@ async function gatewayAuditResult(job, progress) {
   }
   if (!job.batchAudit) {
     const error = job.error || "没有收到批次查询结果。";
-    if (error.includes("handlers[job.kind]")) {
-      throw new Error("当前长沙工作进程仍在运行旧版。请重载工作台服务并连接新版门户后再次查询。");
-    }
-    throw new Error(error);
+    const message = error.includes("handlers[job.kind]")
+      ? "当前长沙工作进程仍在运行旧版。请重载工作台服务并连接新版门户后再次查询。" : error;
+    throw new Error(job.request_id ? `${message}\n日志编号：${job.request_id}` : message);
   }
   return job.batchAudit;
 }
@@ -1128,6 +1136,7 @@ async function readGatewayHistory() {
     const summary = gatewayImportCache.get(record.batch_id);
     return {
       id: record.batch_id, kind: "filing", status: "portalPending", gatewayReceipt: true, portalLabel: label(summary),
+      request_id: record.request_id,
       files: [record.file_name], batchId: record.batch_id, created_at: record.submitted_at, filingSummary: summary,
       filingType: record.filing_type ?? (/5g/i.test(record.file_name) ? "5G" : "STANDARD"),
     };
@@ -1141,8 +1150,7 @@ function gatewayExportButton(kind, rows, status, label) {
       method: "POST", headers: gwHeaders(), body: JSON.stringify({ kind, rows }),
     });
     if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(typeof error.detail === "string" ? error.detail : `生成 Excel 失败（HTTP ${response.status}）。`);
+      throw responseError(response, await response.json().catch(() => null));
     }
     const name = response.headers.get("Content-Disposition")?.split("filename*=UTF-8''")[1];
     if (!name) throw new Error("工作台未返回下载文件名。");
@@ -1346,6 +1354,7 @@ async function gatewayUpload(form, submit) {
         if (!accepted) throw new Error("网关回执缺少本次操作的结果，请核对门户后再试。");
         task.rows.push({
           name: file.name, batchId: result.batch_id, status: submit ? "portalPending" : "PRECHECKED",
+          request_id: result.request_id,
           error: result.history_saved === false ? "未保存到历史记录，请保留门户批次号。" : undefined,
         });
       } catch (error) {

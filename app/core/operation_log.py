@@ -20,6 +20,7 @@ _logger = logging.getLogger("yunyingxw.operations")
 _logger.setLevel(logging.INFO)
 _logger.propagate = False
 _TASK_ID = re.compile(r"[0-9a-f]{32}")
+_PORTAL_BATCH_ID = re.compile(r"[0-9]{12,64}")
 _BEIJING_TASK = re.compile(r"/api/beijing-mobile/tasks/([^/]+)/(.+)")
 _OPERATION_PATHS = {
     "GET": (
@@ -54,13 +55,22 @@ _OPERATIONS = {
     ("POST", "/api/changsha-mobile/group-reject/list"): ("长沙移动", "集团驳回列表查询"),
     ("POST", "/api/changsha-mobile/import-result"): ("长沙移动", "按批次查询报备状态"),
     ("POST", "/api/changsha-mobile/session"): ("长沙移动", "打开接口门户"),
+    ("POST", "/api/gateway/changsha/auth/login"): ("长沙移动", "网关登录"),
+    ("POST", "/api/gateway/changsha/auth/logout"): ("长沙移动", "撤销工作台授权"),
+    ("POST", "/api/gateway/changsha/discover"): ("长沙移动", "读取门户接口清单"),
+    ("POST", "/api/gateway/changsha/portal-request"): ("长沙移动", "网关接口试调"),
+    ("POST", "/api/gateway/changsha/import-real-ports"): ("长沙移动", "网关报备"),
     ("POST", "/api/gateway/changsha/filing-files"): ("长沙移动", "网关报备"),
+    ("GET", "/api/gateway/changsha/import-batches"): ("长沙移动", "网关导入任务查询"),
     ("GET", "/api/gateway/changsha/import-batch-detail"): ("长沙移动", "网关批次结果查询"),
     ("GET", "/api/gateway/changsha/import-batch-search"): ("长沙移动", "按任务名称查询网关批次"),
     ("POST", "/api/gateway/changsha/batch-audit"): ("长沙移动", "核对网关批次子端口状态"),
     ("POST", "/api/gateway/changsha/batch-audit-file"): ("长沙移动", "上传文件查询子端口流程"),
     ("GET", "/api/gateway/changsha/port-info"): ("长沙移动", "网关端口信息查询"),
     ("GET", "/api/gateway/changsha/group-rejects"): ("长沙移动", "网关集团驳回查询"),
+    ("POST", "/api/gateway/changsha/group-reject/export"): ("长沙移动", "网关集团驳回导出"),
+    ("GET", "/api/gateway/changsha/export-tasks"): ("长沙移动", "网关导出任务查询"),
+    ("GET", "/api/gateway/changsha/port-status-dict"): ("长沙移动", "网关端口状态字典查询"),
     ("GET", "/api/gateway/changsha/real-ports"): ("长沙移动", "网关真实端口查询"),
     ("POST", "/api/gateway/changsha/result-files"): ("长沙移动", "网关结果导出"),
     ("POST", "/api/beijing-mobile/tasks"): ("北京移动", "创建端口报备任务"),
@@ -109,6 +119,7 @@ class Operation:
     name: str
     task_id: str | None = None
     partial: bool = False
+    batch_id: str | None = None
 
 
 _operation: ContextVar[Operation | None] = ContextVar("operation", default=None)
@@ -152,6 +163,23 @@ def bind_log_task(task_id: str) -> None:
         current.task_id = task_id
 
 
+def bind_log_batch(batch_id: str) -> None:
+    current = _operation.get()
+    if current and isinstance(batch_id, str) and _PORTAL_BATCH_ID.fullmatch(batch_id):
+        current.batch_id = batch_id
+
+
+@contextmanager
+def resume_operation_log(operator: str, name: str, request_id: str):
+    if not _TASK_ID.fullmatch(request_id):
+        raise ValueError("Invalid operation log ID")
+    token = _operation.set(Operation(request_id, operator, name))
+    try:
+        yield
+    finally:
+        _operation.reset(token)
+
+
 def operation_request_id() -> str | None:
     current = _operation.get()
     return current.request_id if current else None
@@ -175,6 +203,8 @@ def _write(event: str, outcome: str | None, duration_ms: int | None, metrics: di
     }
     if current.task_id:
         data["task_id"] = current.task_id
+    if current.batch_id:
+        data["batch_id"] = current.batch_id
     if _steps.get():
         data["steps"] = _steps.get()
     if outcome:

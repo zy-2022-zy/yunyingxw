@@ -22,6 +22,7 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 
 from app.config import settings
+from app.core.operation_log import log_event
 
 
 def token_path() -> Path:
@@ -93,12 +94,14 @@ async def require_platform_token(request: Request) -> str:
     host = request.client.host if request.client else ""
     loopback = {"127.0.0.1", "::1", "localhost", "testclient"}
     if not settings.workbench_api_allow_remote and host not in loopback:
+        log_event("校验工作台授权", outcome="failed", reason="remote_access_denied")
         raise HTTPException(
             403, "数据接口默认仅允许本机调用；如需远程访问请设置 "
                  "WORKBENCH_API_ALLOW_REMOTE=true 并配置平台 Token。")
 
     token = _provided_token(request)
     if not token:
+        log_event("校验工作台授权", outcome="failed", reason="platform_token_missing")
         raise HTTPException(
             401, "缺少平台 API Token。请先调用 POST /api/gateway/changsha/auth/login "
                  "完成门户登录并签发 Token，或在 .env 配置 WORKBENCH_API_TOKEN。")
@@ -111,5 +114,6 @@ async def require_platform_token(request: Request) -> str:
         bool(configured) and hmac.compare_digest(token, configured)
     )
     if not valid:
+        log_event("校验工作台授权", outcome="failed", reason="platform_token_invalid")
         raise HTTPException(401, "平台 API Token 无效，请重新调用 /auth/login 签发。")
     return token

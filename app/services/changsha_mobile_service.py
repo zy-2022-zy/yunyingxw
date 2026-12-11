@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections import Counter
@@ -19,7 +20,7 @@ from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
 from app.config import settings
-from app.core.operation_log import bind_log_task, log_event, operation_request_id
+from app.core.operation_log import bind_log_batch, bind_log_task, log_event, operation_request_id, resume_operation_log
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -150,8 +151,10 @@ class ChangshaMobileService:
     def check_ready(self) -> tuple[str, Path]:
         command = self.command()
         if command is None:
+            log_event("检查长沙工作进程", outcome="failed", reason="worker_unavailable")
             raise HTTPException(503, "长沙移动运行环境未就绪，请按 README 安装并构建工作进程。")
         if self.running:
+            log_event("检查长沙工作进程", outcome="failed", reason="worker_busy")
             raise HTTPException(409, "已有长沙移动任务正在执行，请在任务记录中查看进度。")
         return command
 
@@ -199,7 +202,7 @@ class ChangshaMobileService:
         process = None
         use_resident = mode in ("api", "gateway") and kind != "precheck"
         started = monotonic()
-        log_event("启动长沙移动工作进程", mode=mode)
+        log_event("启动长沙移动工作进程", resident=use_resident)
         try:
             if use_resident:
                 await self.ensure_resident_worker(command)
@@ -235,9 +238,17 @@ class ChangshaMobileService:
             if result.get("rejectPage"):
                 metrics["portal_total"] = result["rejectPage"]["total"]
                 metrics["page_rows"] = len(result["rejectPage"]["records"])
+            if audit := result.get("batchAudit"):
+                metrics.update(rows=len(audit.get("rows", [])), portal_total=audit.get("total"),
+                               portal_succeeded=audit.get("succeeded"), portal_failed=audit.get("failed"),
+                               batch_ready=audit.get("ready"))
+                if audit.get("terminal"):
+                    outcome, reason = "failed", "import_terminated"
+                elif not audit.get("ready"):
+                    outcome, reason = "partial", "portal_pending"
             log_event("长沙移动任务结果", outcome=outcome, reason=reason,
                       elapsed_ms=round((monotonic() - started) * 1000),
-                      exit_code=process.returncode if process is not None else None, mode=mode, **metrics)
+                      exit_code=process.returncode if process is not None else None, **metrics)
         except asyncio.CancelledError:
             if process is not None and process.returncode is None:
                 try:
@@ -246,7 +257,7 @@ class ChangshaMobileService:
                     pass
                 await process.wait()
             if use_resident and self.queued(folder.name):
-                log_event("工作台退出，长沙门户继续处理", mode=mode)
+                log_event("工作台停止等待，长沙门户继续处理")
             elif not (folder / "result.json").is_file():
                 log_event("长沙移动任务结果", outcome="cancelled", reason="service_shutdown",
                           elapsed_ms=round((monotonic() - started) * 1000))
@@ -319,7 +330,40 @@ class ChangshaMobileService:
             "file_name": file_name,
             "filing_type": filing_type,
             "submitted_at": datetime.now(timezone.utc).isoformat(),
+            "request_id": operation_request_id(),
         })
+
+    def record_gateway_import_result(self, batch_id: str, summary: dict) -> dict:
+        if not summary["final"] or not re.fullmatch(r"[0-9]{12,64}", batch_id):
+            return {}
+        path = self.root / "gateway-filings" / f"{batch_id}.json"
+        receipt = read_json(path)
+        if not receipt or receipt.get("import_result") == summary:
+            return receipt
+
+        request_id = receipt.get("request_id")
+        if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            request_id = uuid4().hex
+        with resume_operation_log("长沙移动", "网关报备", request_id):
+            bind_log_batch(batch_id)
+            receipt.update(request_id=request_id, import_result=summary)
+            try:
+                write_json(path, receipt)
+            except OSError as exc:
+                log_event("保存网关导入结果", outcome="failed", reason="history_write_failed", error=exc)
+                return {}
+            total, succeeded, failed = (summary[key] for key in ("total", "succeeded", "failed"))
+            if summary["task_status"] != "30":
+                outcome, reason = "failed", "import_terminated"
+            elif any(count is None for count in (total, succeeded, failed)) or succeeded + failed != total:
+                outcome, reason = "partial", "import_counts_unavailable"
+            elif failed:
+                outcome, reason = ("partial", "import_partial") if succeeded else ("failed", "import_all_failed")
+            else:
+                outcome, reason = "success", None
+            log_event("门户最终导入结果", outcome=outcome, reason=reason, rows=total,
+                      succeeded=succeeded, failed=failed, filing_5g=receipt.get("filing_type") == "5G")
+        return receipt
 
     def recent_gateway_filings(self) -> list[dict]:
         paths = (self.root / "gateway-filings").glob("*.json")
@@ -375,7 +419,6 @@ class ChangshaMobileService:
         payload = {**request, "mode": "api", "created_at": datetime.now(timezone.utc).isoformat(),
                    "request_id": operation_request_id()}
         write_json(folder / "request.json", payload)
-        log_event("平台数据网关任务", kind=payload["kind"])
         self.active_id = job_id
         self.active = asyncio.create_task(self.run(folder, command, "api", payload["kind"]))
         task = self.active
@@ -384,6 +427,7 @@ class ChangshaMobileService:
         except asyncio.TimeoutError:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            log_event("等待网关任务结果", outcome="failed", reason="worker_timeout", timeout_seconds=timeout)
             write_json(folder / "result.json", {
                 "status": "failed",
                 "error": "门户接口调用超时，请确认门户窗口仍处于登录状态后重试。",
