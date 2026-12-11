@@ -17,14 +17,29 @@ PORT_LIST = "cportInfoExt/list.action"
 FAILURE_LIST = "cportQmFailExt/list.action"
 IMPORT_FILE = "cportInfoExt/importFile.action"
 IMPORT_LOGS = "cportInfoExt/fileErrorLog.action"
+SIGNATURE_LIST = "qm/list.action"
+SIGNATURE_ADD = "qm/add.action"
+TRAFFIC_IMPORT = "ylurlConfig/import.action"
 TOKEN = "sysUserExt/getaccessToken.action"
 CHINA_TIME = timezone(timedelta(hours=8))
+WRITE_OPERATIONS = {
+    IMPORT_FILE: "子端口导入",
+    SIGNATURE_ADD: "签名申请",
+    TRAFFIC_IMPORT: "引流导入",
+}
+Attachments = dict[str, tuple[str, bytes, str]]
 
 
 class PlatformError(Exception):
     def __init__(self, message: str, status_code: int = 502):
         super().__init__(message)
         self.status_code = status_code
+
+
+class SignatureRejected(PlatformError):
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
 
 
 class _TokenExpired(Exception):
@@ -75,22 +90,31 @@ class HangzhouTelecomClient:
     def import_logs(self, params: dict) -> list[dict]:
         return self._list(IMPORT_LOGS, params)
 
+    def signature_list(self, params: dict) -> list[dict]:
+        return self._list(SIGNATURE_LIST, params)
+
+    def submit_signature(self, params: dict, attachments: Attachments) -> None:
+        self._call(SIGNATURE_ADD, params, attachments=attachments)
+
+    def submit_traffic_import(self, params: dict) -> None:
+        self._call(TRAFFIC_IMPORT, params)
+
     def _list(self, action: str, params: dict) -> list[dict]:
         result = self._call(action, params)
         if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
             raise PlatformError("杭州电信平台没有返回预期的记录列表。")
         return result
 
-    def _call(self, action: str, params: dict):
+    def _call(self, action: str, params: dict, *, attachments: Attachments | None = None):
         with log_step("校验杭州电信接口配置"):
             base, crypto = self._connection()
         try:
             with httpx.Client(timeout=15.0, follow_redirects=False, trust_env=False) as http:
                 token = self._access_token(http, base, crypto)
                 try:
-                    result = self._request(http, base, crypto, action, params, token)
+                    result = self._request(http, base, crypto, action, params, token, attachments=attachments)
                 except _TokenExpired:
-                    if action == IMPORT_FILE:
+                    if action in WRITE_OPERATIONS:
                         self._discard_token(token)
                         raise
                     log_event("刷新平台凭证并重试", reason="token_expired")
@@ -133,7 +157,7 @@ class HangzhouTelecomClient:
             self._refresh_at = monotonic() + max(0, min(expires, 86400) - 30)
             return token
 
-    def _request(self, http, base, crypto, action, params, token=None):
+    def _request(self, http, base, crypto, action, params, token=None, *, attachments: Attachments | None = None):
         with log_step("加密并签名请求"):
             plaintext = json.dumps(params, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             ciphertext = crypto.encrypt(plaintext)
@@ -149,7 +173,12 @@ class HangzhouTelecomClient:
                 body["accessToken"] = token
 
         with log_step("发送请求并检查平台响应") as step:
-            response = http.post(base + "/" + action, data=body)
+            url = base + "/" + action
+            if attachments is None:
+                response = http.post(url, data=body)
+            else:
+                parts = {key: (None, value) for key, value in body.items()}
+                response = http.post(url, files={**parts, **attachments})
             step["status"] = response.status_code
             if response.status_code == 401:
                 raise _TokenExpired()
@@ -170,10 +199,14 @@ class HangzhouTelecomClient:
                 code = envelope.get("errorCode")
                 step["operator_error_code"] = code
                 suffix = f"（错误码 {code}）" if type(code) is int else ""
-                operation = {TOKEN: "取凭证", IMPORT_FILE: "导入提交"}.get(action, "查询")
-                raise PlatformError(f"杭州电信平台{operation}失败{suffix}。")
+                operation = "取凭证" if action == TOKEN else WRITE_OPERATIONS.get(action, "查询")
+                failure = f"杭州电信平台{operation}失败{suffix}。"
+                if action == SIGNATURE_ADD and (success is False or isinstance(success, str) and success.lower() == "false"):
+                    reason = " ".join(message.split())[:300] if isinstance(message, str) else ""
+                    raise SignatureRejected(failure, reason)
+                raise PlatformError(failure)
             ciphertext = envelope.get("data")
-            if action == IMPORT_FILE:
+            if action in WRITE_OPERATIONS:
                 return None
             if not isinstance(ciphertext, str):
                 raise PlatformError("杭州电信平台响应缺少加密的 data 字段。")

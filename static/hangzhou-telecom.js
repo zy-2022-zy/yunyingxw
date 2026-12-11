@@ -1,15 +1,13 @@
-import { readQueryHistory, saveQueryHistory } from "./hangzhou-query-history.js";
+import { readUploadHistory, saveUploadHistory, updateUploadHistory } from "./hangzhou-query-history.js?v=query-workspace";
+import { fileQuery, formatHistoryTime, rememberQuery, showQuery } from "./hangzhou-telecom-workspace.js?v=query-workspace";
 
 const byId = id => document.getElementById("hz-" + id);
-const uploadForm = byId("report-view");
+const uploadForm = byId("import-form");
+const uploadInput = byId("import-file");
+const importTypes = byId("import-types");
 const logForm = byId("batch-form");
 const dialog = byId("record-dialog");
-const followButton = byId("import-follow");
-const headings = {
-  report: ["子端口实名报备", "上传平台模板后，在导入日志查看省侧和集团处理结果。"],
-  query: ["子端口导入日志", "按批次核对实名报备结果，查看失败原因和原始日志。"],
-  live: ["运营商查询", "从杭州电信平台查询子端口和审核失败记录。"],
-};
+const detailFilters = [...byId("record-filters").querySelectorAll("[data-record-filter]")];
 const statuses = {
   province_processing: ["省侧处理中", "pending"],
   province_failed: ["省侧失败", "failed"],
@@ -19,29 +17,21 @@ const statuses = {
   group_passed: ["集团通过", "approved"],
   unknown: ["待核对", "unknown"],
 };
-let follow;
+const uploadStates = {
+  selected: ["已选择，待提交", "unknown"],
+  submitted: ["平台已受理", "approved"],
+  unconfirmed: ["待核对提交结果", "pending"],
+  failed: ["提交失败", "failed"],
+};
+let selectedUpload;
 let lastFilter;
-let busy = false;
+let activeBatchQuery;
 let selectedBatch;
-const historyTime = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "medium",
-});
-
-function showView(view, focus = true) {
-  for (const name of Object.keys(headings)) byId(name + "-view").hidden = name !== view;
-  const title = byId("title");
-  [title.textContent, byId("description").textContent] = headings[view];
-  for (const button of document.querySelectorAll("#hangzhou-nav [data-hz-view]")) {
-    const active = button.dataset.hzView === view;
-    button.classList.toggle("active", active);
-    if (active) button.setAttribute("aria-current", "page");
-    else button.removeAttribute("aria-current");
-  }
-  if (focus) {
-    window.scrollTo(0, 0);
-    title.focus({ preventScroll: true });
-  }
-}
+let detailPage = 1;
+let detailFilter = "all";
+const detailPageSize = 20;
+const detailFilterLabels = { all: "全部", success: "成功", failure: "失败" };
+const isFailed = record => record.status === "province_failed" || record.status === "group_failed";
 
 function feedback(id, message, error = false) {
   const element = byId(id);
@@ -71,13 +61,14 @@ function statusCell(row, status, secondary) {
   cell(row, tag, secondary);
 }
 
-async function post(path, payload) {
-  const options = { method: "POST", body: payload };
+async function post(path, payload, signal, type = "realname") {
+  const options = { method: "POST", body: payload, signal };
   if (!(payload instanceof FormData)) {
     options.headers = { "Content-Type": "application/json" };
     options.body = JSON.stringify(payload);
   }
-  const response = await fetch("/api/hangzhou-telecom/imports" + path, options);
+  const route = type === "traffic" ? "/traffic/imports" : "/imports";
+  const response = await fetch("/api/hangzhou-telecom" + route + path, options);
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     let message = typeof data.detail === "string" ? data.detail : "请求参数或服务响应有误。";
@@ -91,56 +82,138 @@ async function post(path, payload) {
   return response;
 }
 
-function todayInChina() {
-  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short" }).format(new Date());
+const fileStem = name => name.replace(/\.(xlsx?|zip)$/i, "");
+
+function setUploadType() {
+  const traffic = uploadForm.elements.filing_type.value === "traffic";
+  uploadInput.accept = traffic ? ".xlsx,.xls" : ".xlsx,.xls,.zip";
+  byId("import-hint").textContent = traffic
+    ? "使用引流号码和短链模板，支持 Excel。文件上限 50 MB。"
+    : "使用子端口实名模板，支持 Excel 或包含 Excel 的 ZIP。文件上限 50 MB。";
 }
 
-function proposeLookup(day, excelFiles) {
-  const name = excelFiles.length === 1 ? excelFiles[0].replace(/\.(xlsx|xls)$/i, "") : "";
-  follow = { day, name };
-  followButton.textContent = name ? "按文件名查日志" : "查看当日导入日志";
-  followButton.hidden = false;
+function applyBatchFilter(filter) {
+  byId("batch-name").value = filter.file_name || "";
+  byId("batch-start").value = filter.start_at?.slice(0, 10) || "";
+  byId("batch-end").value = filter.end_at?.slice(0, 10) || "";
+}
+
+function openUploadedFile(name, submittedAt, type) {
+  if (type === "traffic") {
+    showQuery("traffic");
+    byId("traffic-view").dispatchEvent(new CustomEvent("hz-lookup-file", { detail: { name, submittedAt } }));
+    return;
+  }
+  const filter = fileQuery(fileStem(name), "", "");
+  applyBatchFilter(filter);
+  showQuery("batch");
+  queryBatches(filter, { remember: true, lookup: { name, submittedAt } });
+}
+
+async function renderUploads() {
+  const entries = await readUploadHistory();
+  const body = byId("import-history-rows");
+  body.replaceChildren();
+  byId("import-history-table").hidden = !entries.length;
+  byId("import-history-feedback").textContent = entries.length ? "" : "暂无导入文件记录。";
+  for (const entry of entries) {
+    const row = body.insertRow();
+    cell(row, entry.fileName);
+    cell(row, entry.type === "traffic" ? "引流号码和短链" : "实名报备");
+    cell(row, formatHistoryTime(entry.time));
+    const [label, tone] = uploadStates[entry.status] || uploadStates.unconfirmed;
+    const badge = document.createElement("span");
+    badge.className = "hz-tag " + tone;
+    badge.textContent = label;
+    cell(row, badge);
+    const action = row.insertCell();
+    const names = entry.excelFiles?.length ? entry.excelFiles : [entry.fileName];
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn";
+    button.textContent = "查看";
+    button.setAttribute("aria-label", "查看 " + entry.fileName + " 的报备结果");
+    if (names.length === 1) {
+      button.addEventListener("click", () => openUploadedFile(names[0], entry.submittedAt, entry.type));
+    } else {
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", "选择 " + entry.fileName + " 中的 Excel");
+      for (const name of names) select.add(new Option(name));
+      action.append(select);
+      button.addEventListener("click", () => openUploadedFile(select.value, entry.submittedAt, entry.type));
+    }
+    action.classList.add("hz-import-history-action");
+    action.append(button);
+  }
+}
+
+function uploadStorageError() {
+  byId("import-history-feedback").textContent = "浏览器无法保存或读取导入文件记录。";
+}
+
+uploadInput.addEventListener("change", () => {
+  const file = uploadInput.files[0];
+  const type = uploadForm.elements.filing_type.value;
+  selectedUpload = file ? saveUploadHistory({ fileName: file.name, time: Date.now(), status: "selected", type }) : undefined;
+  selectedUpload?.then(renderUploads).catch(uploadStorageError);
+});
+
+importTypes.addEventListener("change", () => {
+  uploadInput.value = "";
+  selectedUpload = undefined;
+  feedback("import-feedback", "");
+  setUploadType();
+});
+setUploadType();
+
+function updateUpload(selection, fields) {
+  selection?.then(key => updateUploadHistory(key, fields)).then(renderUploads).catch(uploadStorageError);
 }
 
 uploadForm.addEventListener("submit", async event => {
   event.preventDefault();
-  const file = byId("import-file").files[0];
+  const file = uploadInput.files[0];
   const submit = uploadForm.querySelector('button[type="submit"]');
+  const type = uploadForm.elements.filing_type.value;
   if (!file || submit.disabled) return;
+  if (type === "traffic" && !/\.xlsx?$/i.test(file.name)) {
+    feedback("import-feedback", "请上传引流号码和短链的 Excel 模板文件。", true);
+    return;
+  }
   if (file.size > 50 * 1024 * 1024) {
     feedback("import-feedback", "上传文件不能超过 50 MB。", true);
     return;
   }
-  if (!window.confirm("确认将 " + file.name + " 提交到杭州电信正式平台？")) return;
+  const label = type === "traffic" ? "引流" : "实名";
+  if (!window.confirm("确认将 " + file.name + " 作为" + label + "报备提交到杭州电信正式平台？")) return;
+  const payload = new FormData(uploadForm);
+  payload.delete("filing_type");
+  const selection = selectedUpload;
+  updateUpload(selection, { status: "unconfirmed" });
   submit.disabled = true;
-  followButton.hidden = true;
+  uploadInput.disabled = true;
+  importTypes.disabled = true;
   feedback("import-feedback", "正在提交平台导入请求…");
   try {
-    const response = await post("", new FormData(uploadForm));
+    const response = await post("", payload, undefined, type);
     const receipt = await response.json();
+    const excelFiles = type === "traffic" ? [receipt.file_name] : receipt.excel_files;
     feedback("import-feedback", withLogNumber(
-      "平台已受理导入，共 " + receipt.excel_files.length + " 个 Excel 文件。请通过导入日志核对处理结果。",
+      "平台已受理导入，共 " + excelFiles.length + " 个 Excel 文件。在最近导入文件中点「查看」可查询处理状态。",
       response.headers.get("X-Request-ID"),
     ));
-    proposeLookup(receipt.submitted_at.slice(0, 10), receipt.excel_files);
-    uploadForm.reset();
+    updateUpload(selection, { status: "submitted", excelFiles, submittedAt: receipt.submitted_at });
+    uploadInput.value = "";
+    selectedUpload = undefined;
   } catch (error) {
-    if (!error.status || error.status >= 500) {
-      proposeLookup(todayInChina(), /\.(xlsx|xls)$/i.test(file.name) ? [file.name] : []);
-    }
+    updateUpload(selection, { status: !error.status || error.status >= 500 ? "unconfirmed" : "failed" });
     const message = error.status ? error.message : "未收到提交回执，请先查导入日志，再决定是否重新提交。";
     feedback("import-feedback", message, true);
   } finally {
     submit.disabled = false;
+    uploadInput.disabled = false;
+    importTypes.disabled = false;
   }
-});
-
-followButton.addEventListener("click", () => {
-  byId("batch-name").value = follow.name;
-  byId("batch-start").value = follow.day;
-  byId("batch-end").value = follow.day;
-  showView("query");
-  logForm.requestSubmit();
 });
 
 function countResults(batch) {
@@ -151,33 +224,83 @@ function countResults(batch) {
   return counts;
 }
 
-function batchDetails(batch) {
-  selectedBatch = batch;
-  byId("record-title").textContent = batch.file_name || "批次详情";
-  const counts = countResults(batch);
-  const summary = Array.from(counts, ([status, count]) => (statuses[status] || statuses.unknown)[0] + " " + count + " 条");
-  byId("record-summary").textContent = [batch.operated_at, ...summary].filter(Boolean).join(" · ");
-  feedback("record-message", batch.warnings.join("\n"), true);
+function renderDetailPage(page) {
+  const batchRecords = selectedBatch.records;
+  const records = detailFilter === "success" ? batchRecords.filter(record => record.status === "group_passed")
+    : detailFilter === "failure" ? batchRecords.filter(isFailed)
+    : batchRecords;
+  const pages = Math.max(1, Math.ceil(records.length / detailPageSize));
+  detailPage = Math.max(1, Math.min(page, pages));
+  const start = (detailPage - 1) * detailPageSize;
+  const end = Math.min(start + detailPageSize, records.length);
   const table = byId("record-rows");
   table.replaceChildren();
-  for (const record of batch.records) {
+  for (const record of records.slice(start, end)) {
     const row = table.insertRow();
     cell(row, record.row_number);
     cell(row, record.cport, record.pport);
+    cell(row, record.signature);
+    cell(row, record.business_type);
+    cell(row, record.purpose);
     statusCell(row, record.status);
     const stage = record.status === "province_failed" ? "province" : record.status === "group_failed" ? "group" : null;
     const reason = stage ? record.failure_reason || record[stage + "_reason"] || "平台未提供具体原因" : "";
     const field = stage ? record.failure_field || record[stage + "_field"] : "";
     cell(row, reason, field ? "字段 " + field : "");
   }
-  byId("record-table").hidden = !batch.records.length;
-  byId("record-empty").hidden = Boolean(batch.records.length);
+  const scrollPanel = byId("record-table");
+  scrollPanel.hidden = !records.length;
+  scrollPanel.scrollTop = 0;
+  const empty = byId("record-empty");
+  empty.hidden = Boolean(records.length);
+  empty.textContent = batchRecords.length ? "没有符合当前筛选的明细。" : "平台没有返回可逐条核对的明细。";
+  byId("record-page-info").textContent = records.length
+    ? "第 " + detailPage + " / " + pages + " 页 · " + (start + 1) + "–" + end + " 条，共 " + records.length + " 条"
+    : "共 0 条";
+  byId("record-prev").disabled = detailPage === 1;
+  byId("record-next").disabled = detailPage === pages;
+}
+
+function batchDetails(batch) {
+  selectedBatch = batch;
+  byId("record-file").textContent = batch.file_name || "未命名批次";
+  const counts = countResults(batch);
+  const summary = Array.from(counts, ([status, count]) => (statuses[status] || statuses.unknown)[0] + " " + count + " 条");
+  byId("record-summary").textContent = [batch.operated_at, ...summary].filter(Boolean).join(" · ");
+  const warnings = [...batch.warnings];
+  if (batch.records.length && !batch.records.some(record => "signature" in record)) {
+    warnings.push("这份结果未保存签名、业务类型和具体用途。重新查询后可读取原日志中的字段。");
+  }
+  feedback("record-message", warnings.join("\n"), Boolean(batch.warnings.length));
+  const filterCounts = {
+    all: batch.records.length,
+    success: counts.get("group_passed") || 0,
+    failure: (counts.get("province_failed") || 0) + (counts.get("group_failed") || 0),
+  };
+  for (const button of detailFilters) {
+    const name = button.dataset.recordFilter;
+    button.textContent = detailFilterLabels[name] + " " + filterCounts[name];
+    button.setAttribute("aria-pressed", String(name === "all"));
+  }
+  detailFilter = "all";
+  dialog.toggleAttribute("data-paginated", batch.records.length > detailPageSize);
+  renderDetailPage(1);
   byId("download-province").hidden = !batch.province_file;
   byId("download-group").hidden = !batch.group_file;
   byId("download-province").disabled = false;
   byId("download-group").disabled = false;
   byId("export-processed").disabled = !batch.records.length;
   dialog.showModal();
+}
+
+byId("record-prev").addEventListener("click", () => renderDetailPage(detailPage - 1));
+byId("record-next").addEventListener("click", () => renderDetailPage(detailPage + 1));
+for (const button of detailFilters) {
+  button.addEventListener("click", () => {
+    detailFilter = button.dataset.recordFilter;
+    for (const filter of detailFilters) filter.setAttribute("aria-pressed", String(filter === button));
+    renderDetailPage(1);
+  });
 }
 
 function renderBatchResults(result, timestamp) {
@@ -200,7 +323,7 @@ function renderBatchResults(result, timestamp) {
     detail.addEventListener("click", () => batchDetails(batch));
     row.insertCell().append(detail);
   }
-  const source = timestamp ? "历史结果 · " + historyTime.format(timestamp) + " · " : "";
+  const source = timestamp ? "历史结果 · " + formatHistoryTime(timestamp) + " · " : "";
   byId("batch-count").textContent = source + "第 " + result.page + " 页 · " + result.records.length + " 个批次";
   byId("batch-table").hidden = !result.records.length;
   byId("batch-prev").disabled = Boolean(timestamp) || result.page <= 1;
@@ -209,74 +332,69 @@ function renderBatchResults(result, timestamp) {
   feedback("batch-feedback", result.records.length ? "" : "本页暂无符合条件的子端口导入日志。");
 }
 
-async function renderHistory() {
-  const entries = await readQueryHistory();
-  const list = byId("history-list");
-  list.replaceChildren();
-  byId("history-feedback").textContent = entries.length ? "" : "暂无查询记录。";
-  for (const entry of entries) {
-    const item = document.createElement("li");
-    const button = document.createElement("button");
-    button.className = "btn";
-    button.type = "button";
-    const title = document.createElement("span");
-    title.textContent = entry.filter.file_name || "全部子端口导入";
-    const meta = document.createElement("small");
-    meta.textContent = historyTime.format(entry.time) + " · 本页 " + entry.result.records.length + " 个批次";
-    button.append(title, meta);
-    button.addEventListener("click", () => {
-      if (busy) return;
-      byId("batch-name").value = entry.filter.file_name || "";
-      byId("batch-start").value = entry.filter.start_at?.slice(0, 10) || "";
-      byId("batch-end").value = entry.filter.end_at?.slice(0, 10) || "";
-      renderBatchResults(entry.result, entry.time);
-      byId("batch-count").scrollIntoView({ block: "nearest" });
-    });
-    item.append(button);
-    list.append(item);
-  }
+function matchesFilename(batch, expectedName) {
+  const name = fileStem(batch.file_name).toLowerCase();
+  const expected = fileStem(expectedName).toLowerCase();
+  if (name === expected) return true;
+  // The carrier can append a numeric import suffix before the Excel extension.
+  return name.startsWith(expected) && /^(?:_\d+)?__3$/.test(name.slice(expected.length));
 }
 
-async function queryBatches(filter, remember = false) {
-  if (busy) return;
-  busy = true;
+async function queryBatches(filter, { remember = false, lookup } = {}) {
+  activeBatchQuery?.abort();
+  const controller = new AbortController();
+  activeBatchQuery = controller;
   const submit = logForm.querySelector('button[type="submit"]');
   submit.disabled = true;
   byId("batch-results").hidden = true;
   feedback("batch-feedback", "正在查询导入日志…");
   try {
-    const response = await post("/query", filter);
+    const response = await post("/query", filter, controller.signal);
     const result = await response.json();
+    if (activeBatchQuery !== controller) return;
     renderBatchResults(result);
     lastFilter = filter;
-    if (remember) {
-      saveQueryHistory({ filter, result, time: Date.now() }).then(renderHistory).catch(() => {
-        byId("history-feedback").textContent = "浏览器无法保存本次查询记录。";
-      });
+    if (remember) rememberQuery("batch", filter, result);
+    if (lookup) {
+      const matches = result.records.filter(batch => matchesFilename(batch, lookup.name));
+      const batch = matches[0];
+      const current = !lookup.submittedAt || (batch && Date.parse(batch.operated_at.replace(" ", "T") + "+08:00") >= Date.parse(lookup.submittedAt));
+      if (matches.length === 1 && current && !result.possibly_has_more && !byId("query-view").hidden && !byId("batch-view").hidden
+        && document.getElementById("page-hangzhou").classList.contains("active")) {
+        batchDetails(batch);
+      } else if (matches.length === 1 && !current && !result.possibly_has_more) {
+        feedback("batch-feedback", "查到同名历史批次，本次上传仍待核对。可按操作时间查看明细。");
+      } else if (result.records.length) {
+        feedback("batch-feedback", "请按文件名和操作时间确认批次，再点「查看明细」。");
+      } else if (!result.possibly_has_more) {
+        feedback("batch-feedback", "平台暂未返回该文件的导入批次。已提交的文件可稍后重新查询。");
+      }
     }
   } catch (error) {
-    feedback("batch-feedback", error.status ? error.message : "无法查询导入日志，请检查本机服务。", true);
+    if (activeBatchQuery === controller) feedback("batch-feedback", error.status ? error.message : "无法查询导入日志，请检查本机服务。", true);
   } finally {
-    submit.disabled = false;
-    busy = false;
+    if (activeBatchQuery === controller) {
+      submit.disabled = false;
+      activeBatchQuery = undefined;
+    }
   }
 }
 
+byId("batch-view").addEventListener("hz-restore-query", ({ detail: entry }) => {
+  activeBatchQuery?.abort();
+  activeBatchQuery = undefined;
+  logForm.querySelector('button[type="submit"]').disabled = false;
+  applyBatchFilter(entry.filter);
+  renderBatchResults(entry.result, entry.time);
+});
+
 logForm.addEventListener("submit", event => {
   event.preventDefault();
-  const start = byId("batch-start").value;
-  const end = byId("batch-end").value;
-  if (start && end && end < start) {
-    feedback("batch-feedback", "结束日期不能早于开始日期。", true);
-    return;
+  try {
+    queryBatches(fileQuery(fileStem(byId("batch-name").value.trim()), byId("batch-start").value, byId("batch-end").value), { remember: true });
+  } catch (error) {
+    feedback("batch-feedback", error.message, true);
   }
-  queryBatches({
-    file_name: byId("batch-name").value.trim() || null,
-    start_at: start || end ? (start || end) + "T00:00:00" : null,
-    end_at: end || start ? (end || start) + "T23:59:59" : null,
-    page: 1,
-    rows: 10,
-  }, true);
 });
 
 for (const [name, offset] of [["prev", -1], ["next", 1]]) {
@@ -319,11 +437,4 @@ exportButton.addEventListener("click", () => {
   downloadBatchFile(exportButton, "/export", batch, stem + "_加工明细.xlsx");
 });
 
-for (const button of document.querySelectorAll("#hangzhou-nav [data-hz-view]")) {
-  button.addEventListener("click", () => showView(button.dataset.hzView));
-}
-
-showView("report", false);
-renderHistory().catch(() => {
-  byId("history-feedback").textContent = "无法读取浏览器中的查询历史。";
-});
+renderUploads().catch(uploadStorageError);
