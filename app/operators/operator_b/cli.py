@@ -27,7 +27,13 @@ from app.operators.operator_b.flow import (
     read_excel_records,
     submit_batch_import,
 )
-from app.operators.operator_b.ledger import LEDGER_FILE, now_text, register_upload
+from app.operators.operator_b.ledger import (
+    LEDGER_FILE,
+    DuplicateFileError,
+    ensure_upload_name_free,
+    now_text,
+    register_upload,
+)
 from app.operators.operator_b.login import LoginTimeout
 from app.operators.operator_b.session import reach_business_page
 
@@ -55,6 +61,13 @@ async def run(excel_dir: str, skip_import: bool) -> int:
         print(f"  注意：目录内另有 Excel 未处理（{('、'.join(sorted(others)))}），"
               f"本次只导入 {excel_name}")
     print()
+    # 同名文件在接管浏览器之前就拦掉：省掉一次人工登录，
+    # 也避免台账里出现两份同源数据。
+    try:
+        ensure_upload_name_free(excel_name, batch)
+    except DuplicateFileError as exc:
+        print(f"[拒绝上传] {exc}", file=sys.stderr)
+        return 5
 
     print("=== 前置：接管浏览器 → 登录 → 跳业务页 ===")
     try:

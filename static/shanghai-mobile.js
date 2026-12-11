@@ -1,3 +1,5 @@
+import {saveWorkbenchDownload} from "/local-storage.js";
+
 const root = document.getElementById("page-shanghai");
 const $ = id => root.querySelector("#sh-" + id);
 const navigation = [...document.querySelectorAll("#shanghai-nav [data-sh-view]")];
@@ -153,9 +155,24 @@ function renderLedger(files) {
     button.textContent = "导出此文件台账";
     button.disabled = !rows.length;
     button.addEventListener("click", () => exportXlsx(ledgerExportColumns, rows, String(file["文件名"] || "台账").replace(/\.xlsx?$/i, "") + "-台账"));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn sh-ledger-delete";
+    remove.textContent = "删除此文件台账";
+    remove.disabled = Boolean(activeAction);
+    remove.addEventListener("click", () => {
+      if (activeAction) return;
+      const filename = file["文件名"];
+      if (!window.confirm(`确定删除本地台账中的「${filename}」及其 ${rows.length} 条明细？`)) return;
+      runAction("ledgerNotice", "正在删除本地台账记录…", async () => {
+        const result = await request(api + "ledger/file?" + new URLSearchParams({filename}), {method: "DELETE"}, {timeout: 10_000});
+        await loadLedger();
+        show("ledgerNotice", withLogNumber(result.message, result.logId), "success");
+      });
+    });
     const controls = document.createElement("div");
     controls.className = "sh-ledger-controls";
-    controls.append(button);
+    controls.append(button, remove);
     const table = document.createElement("div");
     renderTable(table, makeColumns(ledgerColumns), rows.map(row => ({
       ...row, 状态历史: (row["状态历史"] || []).map(item => [item["时间"], item["状态"]].filter(Boolean).join(" → ")).join("；"),
@@ -198,6 +215,7 @@ function renderResult(data, label) {
 function setActionsEnabled() {
   for (const name of ["uploadBtn", "queryBtn", "adHocBtn"]) $(name).disabled = Boolean(activeAction) || !operator;
   $("openBrowser").disabled = Boolean(activeAction);
+  for (const button of root.querySelectorAll(".sh-ledger-delete")) button.disabled = Boolean(activeAction);
 }
 
 async function runAction(noticeId, progress, execute) {
@@ -206,10 +224,19 @@ async function runAction(noticeId, progress, execute) {
   activeAction = action;
   setActionsEnabled();
   show(noticeId, progress);
+  const startedAt = Date.now();
+  // 轮询阶段提示，并带上「已等待 N 秒」。
+  // 只靠后端 hint 有两个坑：hint 为空时提示框不刷新（用户登录完了界面
+  // 却一直挂着「请填写登录账号」，以为卡死而反复点查询）；即使 hint 正常，
+  // 一段几十秒的等待在外观上仍然像静止。带上秒数，用户能看出它在动。
   const timer = setInterval(async () => {
     try {
       const status = await request(api + "browser-status", {}, {timeout: 3500});
-      if (activeAction === action && status.busy && status.hint) show(noticeId, status.hint, "warning");
+      if (activeAction !== action) return;
+      const waited = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+      const text = status.busy ? (status.hint || status.stage || "") : "";
+      if (!text || text === "空闲") return;
+      show(noticeId, text + "（已等待 " + waited + " 秒）", "warning");
     } catch {}
   }, 4000);
   try {
@@ -282,12 +309,7 @@ async function exportXlsx(headers, rows, filename) {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({headers, rows, filename: filename + ".xlsx"}),
     }, {binary: true});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename + ".xlsx";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    await saveWorkbenchDownload(blob, filename + ".xlsx", "sh-mobile");
   } catch (error) {
     show("exportNotice", "导出失败。" + error.message, "error");
   }
@@ -350,7 +372,7 @@ $("queryForm").addEventListener("submit", event => {
   if (!operator || activeAction) return;
   const filename = String(new FormData(event.currentTarget).get("filename") || "").trim();
   const search = filename ? "?" + new URLSearchParams({filename}) : "";
-  runAction("queryNotice", "正在打开浏览器并查询台账状态。", async () => {
+  runAction("queryNotice", "正在打开浏览器，按审批状态导出并核对台账。", async () => {
     await prepareBrowser();
     const data = await request(operator.query_path + search, {method: operator.query_method});
     show("queryNotice", withLogNumber(data.message, data.logId), "success");

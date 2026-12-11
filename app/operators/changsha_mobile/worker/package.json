@@ -1,0 +1,16 @@
+{
+  "name": "changsha-mobile-worker",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "build": "tsc" },
+  "dependencies": {
+    "jszip": "3.10.2",
+    "playwright": "1.64.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3"
+  }
+}

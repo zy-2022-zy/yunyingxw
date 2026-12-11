@@ -3,6 +3,10 @@
 此处保留现有查询算法和结果结构；API 层仅负责注册 HTTP 路由。
 """
 
+from contextlib import suppress
+
+from playwright.async_api import Error as PlaywrightError
+
 from app.operators.operator_a.automation import *  # noqa: F401,F403
 from app.core.vpn import ensure_customer_site_reachable
 from app.core.operation_log import log_event, log_step, mark_operation_partial, trace_async_step
@@ -1109,6 +1113,7 @@ async def query_page_table_failures_by_date(
                 download_button = unique_download_buttons[0]
 
                 saved_path = download_root / f"{uuid.uuid4().hex}.xlsx"
+                download = None
                 try:
                     with log_step("下载批量结果文件", page=page_number, file_index=len(processed_parents) + 1):
                         await wait_between_actions()
@@ -1134,13 +1139,15 @@ async def query_page_table_failures_by_date(
                         )
                 except Exception as exc:
                     mark_operation_partial()
+                    log_event("读取批量处理结果", outcome="failed", error=exc)
                     parent["下载解析状态"] = "解析失败" if saved_path.exists() else "下载失败"
                     parent["处理错误"] = str(exc)[:500]
                 finally:
-                    try:
+                    with suppress(OSError):
                         saved_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    if download is not None:
+                        with suppress(PlaywrightError):
+                            await download.delete()
 
                 processed_parents.append(parent)
 

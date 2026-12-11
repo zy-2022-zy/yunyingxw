@@ -191,14 +191,32 @@ STAGE_HINTS = {
     ),
     "业务页就绪": "已到达业务页，正在继续。",
     "查询完成": "查询完成。",
+    "两段登录完成": "登录已完成，正在进入业务页。",
+    "临时查询完成": "临时查询完成。",
+    "导出结果": "正在导出查询结果，请稍候。",
 }
 
 
 def stage_hint(stage: str) -> str:
-    """阶段对应的操作提示；查询中给出具体端口号。"""
+    """阶段对应的操作提示；查询中给出具体端口号。
+
+    **必须永远返回非空**（除了「空闲」）。
+    前端只在 ``hint`` 非空时才刷新提示框（见 static/shanghai-mobile.js 的
+    轮询逻辑），一旦这里返回空串，屏幕上那条旧提示就再也不动了——
+    用户明明已经登录成功，界面却一直挂着「请填写登录账号、验证码」，
+    只能以为系统卡死，于是反复点查询（实测连点 5 次、排队 20 分钟）。
+    所以未登记的阶段直接回显阶段名，宁可措辞朴素，也不能让提示停住。
+    """
+    if not stage or stage == "空闲":
+        return ""
     if stage.startswith("查询端口"):
         return f"正在查询 {stage[len('查询端口 '):]}，请稍候。"
-    return STAGE_HINTS.get(stage, "")
+    if stage.startswith("导出「"):
+        return stage + "，数据量大时需要等一会儿。"
+    known = STAGE_HINTS.get(stage)
+    if known:
+        return known
+    return f"正在{stage}，请稍候。"
 
 
 def restore_chrome_window(keep_topmost: bool = False) -> bool:
