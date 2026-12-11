@@ -51,6 +51,7 @@
 <link rel="stylesheet" href="/beijing-mobile.css?v=material-import">
 <link rel="stylesheet" href="/hangzhou-telecom.css">
 <link rel="stylesheet" href="/shanghai-mobile.css">
+<link rel="stylesheet" href="/changsha-mobile.css?v=port-result-pagination">
 </head>
 <body>
 <div class="shell">
@@ -74,6 +75,10 @@
     <button type="button" data-sh-view="query" aria-controls="sh-query"><span class="ico" aria-hidden="true">⌕</span>状态查询</button>
     <button type="button" data-sh-view="ledger" aria-controls="sh-ledger"><span class="ico" aria-hidden="true">▤</span>报备台账</button>
   </nav>
+  <nav class="nav" id="changsha-nav" aria-label="长沙移动功能" hidden>
+    <button type="button" data-cs-view="filing" aria-controls="cs-filing" class="active" aria-current="page"><span class="ico" aria-hidden="true">↑</span>上报</button>
+    <button type="button" data-cs-view="query" aria-controls="cs-query"><span class="ico" aria-hidden="true">⌕</span>查询</button>
+  </nav>
   <nav class="nav" id="mobile-yinliu-nav" aria-label="移动集团引流功能" hidden>
     <button type="button" class="active" data-my-view="upload" aria-controls="my-upload" aria-current="page"><span class="ico" aria-hidden="true">↑</span>批量上报</button>
     <button type="button" data-my-view="query" aria-controls="my-query"><span class="ico" aria-hidden="true">⌕</span>报备状态查询</button>
@@ -94,6 +99,7 @@
   <button type="button" id="tab-beijing" role="tab" aria-selected="false" aria-controls="page-beijing" data-operator-hash="#beijing-mobile" tabindex="-1">北京移动</button>
   <button type="button" id="tab-hangzhou" role="tab" aria-selected="false" aria-controls="page-hangzhou" data-operator-hash="#hangzhou-telecom" tabindex="-1">杭州电信</button>
   <button type="button" id="tab-shanghai" role="tab" aria-selected="false" aria-controls="page-shanghai" data-operator-hash="#shanghai-mobile" tabindex="-1">上海移动</button>
+  <button type="button" id="tab-changsha" role="tab" aria-selected="false" aria-controls="page-changsha" data-operator-hash="#changsha-mobile" tabindex="-1">长沙移动</button>
   <button type="button" id="tab-mobile-yinliu" role="tab" aria-selected="false" aria-controls="page-mobile-yinliu" data-operator-hash="#mobile-yinliu" tabindex="-1">移动集团引流</button>
 </div>
 <div id="operator-a-panel" role="tabpanel" aria-labelledby="tab-operator-a" tabindex="0">
@@ -545,6 +551,194 @@
     </div>
   </section>
 </section>
+<section class="page" id="page-changsha" role="tabpanel" aria-labelledby="tab-changsha" tabindex="0">
+  <fieldset class="panel cs-query-mode" id="cs-query-mode" hidden>
+    <legend>处理方式</legend>
+    <div class="cs-mode-options">
+      <label class="cs-mode-option">
+        <input type="radio" name="cs-mode" value="automation" aria-labelledby="cs-mode-automation-label" aria-describedby="cs-mode-automation-hint">
+        <span><strong id="cs-mode-automation-label">页面自动化</strong><small id="cs-mode-automation-hint">自动点击门户页面，执行上报和查询。</small></span>
+      </label>
+      <label class="cs-mode-option">
+        <input type="radio" name="cs-mode" value="api" aria-labelledby="cs-mode-portal-label" aria-describedby="cs-mode-portal-hint">
+        <span><strong id="cs-mode-portal-label">门户 JS 调用</strong><small id="cs-mode-portal-hint">在已登录门户中调用业务组件。</small></span>
+      </label>
+      <label class="cs-mode-option">
+        <input type="radio" name="cs-mode" value="gateway" aria-labelledby="cs-mode-gateway-label" aria-describedby="cs-mode-gateway-hint" checked>
+        <span><strong id="cs-mode-gateway-label">接口网关</strong><small id="cs-mode-gateway-hint">由工作台直接调用门户业务接口。</small></span>
+      </label>
+    </div>
+    <button class="btn" id="cs-open-portal" type="button" hidden>打开长沙门户</button>
+    <p class="muted cs-history-feedback" id="cs-mode-status" role="status"></p>
+  </fieldset>
+  <section id="cs-gateway" aria-label="接口网关连接" hidden>
+    <div class="panel">
+      <div class="panel-head gw-session-head">
+        <h2>门户会话 <span class="tag" id="gw-state-badge">正在检查</span></h2>
+        <div class="gw-actions"><button class="btn primary" id="gw-login" type="button">登录长沙门户</button><button class="btn" id="gw-refresh" type="button">刷新状态</button></div>
+      </div>
+      <p class="cs-help gw-session-status" id="gw-status" role="status">正在读取状态…</p>
+    </div>
+    <div id="gw-session-alert" class="notice cs-notice" role="alert" hidden></div>
+    <div id="gw-notice" class="notice cs-notice" role="status"></div>
+    <details class="panel gw-advanced" id="gw-advanced">
+      <summary>接口试调（维护）</summary>
+      <div class="form-grid">
+        <div class="field"><label for="gw-endpoint">接口路径</label><input id="gw-endpoint" type="text" value="port/real/pageList" autocomplete="off"></div>
+        <div class="field"><label for="gw-params">查询参数（JSON）</label><input id="gw-params" type="text" value='{"pageNum":1,"pageSize":10}' autocomplete="off"></div>
+      </div>
+      <div class="actions"><button class="btn" id="gw-discover" type="button">发现门户接口</button><button class="btn" id="gw-call" type="button">试调接口</button><button class="btn" id="gw-logout" type="button">撤销工作台 Token</button></div>
+      <pre id="gw-result" class="empty gw-raw-result">尚未调用。</pre>
+      <p class="cs-help" id="gw-endpoints">登录后可查看接口清单。</p>
+    </details>
+  </section>
+  <section id="cs-filing" aria-labelledby="cs-filing-heading">
+    <header class="report-page-head"><h1 id="cs-filing-heading" tabindex="-1">长沙移动报备上报</h1></header>
+    <form class="panel" id="cs-filing-form">
+      <div class="panel-head"><h2>批量导入报备</h2></div>
+      <div class="field">
+        <label for="cs-filing-type">报备类型</label>
+        <select class="btn" id="cs-filing-type" name="filing_type" required>
+          <option value="">请选择类型</option>
+          <option value="STANDARD">普短 / 视频短信</option>
+          <option value="5G">5G 短信</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="cs-files">真实发送端口报送模板</label>
+        <input id="cs-files" name="files" type="file" accept=".xlsx" multiple required aria-describedby="cs-files-hint">
+        <span id="cs-files-hint" class="hint">请上传所选类型的模板。同一批次可多选 .xlsx，单文件最大 200 MB。超出门户 5,000 条或 2 MB 自动拆分。</span>
+      </div>
+      <fieldset class="gw-import-options" id="cs-gw-filing-options" hidden disabled>
+        <legend>上传选项</legend>
+        <div class="field"><label for="cs-filing-images">图片附件（选填）</label><input id="cs-filing-images" name="images" type="file" accept=".zip"><small class="hint">限 2 MB。选填附件时，请一次提交一个报备文件。</small></div>
+        <label><input type="checkbox" name="update_if_exist" value="true"> 新增时，若端口已存在则改为变更</label>
+        <label><input type="checkbox" name="add_if_absent" value="true"> 变更时，若端口不存在则改为新增</label>
+        <div><button class="btn" type="submit" value="check">仅验证上传</button></div>
+      </fieldset>
+      <div class="actions">
+        <button class="btn" type="submit" value="precheck">本地预检</button>
+        <button class="btn primary" type="submit" value="filing">确认提交报备</button>
+      </div>
+    </form>
+  </section>
+  <section id="cs-query" aria-labelledby="cs-query-heading" hidden>
+    <header class="report-page-head"><h1 id="cs-query-heading" tabindex="-1">长沙移动报备查询</h1></header>
+    <div class="panel">
+      <div class="form-grid">
+        <div class="field">
+          <label for="cs-query-type">报备类型</label>
+          <select class="btn" id="cs-query-type"><option value="STANDARD">普短 / 视频短信</option><option value="5G">5G 短信</option></select>
+        </div>
+        <div class="field" id="gw-query-kind-field" hidden>
+          <label for="gw-query-kind">查询内容</label>
+          <select class="btn" id="gw-query-kind">
+            <option value="imports">导入结果查询</option>
+            <option value="ports">端口信息查询</option>
+            <option value="workflow">上传文件查流程</option>
+          </select>
+        </div>
+      </div>
+    </div>
+    <div class="panel" id="cs-batch-lookup">
+      <div class="panel-head"><h2 id="cs-batch-lookup-title">批量导入结果</h2></div>
+      <div id="gw-task-lookup" hidden>
+        <form id="gw-task-search">
+          <div class="field"><label for="gw-task-name">报备文件名（任务名称）</label><input id="gw-task-name" name="task_name" maxlength="120" autocomplete="off" placeholder="输入原文件名或其中一部分" required></div>
+          <div class="actions"><button class="btn primary" id="gw-task-search-button" type="submit">查找导入任务</button></div>
+        </form>
+        <form id="gw-workflow-search" hidden>
+          <div class="field"><label for="gw-workflow-file">原报备文件</label><input id="gw-workflow-file" name="excel" type="file" accept=".xlsx" required aria-describedby="gw-workflow-hint"><small class="hint" id="gw-workflow-hint">选择已提交的 .xlsx，限 2 MB。文件仅用于查询。</small></div>
+          <div class="actions"><button class="btn primary" type="submit">查询文件流程</button></div>
+        </form>
+        <p class="notice" id="gw-task-search-status" role="status"></p>
+        <div id="gw-task-search-results" hidden></div>
+        <p class="notice" id="gw-task-audit-status" role="status"></p>
+        <div id="gw-task-audit-results" hidden></div>
+      </div>
+      <form id="cs-import-result-form">
+      <div class="field">
+        <label for="cs-import-batch">导入批次号（已知时可直接查询）</label>
+        <input id="cs-import-batch" name="batch_id" inputmode="numeric" pattern="[0-9]{12,64}" maxlength="64" autocomplete="off" required>
+      </div>
+      <div class="field" id="cs-failure-export-field" hidden>
+        <label for="cs-failure-export">已有失败明细导出批次号</label>
+        <input id="cs-failure-export" name="export_batch_id" inputmode="numeric" maxlength="64" autocomplete="off" disabled>
+        <p class="cs-help">已有导出任务时填写批次号续查。留空时复用本机记录，或按原导入批次创建失败明细导出任务。</p>
+      </div>
+      <div class="actions">
+        <button class="btn primary" type="submit" value="status">查询导入结果</button>
+        <button class="btn" id="cs-import-failures" type="submit" value="failures">查询失败明细</button>
+      </div>
+      </form>
+      <h2 id="cs-batch-result-heading" hidden></h2><span class="tag" id="cs-batch-result-status" hidden></span>
+      <div id="cs-batch-result" hidden></div>
+    </div>
+    <form class="panel" id="gw-port-info" hidden>
+      <div class="panel-head"><h2>端口信息查询</h2></div>
+      <div class="form-grid">
+        <div class="field full"><label for="gw-real-port-no">子端口号</label><input id="gw-real-port-no" name="real_port_no" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" autocomplete="off" placeholder="输入完整子端口号" aria-describedby="gw-port-date-hint"><small class="hint" id="gw-port-date-hint">填写子端口号后精确查询，不限创建日期。子端口号留空时按日期查询。</small></div>
+        <div class="field"><label for="gw-port-start">创建开始日期</label><input id="gw-port-start" name="start" type="date"></div>
+        <div class="field"><label for="gw-port-end">创建结束日期</label><input id="gw-port-end" name="end" type="date"></div>
+        <div class="field"><label for="gw-port-query-status">查询状态</label><select class="btn" id="gw-port-query-status" name="port_status"><option value="">全部状态</option><option value="31">集团驳回</option></select></div>
+      </div>
+      <div class="actions"><button class="btn primary" type="submit">查询端口状态</button></div>
+      <p class="notice" id="gw-port-info-status" role="status"></p>
+      <div id="gw-port-info-results" hidden></div>
+    </form>
+  </section>
+  <div id="cs-notice" class="notice cs-notice" role="status" aria-live="polite"></div>
+  <section class="panel" id="cs-details-panel" aria-labelledby="cs-details-heading">
+    <div class="panel-head"><h2 id="cs-details-heading">报备上报详情</h2><span id="cs-detail-status" class="tag" hidden></span></div>
+    <p class="empty" id="cs-current-empty">本次尚未提交报备。</p>
+    <div id="cs-current-detail" hidden></div>
+  </section>
+  <section class="panel" id="cs-history-panel" aria-labelledby="cs-history-heading">
+    <div class="panel-head"><h2 id="cs-history-heading">最近 10 次上报</h2><button class="btn" type="button" id="cs-refresh">刷新</button></div>
+    <p class="muted cs-history-feedback" id="cs-history-feedback" role="status" hidden></p>
+    <div id="cs-history-download-feedback" class="notice cs-history-download" role="status"></div>
+    <div id="cs-history" class="cs-history"></div>
+  </section>
+  <dialog id="gw-filing-reject-dialog" class="cs-dialog" aria-labelledby="gw-filing-reject-title">
+    <div class="panel-head">
+      <h2 id="gw-filing-reject-title">集团驳回原因</h2>
+      <form method="dialog"><button class="btn">关闭</button></form>
+    </div>
+    <p class="notice" id="gw-filing-reject-status" role="status"></p>
+    <div id="gw-filing-reject-results"></div>
+  </dialog>
+  <dialog id="cs-history-dialog" class="cs-dialog" aria-labelledby="cs-history-detail-heading">
+    <div class="panel-head">
+      <div class="cs-dialog-title"><h2 id="cs-history-detail-heading" tabindex="-1">历史报备上报详情</h2><span id="cs-history-detail-status" class="tag" hidden></span></div>
+      <form method="dialog"><button type="submit" class="btn" autofocus>关闭</button></form>
+    </div>
+    <p id="cs-history-detail-feedback" class="cs-help" role="status" hidden></p>
+    <div id="cs-history-detail" hidden></div>
+  </dialog>
+  <template id="cs-job-detail-template">
+    <p class="cs-help" data-cs-part="summary" aria-live="polite"></p>
+    <div class="table-wrap" data-cs-part="reject-wrap" role="region" aria-label="集团驳回查询明细" tabindex="0" hidden></div>
+    <div class="table-wrap" data-cs-part="rows-wrap" role="region" aria-label="报备文件处理明细" tabindex="0" hidden>
+      <table><thead><tr><th scope="col">文件</th><th scope="col">状态</th><th scope="col">门户批次号</th><th scope="col">数据条数</th><th scope="col">通过 / 导入失败</th><th scope="col">说明</th><th scope="col">明细</th></tr></thead><tbody class="cs-rows" data-cs-part="rows"></tbody></table>
+    </div>
+    <section class="cs-result-detail" data-cs-part="preview" aria-label="上报结果" hidden>
+      <div class="panel-head cs-result-head">
+        <h3 data-cs-part="result-heading" tabindex="-1">上报结果</h3>
+        <button class="btn" type="button" data-cs-part="result-close">关闭明细</button>
+      </div>
+      <p class="cs-help" data-cs-part="result-status" role="status"></p>
+      <div class="table-wrap" data-cs-part="port-wrap" role="region" aria-label="子端口上报结果" tabindex="0" hidden>
+        <table><thead><tr><th scope="col">子端口</th><th scope="col">签名</th><th scope="col">上报结果</th><th scope="col">失败原因</th></tr></thead><tbody class="cs-port-rows" data-cs-part="port-rows"></tbody></table>
+      </div>
+      <div class="actions" data-cs-part="result-page" aria-label="上报结果分页" hidden>
+        <button class="btn" type="button" data-cs-part="result-prev">上一页</button>
+        <button class="btn" type="button" data-cs-part="result-next">下一页</button>
+      </div>
+    </section>
+    <div class="actions cs-result-actions" data-cs-part="actions"></div>
+    <div class="notice" data-cs-part="download-feedback" role="status"></div>
+  </template>
+</section>
 <section class="page" id="page-mobile-yinliu" role="tabpanel" aria-labelledby="tab-mobile-yinliu" tabindex="0">
   <header class="report-page-head"><h1>移动集团引流</h1></header>
   <section class="panel" aria-labelledby="my-session-heading">
@@ -675,7 +869,7 @@
 <script>
 const $=id=>document.getElementById(id);
 let latestResult=null;
-const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台", "mobile-yinliu":"移动集团引流"};
+const labels = {upload:"广东移动报备上报", query:"广东移动报备查询", beijing:"北京移动端口报备", hangzhou:"杭州电信报备", shanghai:"上海移动工作台", changsha:"长沙移动报备上报", "mobile-yinliu":"移动集团引流"};
 const operatorTabs = [...document.querySelectorAll(".operator-tabs [role='tab']")];
 let operatorAPage = "query";
 
@@ -693,6 +887,7 @@ function go(name) {
   $("crumb").textContent = labels[name];
   if (name === "beijing") $("page-beijing").dispatchEvent(new Event("beijing-tab-shown"));
   if (name === "shanghai") $("page-shanghai").dispatchEvent(new Event("shanghai-tab-shown"));
+  if (name === "changsha") $("page-changsha").dispatchEvent(new Event("changsha-tab-shown"));
   if (name === "mobile-yinliu") $("page-mobile-yinliu").dispatchEvent(new Event("mobile-yinliu-tab-shown"));
 }
 
@@ -705,6 +900,7 @@ function syncOperator() {
   $("beijing-nav").hidden = selectedTab.id !== "tab-beijing";
   $("hangzhou-nav").hidden = selectedTab.id !== "tab-hangzhou";
   $("shanghai-nav").hidden = selectedTab.id !== "tab-shanghai";
+  $("changsha-nav").hidden = selectedTab.id !== "tab-changsha";
   $("mobile-yinliu-nav").hidden = selectedTab.id !== "tab-mobile-yinliu";
   for (const tab of operatorTabs) {
     const selected = tab === selectedTab;
@@ -798,6 +994,7 @@ $("startDate").value=new Date().toISOString().slice(0,10);$("endDate").value=new
 <script type="module" src="/beijing-mobile.js?v=local-storage"></script>
 <script type="module" src="/hangzhou-telecom.js"></script>
 <script type="module" src="/hangzhou-telecom-query.js"></script>
+<script type="module" src="/changsha-mobile.js?v=gateway-logs"></script>
 <script type="module" src="/shanghai-mobile.js?v=stage-tick-local-storage"></script>
 <script type="module" src="/local-storage.js"></script>
 <script type="module" src="/mobile-yinliu.js?v=pending-audit"></script>

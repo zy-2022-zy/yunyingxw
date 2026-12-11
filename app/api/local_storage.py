@@ -9,11 +9,13 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote
 from uuid import uuid4
 
+from anyio import open_file
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from app.core.local_storage import StorageKind, cleanup, directory_for, storage_summary
-from app.core.operation_log import DOWNLOAD_OPERATORS, log_event, mark_operation_partial
+from app.core.operation_log import DOWNLOAD_OPERATORS, bind_log_task, log_event, mark_operation_partial
+from app.services.changsha_mobile_service import changsha_mobile_service
 
 
 def _local_workbench(request: Request) -> None:
@@ -91,6 +93,29 @@ async def _store_download(directory: Path, filename: str, chunks: AsyncIterator[
             pending.unlink(missing_ok=True)
 
 
+async def _save_download(filename: str, chunks: AsyncIterator[bytes]):
+    try:
+        saved, size = await _store_download(directory_for("downloads"), filename, chunks)
+    except OSError as exc:
+        log_event("写入报备下载目录", outcome="failed", error=exc)
+        raise HTTPException(507, "无法写入报备助手下载目录，请检查磁盘空间和写入权限。") from exc
+    log_event("保存到报备下载目录", bytes=size)
+    return {"filename": saved, "bytes": size}
+
+
+@router.post("/downloads/changsha-mobile/{job_id}/{index}")
+async def save_changsha_download(job_id: str, index: int):
+    bind_log_task(job_id)
+    source = changsha_mobile_service.download(job_id, index)
+
+    async def read_result():
+        async with await open_file(source, "rb") as file:
+            while chunk := await file.read(1024 * 1024):
+                yield chunk
+
+    return await _save_download(source.name, read_result())
+
+
 @router.post("/downloads/{operator}")
 async def save_download(operator: str, request: Request):
     if operator not in DOWNLOAD_OPERATORS:
@@ -105,10 +130,4 @@ async def save_download(operator: str, request: Request):
     filename = stem + suffix
     if PureWindowsPath(filename).is_reserved():
         filename = "报备-" + filename
-    try:
-        saved, size = await _store_download(directory_for("downloads"), filename, request.stream())
-    except OSError as exc:
-        log_event("写入报备下载目录", outcome="failed", error=exc)
-        raise HTTPException(507, "无法写入报备助手下载目录，请检查磁盘空间和写入权限。") from exc
-    log_event("保存到报备下载目录", bytes=size)
-    return {"filename": saved, "bytes": size}
+    return await _save_download(filename, request.stream())
